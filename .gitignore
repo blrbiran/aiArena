@@ -1,0 +1,24 @@
+# Local Cafe roster, worktrees and verification evidence
+/.cafe
+/worktrees/
+/.local-evidence/
+/.superpowers/sdd/
+/scratch/
+/output/playwright/
+/.playwright-cli/
+
+# Dependencies and generated builds
+/node_modules/
+/web/node_modules/
+/dist/
+/web/dist/
+/coverage/
+/web/coverage/
+*.tsbuildinfo
+npm-debug.log*
+
+# Local credentials and macOS metadata
+.env
+.env.*
+!.env.example
+.DS_Store
