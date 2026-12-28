@@ -14,6 +14,11 @@ import {
 import { drawArena } from "./arena-canvas.ts";
 import { syncCanvasBackingStore } from "./canvas-sizing.ts";
 import {
+  computeInternalScrollTop,
+  defaultOpenRounds,
+  toggleRoundDisclosure,
+} from "./round-disclosure.ts";
+import {
   getBrowserStorage,
   localizeValidationError,
   otherLanguage,
@@ -297,22 +302,37 @@ function PlayerRoster({
 
 function RoundCard({
   round,
-  currentCursor,
   language,
+  open,
+  onToggle,
+  registerCard,
 }: {
   readonly round: ReplayRound;
-  readonly currentCursor: number;
   readonly language: Language;
+  readonly open: boolean;
+  readonly onToggle: (roundNumber: number) => void;
+  readonly registerCard: (
+    roundNumber: number,
+    element: HTMLDetailsElement | null,
+  ) => void;
 }) {
   const tr = translator(language);
-  const open = round.round === Math.max(1, currentCursor);
   const details = useMemo(
     () => deriveRoundDetails(round.decisions, round.events, language),
     [round, language],
   );
   return (
-    <details className="round-card" open={open}>
-      <summary>
+    <details
+      className="round-card"
+      open={open}
+      ref={(element) => registerCard(round.round, element)}
+    >
+      <summary
+        onClick={(event) => {
+          event.preventDefault();
+          onToggle(round.round);
+        }}
+      >
         <span>{tr("roundTitle", { round: round.round })}</span>
         <span className="round-summary-meta">
           {tr("roundMeta", {
@@ -360,6 +380,72 @@ function RoundDetailsPanel({
   readonly language: Language;
 }) {
   const tr = translator(language);
+  const [openRounds, setOpenRounds] = useState<ReadonlySet<number>>(() =>
+    defaultOpenRounds(cursor),
+  );
+  const roundListRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef(new Map<number, HTMLDetailsElement>());
+  const lastScrolledRef = useRef<{
+    replay: ReplayModel;
+    cursor: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setOpenRounds(defaultOpenRounds(cursor));
+    lastScrolledRef.current = null;
+  }, [cursor, replay]);
+
+  useEffect(() => {
+    if (replay === null || cursor <= 0 || !openRounds.has(cursor)) {
+      return;
+    }
+    const last = lastScrolledRef.current;
+    if (
+      last !== null &&
+      last.replay === replay &&
+      last.cursor === cursor
+    ) {
+      return;
+    }
+    const list = roundListRef.current;
+    const card = cardRefs.current.get(cursor);
+    if (list === null || card === undefined) {
+      return;
+    }
+    const listRect = list.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    const nextScrollTop = computeInternalScrollTop(
+      {
+        scrollTop: list.scrollTop,
+        clientHeight: list.clientHeight,
+        panelTop: listRect.top,
+      },
+      {
+        top: cardRect.top,
+        height: cardRect.height,
+      },
+    );
+    if (nextScrollTop !== list.scrollTop) {
+      list.scrollTop = nextScrollTop;
+    }
+    lastScrolledRef.current = { replay, cursor };
+  }, [cursor, replay, openRounds]);
+
+  const toggleRound = (roundNumber: number) => {
+    setOpenRounds((current) => toggleRoundDisclosure(current, roundNumber));
+  };
+
+  const registerCard = (
+    roundNumber: number,
+    element: HTMLDetailsElement | null,
+  ) => {
+    if (element === null) {
+      cardRefs.current.delete(roundNumber);
+    } else {
+      cardRefs.current.set(roundNumber, element);
+    }
+  };
+
   if (replay === null) {
     return (
       <section className="details-panel" aria-label={tr("detailsAria")}>
@@ -386,13 +472,20 @@ function RoundDetailsPanel({
       {replay.rounds.length === 0 ? (
         <p className="empty-note">{tr("noRounds")}</p>
       ) : (
-        <div className="round-list">
+        <div
+          className="round-list"
+          ref={roundListRef}
+          tabIndex={0}
+          aria-label={tr("detailsTitle")}
+        >
           {replay.rounds.map((round) => (
             <RoundCard
               key={round.round}
               round={round}
-              currentCursor={cursor}
               language={language}
+              open={openRounds.has(round.round)}
+              onToggle={toggleRound}
+              registerCard={registerCard}
             />
           ))}
         </div>
@@ -813,7 +906,9 @@ export function App() {
         />
       ) : (
         <main className="play-page">
-          <section className="board-stage" aria-labelledby="board-title">
+          <div className="play-grid">
+            <div className="board-column">
+              <section className="board-stage" aria-labelledby="board-title">
             <div className="stage-bar">
               <div>
                 <p className="eyebrow">{tr("playEyebrow")}</p>
@@ -936,14 +1031,16 @@ export function App() {
                 })}
               </p>
             ) : null}
-          </section>
+              </section>
 
-          <PlayerRoster frame={currentFrame} language={language} />
-          <RoundDetailsPanel
-            replay={replay}
-            cursor={safeCursor}
-            language={language}
-          />
+              <PlayerRoster frame={currentFrame} language={language} />
+            </div>
+            <RoundDetailsPanel
+              replay={replay}
+              cursor={safeCursor}
+              language={language}
+            />
+          </div>
         </main>
       )}
 
