@@ -29,10 +29,19 @@ const SCRIPT_PATH = path.join(REPO_ROOT, "scripts", "run-script-batch.ts");
 interface BenchmarkPageProps {
   readonly language?: "en" | "zh-CN";
   readonly initialSummaryText?: string;
+  readonly state?: unknown;
+  readonly onStateChange?: (next: unknown) => void;
 }
 
 interface BenchmarkPageModule {
   readonly BenchmarkPage: ComponentType<BenchmarkPageProps>;
+  readonly createBenchmarkUiState: (
+    initialSummaryText?: string,
+  ) => Readonly<{
+    imported: unknown;
+    error: unknown;
+    pasteText: string;
+  }>;
   readonly BENCHMARK_PAGE_LABELS: Readonly<
     Record<"en" | "zh-CN", Readonly<Record<string, unknown>>>
   >;
@@ -414,4 +423,50 @@ test("oversized files are bounded before reading and labels exist in both langua
     "string",
   );
   assert.ok(SCRIPT_BATCH_SUMMARY_MAX_BYTES > 0);
+});
+
+test("controlled benchmark state preserves a loaded report across tab navigation without storage", async () => {
+  const { raw, cleanup } = generateNeutralSummary();
+  try {
+    const page = await loadBenchmarkPage();
+    assert.equal(typeof page.createBenchmarkUiState, "function");
+    const state = page.createBenchmarkUiState(raw);
+    assert.ok(state.imported !== null);
+
+    const firstRender = renderPage(page, { language: "en", state });
+    const afterTabRoundTrip = renderPage(page, { language: "en", state });
+    assert.match(firstRender, /Insufficient \/ undecided/);
+    assert.ok(firstRender.includes("aggressive"));
+    assert.equal(firstRender, afterTabRoundTrip);
+
+    const appSource = readFileSync(
+      new URL("../src/App.tsx", import.meta.url),
+      "utf8",
+    );
+    assert.match(appSource, /BenchmarkUiState/);
+    assert.match(appSource, /state=\{benchmarkUi\}/);
+    assert.match(appSource, /onStateChange=\{setBenchmarkUi\}/);
+
+    const pageSource = readFileSync(
+      new URL("../src/BenchmarkPage.tsx", import.meta.url),
+      "utf8",
+    );
+    assert.doesNotMatch(
+      pageSource,
+      /localStorage|sessionStorage|XMLHttpRequest|\bfetch\s*\(/,
+    );
+
+    const readme = readFileSync(
+      new URL("../../README.md", import.meta.url),
+      "utf8",
+    );
+    assert.match(
+      readme,
+      /node scripts\/run-script-batch\.ts --seeds 42,43,44,45 --max-rounds 12 --out/,
+    );
+    assert.match(readme, /summary\.json/);
+    assert.match(readme, /Benchmark/);
+  } finally {
+    cleanup();
+  }
 });

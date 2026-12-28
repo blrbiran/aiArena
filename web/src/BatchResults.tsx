@@ -67,8 +67,8 @@ export const BATCH_RESULTS_LABELS: Readonly<
   Record<BatchResultsLanguage, BatchResultsLabels>
 > = Object.freeze({
   en: Object.freeze({
-    regionAria: "Benchmark results for one verified condition",
-    eyebrow: "Verified condition",
+    regionAria: "Benchmark results for one imported condition",
+    eyebrow: "Imported condition",
     title: "Condition results",
     sufficientStatus: "Sufficient evidence",
     insufficientStatus: "Insufficient / undecided",
@@ -95,8 +95,8 @@ export const BATCH_RESULTS_LABELS: Readonly<
     unavailable: "Unavailable",
   }),
   "zh-CN": Object.freeze({
-    regionAria: "单个已验证条件的基准测试结果",
-    eyebrow: "已验证条件",
+    regionAria: "导入的条件：单个基准测试结果",
+    eyebrow: "导入的条件",
     title: "条件结果",
     sufficientStatus: "证据充分",
     insufficientStatus: "证据不足 / 未决",

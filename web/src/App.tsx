@@ -6,6 +6,8 @@ import { simulate } from "../../src/simulate.ts";
 import {
   BenchmarkPage,
   benchmarkPageLabels,
+  createBenchmarkUiState,
+  type BenchmarkUiState,
 } from "./BenchmarkPage.tsx";
 import {
   buildReplay,
@@ -900,6 +902,9 @@ export function App() {
   const [page, setPage] = useState<"play" | "settings" | "benchmark">(
     "play",
   );
+  const [benchmarkUi, setBenchmarkUi] = useState<BenchmarkUiState>(() =>
+    createBenchmarkUiState(),
+  );
   const [draft, setDraft] = useState<WebGameSettings>(DEFAULT_WEB_SETTINGS);
   const [replay, setReplay] = useState<ReplayModel | null>(null);
   const [cursor, setCursor] = useState(0);
@@ -1146,7 +1151,11 @@ export function App() {
           language={language}
         />
       ) : page === "benchmark" ? (
-        <BenchmarkPage language={language} />
+        <BenchmarkPage
+          language={language}
+          state={benchmarkUi}
+          onStateChange={setBenchmarkUi}
+        />
       ) : (
         <main className="play-page">
           <div className="play-grid">

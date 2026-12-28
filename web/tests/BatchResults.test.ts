@@ -226,3 +226,40 @@ test("styles keep the component within a 375px viewport", () => {
   assert.match(css, /\.batch-participants\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(100%,\s*\d+px\),\s*1fr\)\)/s);
   assert.match(css, /@media\s*\(max-width:\s*480px\)/);
 });
+
+test("imported summary condition wording replaces the verified-condition ambiguity", async () => {
+  const { BATCH_RESULTS_LABELS } = await loadBatchResults();
+  assert.equal(BATCH_RESULTS_LABELS.en.eyebrow, "Imported condition");
+  assert.match(BATCH_RESULTS_LABELS["zh-CN"].eyebrow, /导入的条件/);
+  assert.match(BATCH_RESULTS_LABELS.en.regionAria, /imported condition/i);
+  assert.match(BATCH_RESULTS_LABELS["zh-CN"].regionAria, /导入的条件/);
+
+  const en = await render({
+    conditionLabel: "Imported FFA condition",
+    conditionHash: "imported-hash",
+    evidenceKind: "script",
+    seeds: [42],
+    games: 2,
+    insufficient: true,
+    participants: baseParticipants.slice(0, 1),
+    language: "en",
+  });
+  assert.match(en, /Imported condition/);
+  assert.doesNotMatch(
+    en,
+    /Verified condition|one verified condition|已验证条件|单个已验证条件/i,
+  );
+
+  const zh = await render({
+    conditionLabel: "导入条件",
+    conditionHash: "imported-hash",
+    evidenceKind: "script",
+    seeds: [42],
+    games: 2,
+    insufficient: true,
+    participants: baseParticipants.slice(0, 1),
+    language: "zh-CN",
+  });
+  assert.match(zh, /导入的条件/);
+  assert.doesNotMatch(zh, /已验证条件|单个已验证条件/);
+});
