@@ -33,9 +33,11 @@ export interface DecisionContext {
 
 /**
  * Compose one agent decision prompt from the current authoritative state and
- * optional caller-supplied prior settled round views/events for that same
- * actor. Prior feedback is projected through `projectLastRoundFeedback` only
- * and rendered once by `buildDecisionPrompt` (history stays disabled).
+ * caller-supplied prior settled round views/events for that same actor.
+ * Round 0 omits prior feedback; every nonzero round requires an authorized
+ * settled prior bundle and fails fast when it is missing. Prior feedback is
+ * projected through `projectLastRoundFeedback` only and rendered once by
+ * `buildDecisionPrompt` (history stays disabled).
  */
 export function buildDecisionContext(
   input: DecisionContextInput,
@@ -44,6 +46,12 @@ export function buildDecisionContext(
   const currentObservation = observation(state, actorId, state.rules);
   const priorRound = input.priorRound ?? null;
   let feedback: LastRoundFeedback | null = null;
+
+  if (priorRound === null && state.round > 0) {
+    throw new Error(
+      `Round ${state.round} requires an authorized settled priorRound bundle for actor ${actorId}`,
+    );
+  }
 
   if (priorRound !== null) {
     if (state.round === 0) {

@@ -116,7 +116,7 @@ function roundEnd(round: number) {
   };
 }
 
-test("round 0 emits no prior feedback data, and omitted prior input at later rounds emits none", () => {
+test("nonzero round without priorRound fails fast, while round 0 omits prior feedback", () => {
   const initial = buildDecisionContext({
     state: makeState({ round: 0 }),
     actorId: "p1",
@@ -127,13 +127,24 @@ test("round 0 emits no prior feedback data, and omitted prior input at later rou
   assert.ok(initial.prompt.includes("ROUND: 0"));
   assert.ok(initial.prompt.includes("ACTOR: p1"));
 
-  const later = buildDecisionContext({
-    state: makeState({ round: 1 }),
-    actorId: "p1",
-    priorRound: null,
-  });
-  assert.equal(later.feedback, null);
-  assert.equal(/last round feedback/i.test(later.prompt), false);
+  const laterState = makeState({ round: 1 });
+  assert.throws(
+    () =>
+      buildDecisionContext({
+        state: laterState,
+        actorId: "p1",
+      }),
+    /requires an authorized settled priorRound/i,
+  );
+  assert.throws(
+    () =>
+      buildDecisionContext({
+        state: laterState,
+        actorId: "p1",
+        priorRound: null,
+      }),
+    /requires an authorized settled priorRound/i,
+  );
 });
 
 test("fog-off and limited-view pairs produce exactly equal prompts for identical allowed views with hidden events", () => {
@@ -394,6 +405,15 @@ test("wrong round or viewer pairing and unsettled prior rounds are rejected", ()
         state: makeState({ round: 0 }),
         actorId: "p1",
         priorRound: validPrior({ round: 0, events: [roundEnd(0)] }),
+      }),
+    /round 0|prior/i,
+  );
+  assert.throws(
+    () =>
+      buildDecisionContext({
+        state: makeState({ round: 0 }),
+        actorId: "p1",
+        priorRound: validPrior({ round: 1, viewerId: "p2" }),
       }),
     /round 0|prior/i,
   );
