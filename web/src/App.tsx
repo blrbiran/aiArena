@@ -4,6 +4,10 @@ import { createInitialState } from "../../src/board.ts";
 import type { ConfigIssue, PlayerConfig } from "../../src/player-config.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
+  BenchmarkPage,
+  benchmarkPageLabels,
+} from "./BenchmarkPage.tsx";
+import {
   buildReplay,
   deriveHeadingAnimationMs,
   deriveRoundDetails,
@@ -893,7 +897,9 @@ function SettingsPage({
 }
 
 export function App() {
-  const [page, setPage] = useState<"play" | "settings">("play");
+  const [page, setPage] = useState<"play" | "settings" | "benchmark">(
+    "play",
+  );
   const [draft, setDraft] = useState<WebGameSettings>(DEFAULT_WEB_SETTINGS);
   const [replay, setReplay] = useState<ReplayModel | null>(null);
   const [cursor, setCursor] = useState(0);
@@ -1107,6 +1113,18 @@ export function App() {
           >
             {tr("navSettings")}
           </button>
+          <button
+            type="button"
+            className={
+              page === "benchmark"
+                ? "nav-tab is-active"
+                : "nav-tab"
+            }
+            aria-current={page === "benchmark" ? "page" : undefined}
+            onClick={() => setPage("benchmark")}
+          >
+            {benchmarkPageLabels(language).navLabel}
+          </button>
         </nav>
       </header>
 
@@ -1127,6 +1145,8 @@ export function App() {
           onBack={() => setPage("play")}
           language={language}
         />
+      ) : page === "benchmark" ? (
+        <BenchmarkPage language={language} />
       ) : (
         <main className="play-page">
           <div className="play-grid">
