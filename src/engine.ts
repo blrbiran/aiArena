@@ -1,0 +1,677 @@
+import { validateAction } from "./actions.ts";
+import type { Decision } from "./actions.ts";
+import { ray } from "./geometry.ts";
+import { observation } from "./observation.ts";
+import { CELL_OBSTACLE } from "./types.ts";
+import type {
+  Action,
+  Coord,
+  GameEvent,
+  PlayerState,
+  Ruleset,
+  State,
+} from "./types.ts";
+
+export type { Decision } from "./actions.ts";
+
+export interface RoundResult {
+  readonly state: State;
+  readonly events: readonly GameEvent[];
+}
+
+const SHOTS_SINCE_RELOAD = Symbol("shotsSinceReload");
+
+type TaggedPlayer = PlayerState & {
+  readonly [SHOTS_SINCE_RELOAD]?: number;
+};
+
+interface WorkPlayer {
+  readonly id: string;
+  readonly slot: number;
+  position: Coord;
+  hp: number;
+  energy: number;
+  ammo: number;
+  reloading: boolean;
+  reloadRemaining: number;
+  alive: boolean;
+  shotsSinceReload: number;
+  energyCost: number;
+  energyGain: number;
+}
+
+interface ShotResult {
+  readonly actorId: string;
+  readonly actionTarget: Coord;
+  readonly from: Coord;
+  readonly distance: number;
+  readonly impactDistance: number | null;
+  readonly path: readonly Coord[];
+  readonly stopCell: Coord;
+  readonly outcome: "hit" | "miss" | "blocked";
+  readonly hitPlayerId: string | null;
+  readonly rawDamage: number;
+  readonly ammoBefore: number;
+  readonly ammoAfter: number;
+  readonly reloadingAfter: boolean;
+  readonly reloadRemainingAfter: number;
+  actualDamage: number;
+  damageHpBefore: number | null;
+  damageHpAfter: number | null;
+}
+
+function freezeCoord(row: number, col: number): Coord {
+  return Object.freeze({ row, col });
+}
+
+function coordKey(cell: Coord): string {
+  return `${cell.row},${cell.col}`;
+}
+
+function chebyshev(a: Coord, b: Coord): number {
+  return Math.max(Math.abs(a.row - b.row), Math.abs(a.col - b.col));
+}
+
+function compareIds(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function hash32(seed: number, purpose: string, id: string): number {
+  let hash = (2166136261 ^ (seed >>> 0)) >>> 0;
+  const text = `${purpose}:${id}`;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  hash ^= hash >>> 13;
+  hash = Math.imul(hash, 0x5bd1e995);
+  hash ^= hash >>> 15;
+  return hash >>> 0;
+}
+
+function compareSeededIds(
+  seed: number,
+  purpose: string,
+  aId: string,
+  bId: string,
+): number {
+  const aKey = hash32(seed, purpose, aId);
+  const bKey = hash32(seed, purpose, bId);
+  if (aKey !== bKey) {
+    return aKey - bKey;
+  }
+  return compareIds(aId, bId);
+}
+
+function stableOrder<T extends { readonly slot: number; readonly id: string }>(
+  players: readonly T[],
+): readonly T[] {
+  return [...players].sort(
+    (a, b) => a.slot - b.slot || compareIds(a.id, b.id),
+  );
+}
+
+function readShotsSinceReload(player: PlayerState, rules: Ruleset): number {
+  const tagged = (player as TaggedPlayer)[SHOTS_SINCE_RELOAD];
+  if (typeof tagged === "number" && Number.isInteger(tagged) && tagged >= 0) {
+    return tagged;
+  }
+  if (player.reloading) {
+    return 0;
+  }
+  if (player.ammo >= rules.ammo.max) {
+    return 0;
+  }
+  if (player.ammo === rules.ammo.starting) {
+    return 0;
+  }
+  if (player.ammo < rules.ammo.starting) {
+    return rules.ammo.starting - player.ammo;
+  }
+  return Math.max(0, rules.ammo.max - player.ammo);
+}
+
+function buildPlayer(work: WorkPlayer): PlayerState {
+  const base = {
+    id: work.id,
+    slot: work.slot,
+    position: freezeCoord(work.position.row, work.position.col),
+    hp: work.hp,
+    energy: work.energy,
+    ammo: work.ammo,
+    reloading: work.reloading,
+    reloadRemaining: work.reloadRemaining,
+    alive: work.alive,
+  };
+  const tagged: Record<PropertyKey, unknown> = { ...base };
+  Object.defineProperty(tagged, SHOTS_SINCE_RELOAD, {
+    value: work.shotsSinceReload,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  return Object.freeze(tagged) as unknown as PlayerState;
+}
+
+function isAbstainDecision(decision: Decision): boolean {
+  const raw = decision as { abstain?: unknown; action?: unknown };
+  return (
+    raw.abstain === true ||
+    raw.action === undefined ||
+    raw.action === null ||
+    raw.action === "abstain"
+  );
+}
+
+function damageAtDistance(rules: Ruleset, distance: number): number {
+  if (distance < 1) {
+    return 0;
+  }
+  const index = Math.min(distance, rules.damage.table.length) - 1;
+  return rules.damage.table[index] ?? 0;
+}
+
+/**
+ * Resolve one simultaneous round from a pure round-start snapshot.
+ * Decision array order never participates in validation, collision grouping,
+ * tie-breaking, damage allocation or event order.
+ */
+export function resolveRound(
+  state: State,
+  decisions: readonly Decision[],
+  rules: Ruleset,
+): RoundResult {
+  const round = state.round + 1;
+  const stable = stableOrder(state.players);
+  const roundStartById = new Map<string, PlayerState>(
+    stable.map((player) => [player.id, player]),
+  );
+  const roundStartAlive = stable.filter((player) => player.alive);
+
+  const decisionByActor = new Map<string, Decision>();
+  for (const decision of decisions) {
+    if (
+      typeof decision !== "object" ||
+      decision === null ||
+      typeof decision.actorId !== "string"
+    ) {
+      throw new Error("decision must include an actorId string");
+    }
+    if (!roundStartById.has(decision.actorId)) {
+      throw new Error(`Unknown actor in decisions: ${decision.actorId}`);
+    }
+    if (decisionByActor.has(decision.actorId)) {
+      throw new Error(`Duplicate decision for actor ${decision.actorId}`);
+    }
+    decisionByActor.set(decision.actorId, decision);
+  }
+
+  const workById = new Map<string, WorkPlayer>();
+  for (const player of stable) {
+    workById.set(player.id, {
+      id: player.id,
+      slot: player.slot,
+      position: freezeCoord(player.position.row, player.position.col),
+      hp: player.hp,
+      energy: player.energy,
+      ammo: player.ammo,
+      reloading: player.reloading,
+      reloadRemaining: player.reloadRemaining,
+      alive: player.alive,
+      shotsSinceReload: readShotsSinceReload(player, rules),
+      energyCost: 0,
+      energyGain: 0,
+    });
+  }
+
+  const events: GameEvent[] = [];
+  const moveItems: Array<{ actorId: string; to: Coord }> = [];
+  const fireItems: Array<{ actorId: string; target: Coord }> = [];
+  const reloadIds: string[] = [];
+  const waitIds: string[] = [];
+  const eliminatedThisRound = new Map<
+    string,
+    "penalty" | "shot" | "collision"
+  >();
+
+  // Phase 1: validation, illegal penalties and runner abstain.
+  for (const player of roundStartAlive) {
+    const decision = decisionByActor.get(player.id);
+    if (decision === undefined || isAbstainDecision(decision)) {
+      events.push({ type: "abstain", round, actorId: player.id });
+      continue;
+    }
+    const actorObservation = observation(state, player.id, rules);
+    const parsedAction = (decision as { action?: unknown }).action;
+    const validation = validateAction(
+      state,
+      actorObservation,
+      parsedAction,
+      rules,
+    );
+    if (validation.status === "ok") {
+      const action = validation.action;
+      if (action.type === "move") {
+        moveItems.push({ actorId: player.id, to: action.to });
+      } else if (action.type === "fire") {
+        fireItems.push({ actorId: player.id, target: action.target });
+      } else if (action.type === "reload") {
+        reloadIds.push(player.id);
+      } else if (action.type === "wait") {
+        waitIds.push(player.id);
+      }
+      continue;
+    }
+    if (validation.status === "illegal") {
+      const work = workById.get(player.id)!;
+      const hpBefore = work.hp;
+      const penalty = Math.min(
+        rules.illegal.penaltyHp,
+        Math.max(0, hpBefore - rules.illegal.minHp),
+      );
+      work.hp = hpBefore - penalty;
+      events.push({
+        type: "illegal",
+        round,
+        actorId: player.id,
+        reason: validation.reason,
+        penalty,
+        hpBefore,
+        hpAfter: work.hp,
+      });
+      if (work.hp <= 0 && work.alive) {
+        work.alive = false;
+        eliminatedThisRound.set(player.id, "penalty");
+      }
+      continue;
+    }
+    // A malformed payload cannot arise from a parsed Decision batch; if a
+    // runner passes one through, it follows the retry/abstain path with no
+    // illegal penalty.
+    events.push({ type: "abstain", round, actorId: player.id });
+  }
+
+  // Phase 2: simultaneous moves and occupancy/collision grouping from
+  // round-start positions.
+  const moveCounts = new Map<string, number>();
+  for (const item of moveItems) {
+    const key = coordKey(item.to);
+    moveCounts.set(key, (moveCounts.get(key) ?? 0) + 1);
+  }
+  const collidingActors = new Set<string>();
+  const contestedCellByActor = new Map<string, Coord>();
+  for (const item of moveItems) {
+    const key = coordKey(item.to);
+    if ((moveCounts.get(key) ?? 0) >= 2) {
+      collidingActors.add(item.actorId);
+      contestedCellByActor.set(item.actorId, item.to);
+    } else {
+      const work = workById.get(item.actorId)!;
+      work.position = freezeCoord(item.to.row, item.to.col);
+    }
+  }
+  for (const item of moveItems) {
+    const start = roundStartById.get(item.actorId)!;
+    const work = workById.get(item.actorId)!;
+    events.push({
+      type: "move",
+      round,
+      actorId: item.actorId,
+      from: freezeCoord(start.position.row, start.position.col),
+      attempted: item.to,
+      to: freezeCoord(work.position.row, work.position.col),
+      outcome: collidingActors.has(item.actorId) ? "collision" : "moved",
+    });
+  }
+
+  // Phase 3a: compute every shot geometrically from the round-start snapshot.
+  const shotResults: ShotResult[] = [];
+  for (const item of fireItems) {
+    const shooterStart = roundStartById.get(item.actorId)!;
+    const from = freezeCoord(shooterStart.position.row, shooterStart.position.col);
+    const target = freezeCoord(item.target.row, item.target.col);
+    const distance = chebyshev(from, target);
+    const groups = ray(from, target);
+    const path: Coord[] = [];
+    let outcome: "hit" | "miss" | "blocked" = "miss";
+    let stopCell = target;
+    let hitPlayerId: string | null = null;
+
+    for (let groupIndex = 1; groupIndex < groups.length; groupIndex += 1) {
+      const group = groups[groupIndex];
+      let obstacleIndex = -1;
+      for (let cellIndex = 0; cellIndex < group.cells.length; cellIndex += 1) {
+        const cell = group.cells[cellIndex];
+        if (state.grid[cell.row][cell.col] === CELL_OBSTACLE) {
+          obstacleIndex = cellIndex;
+          break;
+        }
+      }
+      if (obstacleIndex >= 0) {
+        for (let cellIndex = 0; cellIndex <= obstacleIndex; cellIndex += 1) {
+          path.push(group.cells[cellIndex]);
+        }
+        outcome = "blocked";
+        stopCell = group.cells[obstacleIndex];
+        break;
+      }
+
+      const groupKeys = new Set(group.cells.map((cell) => coordKey(cell)));
+      const characters = roundStartAlive.filter(
+        (candidate) =>
+          candidate.id !== item.actorId &&
+          groupKeys.has(coordKey(candidate.position)),
+      );
+      if (characters.length > 0) {
+        const chosen =
+          characters.length === 1
+            ? characters[0]
+            : [...characters].sort((a, b) =>
+                compareSeededIds(
+                  state.seed,
+                  `intercept:${round}`,
+                  a.id,
+                  b.id,
+                ),
+              )[0];
+        const chosenIndex = group.cells.findIndex(
+          (cell) =>
+            cell.row === chosen.position.row &&
+            cell.col === chosen.position.col,
+        );
+        for (let cellIndex = 0; cellIndex <= chosenIndex; cellIndex += 1) {
+          path.push(group.cells[cellIndex]);
+        }
+        outcome = "hit";
+        hitPlayerId = chosen.id;
+        stopCell = freezeCoord(chosen.position.row, chosen.position.col);
+        break;
+      }
+
+      for (const cell of group.cells) {
+        path.push(cell);
+      }
+      if (groupIndex === groups.length - 1) {
+        outcome = "miss";
+        stopCell = freezeCoord(target.row, target.col);
+        break;
+      }
+    }
+
+    const impactDistance =
+      outcome === "hit" ? chebyshev(from, stopCell) : null;
+    const rawDamage =
+      impactDistance === null ? 0 : damageAtDistance(rules, impactDistance);
+
+    const shooterWork = workById.get(item.actorId)!;
+    const ammoBefore = shooterWork.ammo;
+    shooterWork.ammo = Math.max(0, shooterWork.ammo - 1);
+    shooterWork.energyCost += rules.energy.fireCost;
+    shooterWork.shotsSinceReload += 1;
+    if (
+      shooterWork.ammo === 0 ||
+      shooterWork.shotsSinceReload >= rules.ammo.reloadEvery
+    ) {
+      shooterWork.reloading = true;
+      shooterWork.reloadRemaining = rules.ammo.reloadRounds;
+    }
+
+    shotResults.push({
+      actorId: item.actorId,
+      actionTarget: target,
+      from,
+      distance,
+      impactDistance,
+      path: Object.freeze(path),
+      stopCell,
+      outcome,
+      hitPlayerId,
+      rawDamage,
+      ammoBefore,
+      ammoAfter: shooterWork.ammo,
+      reloadingAfter: shooterWork.reloading,
+      reloadRemainingAfter: shooterWork.reloadRemaining,
+      actualDamage: 0,
+      damageHpBefore: null,
+      damageHpAfter: null,
+    });
+  }
+
+  // Phase 3b: apply all shot damage simultaneously. Per target, seed-derived
+  // attacker order allocates remaining HP and damage energy (only actual
+  // deducted enemy HP earns energy; overkill earns none).
+  const hitsByTarget = new Map<string, ShotResult[]>();
+  for (const shot of shotResults) {
+    if (shot.outcome === "hit" && shot.hitPlayerId !== null) {
+      const existing = hitsByTarget.get(shot.hitPlayerId);
+      if (existing === undefined) {
+        hitsByTarget.set(shot.hitPlayerId, [shot]);
+      } else {
+        existing.push(shot);
+      }
+    }
+  }
+  for (const targetPlayer of stable) {
+    const hits = hitsByTarget.get(targetPlayer.id);
+    if (hits === undefined) {
+      continue;
+    }
+    const orderedHits = [...hits].sort((a, b) =>
+      compareSeededIds(state.seed, `damage:${round}`, a.actorId, b.actorId),
+    );
+    const targetWork = workById.get(targetPlayer.id)!;
+    for (const hit of orderedHits) {
+      const hpBefore = targetWork.hp;
+      const applied =
+        targetWork.hp > 0 ? Math.min(targetWork.hp, hit.rawDamage) : 0;
+      const hpAfter = hpBefore - applied;
+      targetWork.hp = hpAfter;
+      hit.actualDamage = applied;
+      hit.damageHpBefore = hpBefore;
+      hit.damageHpAfter = hpAfter;
+      if (applied >= 1) {
+        const attackerWork = workById.get(hit.actorId)!;
+        attackerWork.energyGain += 1;
+      }
+      if (hpAfter <= 0 && targetWork.alive) {
+        targetWork.alive = false;
+        if (!eliminatedThisRound.has(targetWork.id)) {
+          eliminatedThisRound.set(targetWork.id, "shot");
+        }
+      }
+    }
+  }
+
+  const shotByActor = new Map<string, ShotResult>();
+  for (const shot of shotResults) {
+    shotByActor.set(shot.actorId, shot);
+  }
+  for (const player of stable) {
+    const shot = shotByActor.get(player.id);
+    if (shot === undefined) {
+      continue;
+    }
+    const shotEvent: Record<string, unknown> = {
+      type: "shot",
+      round,
+      actorId: shot.actorId,
+      from: shot.from,
+      target: shot.actionTarget,
+      distance: shot.distance,
+      impactDistance: shot.impactDistance,
+      path: shot.path,
+      stopCell: shot.stopCell,
+      outcome: shot.outcome,
+      rawDamage: shot.rawDamage,
+      ammoBefore: shot.ammoBefore,
+      ammoAfter: shot.ammoAfter,
+      reloadingAfter: shot.reloadingAfter,
+      reloadRemainingAfter: shot.reloadRemainingAfter,
+    };
+    if (shot.hitPlayerId !== null) {
+      shotEvent.hitPlayerId = shot.hitPlayerId;
+    }
+    events.push(shotEvent as GameEvent);
+    if (shot.outcome === "hit" && shot.hitPlayerId !== null) {
+      events.push({
+        type: "damage",
+        round,
+        sourceId: shot.actorId,
+        targetId: shot.hitPlayerId,
+        rawDamage: shot.rawDamage,
+        amount: shot.actualDamage,
+        hpBefore: shot.damageHpBefore,
+        hpAfter: shot.damageHpAfter,
+      });
+    }
+  }
+
+  // Phase 4: collision damage is deducted after shots and before any ring
+  // phase; it can be lethal, never hits already-eliminated tanks, never adds
+  // attack energy and never emits a penalty.
+  for (const player of stable) {
+    if (!collidingActors.has(player.id)) {
+      continue;
+    }
+    const work = workById.get(player.id)!;
+    if (!work.alive) {
+      continue;
+    }
+    const hpBefore = work.hp;
+    const amount = Math.min(rules.movement.collisionDamageHp, hpBefore);
+    work.hp = hpBefore - amount;
+    events.push({
+      type: "collisionDamage",
+      round,
+      actorId: player.id,
+      cell: contestedCellByActor.get(player.id)!,
+      amount,
+      hpBefore,
+      hpAfter: work.hp,
+    });
+    if (work.hp <= 0 && work.alive) {
+      work.alive = false;
+      if (!eliminatedThisRound.has(player.id)) {
+        eliminatedThisRound.set(player.id, "collision");
+      }
+    }
+  }
+
+  // Phase 5: successful reload actions advance reload progress.
+  for (const actorId of reloadIds) {
+    const work = workById.get(actorId)!;
+    const ammoBefore = work.ammo;
+    const reloadingBefore = work.reloading;
+    const reloadRemainingBefore = work.reloadRemaining;
+    const remainingAfter = Math.max(0, reloadRemainingBefore - 1);
+    let completed = false;
+    if (remainingAfter <= 0) {
+      completed = true;
+      work.reloading = false;
+      work.reloadRemaining = 0;
+      work.ammo = rules.ammo.max;
+      work.shotsSinceReload = 0;
+    } else {
+      work.reloading = true;
+      work.reloadRemaining = remainingAfter;
+    }
+    events.push({
+      type: "reload",
+      round,
+      actorId,
+      ammoBefore,
+      ammoAfter: work.ammo,
+      reloadingBefore,
+      reloadingAfter: work.reloading,
+      reloadRemainingBefore,
+      reloadRemainingAfter: work.reloadRemaining,
+      completed,
+    });
+  }
+
+  // Phase 6: explicit wait actions (only waitCharge is active in this slice).
+  for (const actorId of waitIds) {
+    const work = workById.get(actorId)!;
+    const charge = rules.energy.waitCharge;
+    if (charge > 0) {
+      work.energyGain += charge;
+    }
+    events.push({ type: "wait", round, actorId, charge });
+  }
+
+  // Optional passive survival charge, capped with the same energy budget.
+  if (rules.energy.roundSurvived > 0) {
+    for (const player of stable) {
+      const work = workById.get(player.id)!;
+      if (work.alive) {
+        work.energyGain += rules.energy.roundSurvived;
+      }
+    }
+  }
+
+  for (const player of stable) {
+    const work = workById.get(player.id)!;
+    work.energy = Math.max(
+      0,
+      Math.min(
+        rules.energy.max,
+        player.energy - work.energyCost + work.energyGain,
+      ),
+    );
+  }
+
+  // Elimination events in stable player order, not decision/return order.
+  for (const player of stable) {
+    const cause = eliminatedThisRound.get(player.id);
+    if (cause !== undefined) {
+      const work = workById.get(player.id)!;
+      events.push({
+        type: "elimination",
+        round,
+        actorId: player.id,
+        cause,
+        hp: work.hp,
+      });
+    }
+  }
+
+  const nextPlayers = state.players.map((original) =>
+    buildPlayer(workById.get(original.id)!),
+  );
+  const nextState: State = Object.freeze({
+    seed: state.seed,
+    round,
+    rules,
+    grid: state.grid,
+    players: Object.freeze(nextPlayers),
+  });
+  const ranking = rankPlayers(nextState, rules);
+  events.push({
+    type: "roundEnd",
+    round,
+    ranking,
+    rankTieBreak: "hp,energy,seed",
+  });
+
+  return { state: nextState, events: Object.freeze(events) };
+}
+
+/**
+ * Rank players best to worst: still-alive players before eliminated players,
+ * then remaining HP, energy and a deterministic seed-derived order.
+ */
+export function rankPlayers(state: State, _rules: Ruleset): readonly string[] {
+  const ordered = [...state.players].sort((a, b) => {
+    if (a.alive !== b.alive) {
+      return a.alive ? -1 : 1;
+    }
+    if (a.hp !== b.hp) {
+      return b.hp - a.hp;
+    }
+    if (a.energy !== b.energy) {
+      return b.energy - a.energy;
+    }
+    return compareSeededIds(state.seed, "rank", a.id, b.id);
+  });
+  return Object.freeze(ordered.map((player) => player.id));
+}

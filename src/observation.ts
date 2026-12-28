@@ -1,0 +1,74 @@
+import type { Coord, Grid, Ruleset, State } from "./types.ts";
+
+export interface ObservedPlayer {
+  readonly id: string;
+  readonly slot: number;
+  readonly position: Coord;
+  readonly alive: boolean;
+}
+
+export interface SelfObservation extends ObservedPlayer {
+  readonly hp: number;
+  readonly energy: number;
+  readonly ammo: number;
+  readonly reloading: boolean;
+  readonly reloadRemaining: number;
+}
+
+export interface Observation {
+  readonly actorId: string;
+  readonly round: number;
+  readonly boardSize: number;
+  readonly grid: Grid;
+  readonly self: SelfObservation;
+  readonly players: readonly ObservedPlayer[];
+}
+
+function freezeCoord(row: number, col: number): Coord {
+  return Object.freeze({ row, col });
+}
+
+/**
+ * Default (fog-off) observation: full map and all positions are visible,
+ * but other players only expose position/alive unless showAllState is added
+ * in a later slice. The actor always gets its own full state.
+ */
+export function observation(
+  state: State,
+  actorId: string,
+  _rules: Ruleset,
+): Observation {
+  const actor = state.players.find((player) => player.id === actorId);
+  if (actor === undefined) {
+    throw new Error(`Unknown actor: ${actorId}`);
+  }
+
+  const players: ObservedPlayer[] = state.players.map((player) =>
+    Object.freeze({
+      id: player.id,
+      slot: player.slot,
+      position: freezeCoord(player.position.row, player.position.col),
+      alive: player.alive,
+    }),
+  );
+  const self: SelfObservation = Object.freeze({
+    id: actor.id,
+    slot: actor.slot,
+    position: freezeCoord(actor.position.row, actor.position.col),
+    alive: actor.alive,
+    hp: actor.hp,
+    energy: actor.energy,
+    ammo: actor.ammo,
+    reloading: actor.reloading,
+    reloadRemaining: actor.reloadRemaining,
+  });
+
+  return Object.freeze({
+    actorId,
+    round: state.round,
+    boardSize: state.grid.length,
+    grid: state.grid,
+    self,
+    players: Object.freeze(players),
+  });
+}
