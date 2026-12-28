@@ -1,5 +1,6 @@
 import type { ScriptDecision, SimulationResult } from "../../src/simulate.ts";
 import type { Action, Coord, GameEvent, State } from "../../src/types.ts";
+import { t, type Language } from "./i18n.ts";
 
 export interface ArenaFraction {
   readonly numerator: number;
@@ -119,30 +120,58 @@ export function shotsFromEvents(
   return shots;
 }
 
-export function formatActionLabel(action: Action): string {
+export function formatActionLabel(
+  action: Action,
+  language: Language = "en",
+): string {
   switch (action.type) {
     case "move":
-      return `Move to (${action.to.row}, ${action.to.col})`;
+      return t(language, "actionMove", {
+        row: action.to.row,
+        col: action.to.col,
+      });
     case "fire":
-      return `Fire at (${action.target.row}, ${action.target.col})`;
+      return t(language, "actionFire", {
+        row: action.target.row,
+        col: action.target.col,
+      });
     case "shield":
-      return "Shield";
+      return t(language, "actionShield");
     case "ultimate":
-      return `Ultimate at (${action.target.row}, ${action.target.col})`;
+      return t(language, "actionUltimate", {
+        row: action.target.row,
+        col: action.target.col,
+      });
     case "reload":
-      return "Reload";
+      return t(language, "actionReload");
     case "wait":
-      return "Wait";
+      return t(language, "actionWait");
   }
 }
 
-function formatCoord(coord: Coord | null): string {
-  return coord === null ? "unknown cell" : `(${coord.row}, ${coord.col})`;
+function formatCoord(coord: Coord | null, language: Language): string {
+  return coord === null
+    ? t(language, "unknownCell")
+    : `(${coord.row}, ${coord.col})`;
+}
+
+function localizeCause(cause: string, language: Language): string {
+  if (cause === "shot") {
+    return t(language, "causeShot");
+  }
+  if (cause === "collision") {
+    return t(language, "causeCollision");
+  }
+  if (cause === "penalty") {
+    return t(language, "causePenalty");
+  }
+  return cause;
 }
 
 function resultForDecision(
   decision: ScriptDecision,
   events: readonly GameEvent[],
+  language: Language,
 ): string {
   const actorId = decision.actorId;
   const actorEvents = events.filter((event) => event.actorId === actorId);
@@ -150,14 +179,17 @@ function resultForDecision(
   if (illegal !== undefined) {
     const penalty =
       typeof illegal.penalty === "number" ? illegal.penalty : 0;
-    return `Illegal action (${String(illegal.reason)}): -${penalty} HP`;
+    return t(language, "resultIllegal", {
+      reason: String(illegal.reason),
+      penalty,
+    });
   }
   const abstain = actorEvents.find((event) => event.type === "abstain");
   if (abstain !== undefined) {
-    return "Abstained";
+    return t(language, "resultAbstain");
   }
 
-  let actionResult = "Settled";
+  let actionResult = t(language, "resultSettled");
   const action = decision.action;
   if (action.type === "move") {
     const move = actorEvents.find((event) => event.type === "move");
@@ -165,10 +197,16 @@ function resultForDecision(
       const to = readCoord(move.to) ?? action.to;
       actionResult =
         move.outcome === "collision"
-          ? `Collision at ${formatCoord(to)}`
-          : `Moved to ${formatCoord(to)}`;
+          ? t(language, "resultCollision", {
+              coord: formatCoord(to, language),
+            })
+          : t(language, "resultMoved", {
+              coord: formatCoord(to, language),
+            });
     } else {
-      actionResult = `Move to ${formatCoord(action.to)}`;
+      actionResult = t(language, "resultMoveFallback", {
+        coord: formatCoord(action.to, language),
+      });
     }
   } else if (action.type === "fire") {
     const shot = actorEvents.find((event) => event.type === "shot");
@@ -183,48 +221,58 @@ function resultForDecision(
             event.sourceId === actorId &&
             event.targetId === targetId,
         );
-        const amount =
+        actionResult =
           damage !== undefined && typeof damage.amount === "number"
-            ? ` for ${damage.amount} HP`
-            : "";
-        actionResult = `Hit ${targetId}${amount}`;
+            ? t(language, "resultHitWithDamage", {
+                targetId,
+                amount: damage.amount,
+              })
+            : t(language, "resultHit", { targetId });
       } else if (shot.outcome === "blocked") {
-        actionResult = `Blocked at ${formatCoord(stopCell)}`;
+        actionResult = t(language, "resultBlocked", {
+          coord: formatCoord(stopCell, language),
+        });
       } else if (shot.outcome === "miss") {
-        actionResult = "Missed";
+        actionResult = t(language, "resultMiss");
       } else {
-        actionResult = `Shot settled: ${String(shot.outcome)}`;
+        actionResult = t(language, "resultShotSettled", {
+          outcome: String(shot.outcome),
+        });
       }
     } else {
-      actionResult = `Fire at ${formatCoord(action.target)}`;
+      actionResult = t(language, "resultFireFallback", {
+        coord: formatCoord(action.target, language),
+      });
     }
   } else if (action.type === "reload") {
     const reload = actorEvents.find((event) => event.type === "reload");
     if (reload !== undefined) {
       if (reload.completed === true) {
-        actionResult = "Reloaded";
+        actionResult = t(language, "resultReloaded");
       } else {
         const remaining =
           typeof reload.reloadRemainingAfter === "number"
             ? reload.reloadRemainingAfter
             : 0;
-        actionResult = `Reloading (${remaining} round(s) left)`;
+        actionResult = t(language, "resultReloading", { remaining });
       }
     } else {
-      actionResult = "Reload";
+      actionResult = t(language, "resultReloadFallback");
     }
   } else if (action.type === "wait") {
     const wait = actorEvents.find((event) => event.type === "wait");
     if (wait !== undefined) {
       const charge = typeof wait.charge === "number" ? wait.charge : 0;
-      actionResult = `Waited (+${charge} energy)`;
+      actionResult = t(language, "resultWaited", { charge });
     } else {
-      actionResult = "Waited";
+      actionResult = t(language, "resultWaitFallback");
     }
   } else if (action.type === "shield") {
-    actionResult = "Shield recorded (no engine effect in this slice)";
+    actionResult = t(language, "resultShieldRecorded");
   } else if (action.type === "ultimate") {
-    actionResult = `Ultimate at ${formatCoord(action.target)} recorded (no engine effect in this slice)`;
+    actionResult = t(language, "resultUltimateRecorded", {
+      coord: formatCoord(action.target, language),
+    });
   }
 
   const elimination = actorEvents.find(
@@ -233,7 +281,9 @@ function resultForDecision(
   if (elimination !== undefined) {
     const cause =
       typeof elimination.cause === "string" ? elimination.cause : "unknown";
-    return `${actionResult}; eliminated (${cause})`;
+    return `${actionResult}${t(language, "resultEliminatedSuffix", {
+      cause: localizeCause(cause, language),
+    })}`;
   }
   return actionResult;
 }
@@ -241,13 +291,14 @@ function resultForDecision(
 export function deriveRoundDetails(
   decisions: readonly ScriptDecision[],
   events: readonly GameEvent[],
+  language: Language = "en",
 ): readonly RoundActorDetail[] {
   return decisions.map((decision) => ({
     actorId: decision.actorId,
     action: decision.action,
-    actionLabel: formatActionLabel(decision.action),
+    actionLabel: formatActionLabel(decision.action, language),
     reason: decision.reason,
-    result: resultForDecision(decision, events),
+    result: resultForDecision(decision, events, language),
   }));
 }
 

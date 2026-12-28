@@ -1,4 +1,5 @@
 export interface TeamPalette {
+  readonly id: "vermilion" | "teal";
   readonly name: string;
   readonly main: string;
   readonly dark: string;
@@ -6,6 +7,7 @@ export interface TeamPalette {
 }
 
 const VERMILION: TeamPalette = {
+  id: "vermilion",
   name: "Vermilion",
   main: "#d9462f",
   dark: "#982918",
@@ -13,6 +15,7 @@ const VERMILION: TeamPalette = {
 };
 
 const TEAL: TeamPalette = {
+  id: "teal",
   name: "Teal",
   main: "#0f8b8d",
   dark: "#075f61",
