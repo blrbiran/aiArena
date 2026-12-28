@@ -49,12 +49,31 @@ function readCoord(value: unknown): Coord | null {
   if (
     typeof row !== "number" ||
     typeof col !== "number" ||
-    !Number.isFinite(row) ||
-    !Number.isFinite(col)
+    !Number.isSafeInteger(row) ||
+    !Number.isSafeInteger(col)
   ) {
     return null;
   }
   return { row, col };
+}
+
+const DISALLOWED_REASON_CODE_POINT_PATTERN =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (Number.isNaN(next) || next < 0xdc00 || next > 0xdfff) {
+        return true;
+      }
+      index += 1;
+    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function readReason(value: unknown): string | null {
@@ -63,6 +82,12 @@ function readReason(value: unknown): string | null {
   }
   const trimmed = value.trim();
   if (trimmed.length === 0) {
+    return null;
+  }
+  if (
+    DISALLOWED_REASON_CODE_POINT_PATTERN.test(trimmed) ||
+    hasLoneSurrogate(trimmed)
+  ) {
     return null;
   }
   if (!/[^\s\u200b-\u200d\u2060\ufeff]/u.test(trimmed)) {

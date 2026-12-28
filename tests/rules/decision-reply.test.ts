@@ -210,3 +210,95 @@ test("transport accepts action shapes without semantic adjudication", () => {
     code: MALFORMED_DECISION_REPLY,
   });
 });
+
+test("reason rejects line breaks, controls, bidi overrides, and lone surrogates", () => {
+  const rejected: ReadonlyArray<readonly [string, string]> = [
+    ["embedded newline", "line one\nline two"],
+    ["carriage return", "line one\rline two"],
+    ["tab", "line one\tline two"],
+    ["NUL", "\u0000"],
+    ["BEL", "\u0007"],
+    ["ESC", "\u001b"],
+    ["DEL", "\u007f"],
+    ["C1 NEL", "safe\u0085text"],
+    ["C1 control", "safe\u009btext"],
+    ["line separator U+2028", "line one\u2028line two"],
+    ["paragraph separator U+2029", "line one\u2029line two"],
+    ["RLO bidi override", "safe\u202egnp.exe"],
+    ["LRE bidi override", "safe\u202atext"],
+    ["bidi isolate", "safe\u2066text\u2069"],
+    ["RTL mark", "safe\u200ftext"],
+    ["lone high surrogate", "bad \ud83d text"],
+    ["lone low surrogate", "bad \ude00 text"],
+  ];
+  for (const [label, reason] of rejected) {
+    assert.deepEqual(
+      parseDecisionReply({ type: "wait", reason }),
+      { ok: false, code: MALFORMED_DECISION_REPLY },
+      `expected ${label} to be rejected`,
+    );
+  }
+
+  const accepted = [
+    "Hello, 世界!",
+    "Emoji 😀 👍🏽 family 👨‍👩‍👧‍👦",
+    "Café naïve résumé — hold position.",
+  ];
+  for (const reason of accepted) {
+    const result = parseDecisionReply({ type: "wait", reason });
+    assert.equal(result.ok, true, `expected ${reason} to be accepted`);
+    if (result.ok) {
+      assert.equal(result.reason, reason);
+    }
+  }
+});
+
+test("coordinates require safe integers but accept negative and out-of-map values", () => {
+  const rejectedCoords: ReadonlyArray<unknown> = [
+    { row: 1.5, col: 2 },
+    { row: 1, col: 2.5 },
+    { row: Number.NaN, col: 2 },
+    { row: 1, col: Number.POSITIVE_INFINITY },
+    { row: Number.MAX_SAFE_INTEGER + 1, col: 0 },
+    { row: "1", col: 2 },
+  ];
+  for (const coord of rejectedCoords) {
+    assert.deepEqual(
+      parseDecisionReply({
+        type: "move",
+        to: coord,
+        reason: "Move there.",
+      }),
+      { ok: false, code: MALFORMED_DECISION_REPLY },
+      `expected coordinate ${JSON.stringify(coord)} to be rejected`,
+    );
+    assert.deepEqual(
+      parseDecisionReply({
+        type: "fire",
+        target: coord,
+        reason: "Fire there.",
+      }),
+      { ok: false, code: MALFORMED_DECISION_REPLY },
+    );
+  }
+
+  const acceptedCoords: ReadonlyArray<Record<string, number>> = [
+    { row: -5, col: 999 },
+    { row: Number.MIN_SAFE_INTEGER, col: Number.MAX_SAFE_INTEGER },
+  ];
+  for (const coord of acceptedCoords) {
+    for (const type of ["move", "fire", "ultimate"] as const) {
+      const field = type === "move" ? "to" : "target";
+      const result = parseDecisionReply({
+        type,
+        [field]: coord,
+        reason: "Syntactically valid transport.",
+      });
+      assert.equal(
+        result.ok,
+        true,
+        `expected ${type} coord ${JSON.stringify(coord)} accepted`,
+      );
+    }
+  }
+});
