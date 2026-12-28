@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createInitialState } from "../../src/board.ts";
+import { runConfiguredMatch } from "../../src/configured-runner.ts";
 import { hashCanonicalState } from "../../src/canonical-json.ts";
 import { resolveRound } from "../../src/engine.ts";
 import {
@@ -23,6 +24,7 @@ import {
   type RatingBatchManifest,
   type RatingParticipant,
 } from "../../src/rating-batch.ts";
+import { normalize as normalizePlayerConfig } from "../../src/player-config.ts";
 import { normalizeRuleset } from "../../src/rules.ts";
 import { replayGameLog } from "../../src/replay.ts";
 import type { SimulationResult, SimulationRound } from "../../src/simulate.ts";
@@ -552,6 +554,9 @@ test("summary computes win rate, mean place, counts, and seed-block uncertainty 
   assert.equal(conditionSummary.totals.abstains, 0);
   assert.equal(conditionSummary.totals.parseFailures, null);
   assert.equal(conditionSummary.totals.timeouts, null);
+  assert.equal(conditionSummary.roundCapRate, 0);
+  assert.equal(conditionSummary.diagnostics.roundCap.cappedMatches, 0);
+  assert.equal(conditionSummary.diagnostics.ties.status, "unavailable");
 
   const alpha = conditionSummary.participants.find(
     (participant) => participant.participantKey === alphaKey,
@@ -610,6 +615,9 @@ test("abstain counts come from verified log events and unverified logs are rejec
   assert.equal(entry.games, 2);
   assert.equal(entry.totals.illegalActions, 0);
   assert.equal(entry.totals.abstains, 10);
+  assert.equal(entry.roundCapRate, 1);
+  assert.equal(entry.diagnostics.roundCap.cappedMatches, 2);
+  assert.equal(entry.status, "insufficient_evidence");
   for (const participant of entry.participants) {
     assert.equal(participant.games, 2);
     assert.equal(participant.abstains, 5);
@@ -846,4 +854,115 @@ test("fixed-team and FFA logs are never mixed within a condition", () => {
       }),
     /team.?mode|fixed|ffa/i,
   );
+});
+
+test("summarizing a v2 abstain log uses an explicit marker and does not throw", async () => {
+  const normalized = normalizePlayerConfig({
+    teamMode: "ffa",
+    players: [
+      {
+        alias: "A",
+        team: null,
+        driver: "openai",
+        model: "fixture-a",
+        providerId: "fixture",
+      },
+      { alias: "B", team: null, driver: "script" },
+    ],
+    providers: [
+      {
+        id: "fixture",
+        baseUrl: "https://example.com/v1",
+        apiKeyEnv: "FIXTURE_KEY",
+      },
+    ],
+  });
+  assert.equal(normalized.ok, true);
+  if (!normalized.ok) {
+    return;
+  }
+  const rules = normalizeRuleset({
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 2 },
+    maxRounds: 1,
+  });
+  const result = await runConfiguredMatch({
+    config: normalized.config,
+    seed: 42,
+    rules,
+    deadlineMs: 100,
+    provider: () => undefined,
+  });
+  assert.ok(
+    result.log.rounds[0].decisions.some(
+      (decision) => "abstain" in decision && decision.abstain === true,
+    ),
+    "fixture log uses a v2 abstain decision without an action field",
+  );
+  const condition = baseCondition({
+    rulesetHash: hashCanonicalState(rules),
+    playerCount: 2,
+    teamMode: "ffa",
+    seedList: [42],
+  });
+  const manifest = createBatchManifest({
+    condition,
+    participants: scriptParticipants([
+      ["A", "a"],
+      ["B", "b"],
+    ]),
+  });
+  const logs: RatingBatchLogEntry[] = manifest.matches.map((match) => ({
+    matchId: match.matchId,
+    rawLog: result.logBytes,
+  }));
+  const summary = summarizeRatingBatch({
+    runs: [{ manifest, logs }],
+    bootstrap: { resamples: 5, seed: 1 },
+  });
+  assert.equal(summary.conditions[0].games, 2);
+  assert.ok(summary.conditions[0].totals.abstains >= 1);
+  assert.equal(
+    summary.conditions[0].diagnostics.swapTrajectory.blocks.length,
+    1,
+  );
+});
+
+test("trajectory diagnostics compare rotations within the same pairing instead of pooling pairings per seed", () => {
+  const condition = baseCondition({ seedList: [42], playerCount: 2 });
+  const manifest = createBatchManifest({
+    condition,
+    participants: scriptParticipants([
+      ["A", "a"],
+      ["B", "b"],
+      ["C", "c"],
+    ]),
+  });
+  assert.equal(manifest.matches.length, 6);
+  const pairingIds = [...new Set(manifest.matches.map((match) => match.pairingId))];
+  assert.equal(pairingIds.length, 3);
+  const logA = logWithWinner(42, "p1");
+  const logB = logWithWinner(42, "p2");
+  const logs: RatingBatchLogEntry[] = manifest.matches.map((match) => {
+    const pairingIndex = pairingIds.indexOf(match.pairingId);
+    return {
+      matchId: match.matchId,
+      rawLog: pairingIndex === 1 ? logB : logA,
+    };
+  });
+  const summary = summarizeRatingBatch({
+    runs: [{ manifest, logs }],
+    bootstrap: { resamples: 5, seed: 1 },
+  });
+  const swap = summary.conditions[0].diagnostics.swapTrajectory;
+  assert.equal(swap.blocks.length, 3, "one trajectory block per pairing for the seed");
+  for (const block of swap.blocks) {
+    assert.equal(block.seed, 42);
+    assert.ok(pairingIds.includes(block.pairingId));
+    assert.equal(block.matchesPlayed, 2);
+    assert.equal(block.comparable, true);
+    assert.equal(block.distinctTrajectories, 1);
+    assert.equal(block.trajectoryDifferentiating, false);
+  }
+  assert.equal(swap.trajectoryDifferentiatingSeedBlocks, 0);
 });

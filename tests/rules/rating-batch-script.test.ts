@@ -430,3 +430,139 @@ test("pre-existing output directories and files are refused byte-identically", (
     assert.equal(readFileSync(existingFile, "utf8"), "KEEP-FILE\n");
   });
 });
+
+test("neutral seeds 42..45 report insufficient_evidence with auditable trajectory diagnostics and caveat", () => {
+  const plan = planScriptBatch({ seeds: [42, 43, 44, 45], maxRounds: 12 });
+  const generated = generateScriptBatchLogs(plan);
+  const summary = summarizeScriptBatchLogs(plan, generated.logs, {
+    resamples: 40,
+    seed: 7,
+  });
+  const condition = summary.conditions[0];
+  assert.equal(condition.status, "insufficient_evidence");
+  assert.equal(condition.undecided, true);
+  assert.ok(condition.caveat !== null);
+  assert.match(condition.caveat!, /Insufficient evidence/i);
+  assert.match(condition.caveat!, /no seed block/i);
+  assert.match(condition.caveat!, /public reasons/i);
+  assert.match(condition.caveat!, /minimum 5/i);
+  assert.match(condition.caveat!, /degenerate/i);
+  assert.equal(condition.uncertainty.degenerateIntervals, true);
+  for (const participant of condition.participants) {
+    assert.equal(participant.uncertainty.degenerate, true);
+  }
+
+  const swap = condition.diagnostics.swapTrajectory;
+  assert.equal(
+    swap.method,
+    "complete-observable-action-trajectory-ignoring-public-reasons/v1",
+  );
+  assert.equal(swap.minIndependentSeedBlocks, 5);
+  assert.equal(swap.independentSeedBlocks, 4);
+  assert.equal(swap.comparableSeedBlocks, 4);
+  assert.equal(swap.trajectoryDifferentiatingSeedBlocks, 0);
+  assert.equal(swap.blocks.length, 4);
+  assert.deepEqual(
+    swap.blocks.map((block) => block.seed),
+    [42, 43, 44, 45],
+  );
+  for (const block of swap.blocks) {
+    assert.equal(block.matchesPlayed, 2);
+    assert.equal(block.comparable, true);
+    assert.equal(block.distinctTrajectories, 1);
+    assert.equal(block.trajectoryDifferentiating, false);
+    assert.equal(block.matches.length, 2);
+    assert.equal(block.matches[0].trajectoryHash, block.matches[1].trajectoryHash);
+    assert.match(block.matches[0].trajectoryHash, /^[0-9a-f]{64}$/);
+  }
+
+  assert.equal(condition.roundCapRate, 0.5);
+  assert.equal(condition.diagnostics.roundCap.status, "available");
+  assert.equal(condition.diagnostics.roundCap.matches, 8);
+  assert.equal(condition.diagnostics.roundCap.cappedMatches, 4);
+  assert.equal(condition.diagnostics.roundCap.rate, 0.5);
+
+  assert.equal(condition.diagnostics.ties.status, "unavailable");
+  assert.equal(condition.diagnostics.ties.count, null);
+  assert.match(condition.diagnostics.ties.reason, /tie-break|tie marker/i);
+});
+
+test("predeclared positive fixture proves trajectory diagnostics detect real policy-choice differences", () => {
+  const plan = planScriptBatch({
+    seeds: [0, 6, 9, 10, 12],
+    maxRounds: 20,
+  });
+  const generated = generateScriptBatchLogs(plan);
+  const summary = summarizeScriptBatchLogs(plan, generated.logs, {
+    resamples: 30,
+    seed: 7,
+  });
+  const condition = summary.conditions[0];
+  assert.equal(condition.status, "sufficient_evidence");
+  assert.equal(condition.undecided, false);
+  assert.equal(condition.games, 10);
+  const swap = condition.diagnostics.swapTrajectory;
+  assert.equal(swap.independentSeedBlocks, 5);
+  assert.equal(swap.comparableSeedBlocks, 5);
+  assert.equal(swap.trajectoryDifferentiatingSeedBlocks, 5);
+  for (const block of swap.blocks) {
+    assert.equal(block.matchesPlayed, 2);
+    assert.equal(block.trajectoryDifferentiating, true);
+    assert.equal(block.distinctTrajectories, 2);
+    assert.notEqual(
+      block.matches[0].trajectoryHash,
+      block.matches[1].trajectoryHash,
+    );
+  }
+  if (condition.caveat !== null) {
+    assert.match(condition.caveat, /degenerate|certainty|descriptive/i);
+  }
+  assert.equal(condition.roundCapRate, 0.1);
+  assert.equal(condition.diagnostics.roundCap.cappedMatches, 1);
+});
+
+test("CLI summary.json carries status, caveat, cap rate, and unavailable tie marker", () => {
+  withScratch((dir) => {
+    const outDir = path.join(dir, "neutral-batch");
+    const result = runScript([
+      "--seeds",
+      "42,43,44,45",
+      "--max-rounds",
+      "12",
+      "--out",
+      outDir,
+      "--bootstrap-resamples",
+      "40",
+      "--bootstrap-seed",
+      "7",
+    ]);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    const raw = readFileSync(path.join(outDir, "summary.json"), "utf8");
+    assert.ok(raw.includes('"status": "insufficient_evidence"'));
+    const document = JSON.parse(raw) as {
+      status: string;
+      undecided: boolean;
+      caveat: string | null;
+      roundCapRate: number;
+      diagnostics: {
+        swapTrajectory: {
+          trajectoryDifferentiatingSeedBlocks: number;
+        };
+        ties: { status: string; count: null };
+      };
+      summary: {
+        conditions: Array<{ status: string; caveat: string | null }>;
+      };
+    };
+    assert.equal(document.status, "insufficient_evidence");
+    assert.equal(document.undecided, true);
+    assert.ok(document.caveat !== null);
+    assert.match(document.caveat!, /Insufficient evidence/i);
+    assert.equal(document.roundCapRate, 0.5);
+    assert.equal(document.diagnostics.swapTrajectory.trajectoryDifferentiatingSeedBlocks, 0);
+    assert.equal(document.diagnostics.ties.status, "unavailable");
+    assert.equal(document.diagnostics.ties.count, null);
+    assert.equal(document.summary.conditions[0].status, "insufficient_evidence");
+    assert.ok(document.summary.conditions[0].caveat !== null);
+  });
+});
