@@ -25,6 +25,8 @@ const EN_MESSAGES = {
   round: "Round",
   stageHint:
     "Press Start to run the real offline simulation, then replay each settled round on the board.",
+  startLocalOnlyNote:
+    "Start runs only the built-in local script simulation; the Players & providers draft is not used by Start and no provider is called.",
   startError: "Could not start match: {message}",
   matchComplete: "Match complete · Ranking: {ranking}",
   boardAriaReplay:
@@ -216,6 +218,8 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   speed: "速度",
   round: "回合",
   stageHint: "点击开始运行真实的离线模拟，然后可在棋盘上逐回合回放已结算的结果。",
+  startLocalOnlyNote:
+    "「开始」只运行内置的本地脚本模拟；不会使用「玩家与提供商」草稿，也不会调用任何模型提供商。",
   startError: "无法开始对局：{message}",
   matchComplete: "对局结束 · 排名：{ranking}",
   boardAriaReplay: "竞技场棋盘：回放第 {round}/{total} 回合，{players} 辆坦克",
