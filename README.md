@@ -66,8 +66,9 @@ an explicit allowlisted field set.
 
 1. **Header** (`type: "header"`): `schema` (`ai-arena-game-log/1`), `engine`
    (`ai-arena-engine/0.2-first-slice`), `seed`, `playerCount`, normalized
-   effective `rules`, `initialState` and `initialStateHash` (standard Node
-   SHA-256 of canonical state JSON).
+   effective `rules`, `rulesetHash` (standard SHA-256 of canonical normalized
+   effective rules, including `rulesVersion`, independent of seed), `initialState`
+   and `initialStateHash` (standard Node SHA-256 of canonical state JSON).
 2. **Round** (`type: "round"`, one per round): `round`, `decisions` (each
    `actorId`, allowlisted `action` among `move`/`fire`/`reload`/`wait`, and the
    stated public `reason`), `events` (ordered settlement effects such as moves,
@@ -86,7 +87,10 @@ an explicit allowlisted field set.
    real `resolveRound` from each round's logged decisions, materialize fresh
    events/updates/checkpoint, and require them to match the log. Finally require
    the full canonical byte stream of the recomputed log to equal the input
-   bytes. Any first divergence fails with exit 1 and names that round.
+   bytes. Any first divergence fails with exit 1 and names that round. Replay
+also recomputes the final match ranking from the full verified elimination
+chronology with `rankFinal`, rather than trusting the last round's local
+`roundEnd` ranking; header `rulesetHash` is recomputed and verified too.
 
 Replays validate the header against `createInitialState(seed, playerCount, rules)`
 and the normalized ruleset, reject out-of-sequence or post-terminal rounds, and

@@ -41,6 +41,7 @@ export interface GameLogHeader {
   readonly seed: number;
   readonly playerCount: number;
   readonly rules: Ruleset;
+  readonly rulesetHash: string;
   readonly initialState: State;
   readonly initialStateHash: string;
 }
@@ -462,6 +463,7 @@ export function createGameLog(result: SimulationResult): GameLog {
     seed: result.seed,
     playerCount: result.playerCount,
     rules: result.rules,
+    rulesetHash: hashCanonicalState(result.rules),
     initialState,
     initialStateHash: hashCanonicalState(initialState),
   };

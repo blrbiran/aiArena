@@ -16,6 +16,8 @@ import type {
   LoggedDecision,
 } from "./events.ts";
 import { normalizeRuleset } from "./rules.ts";
+import { rankFinal } from "./simulate.ts";
+import type { EliminationRounds } from "./simulate.ts";
 import type { Decision } from "./actions.ts";
 import type { GameEvent, Ruleset, State } from "./types.ts";
 
@@ -85,6 +87,7 @@ const HEADER_KEYS = [
   "seed",
   "playerCount",
   "rules",
+  "rulesetHash",
   "initialState",
   "initialStateHash",
 ] as const;
@@ -134,6 +137,12 @@ function parseAndVerifyHeader(
   if (canonicalJson(rules) !== canonicalJson(raw.rules)) {
     throw new Error("header rules are not the normalized effective ruleset");
   }
+  const rulesetHash = hashCanonicalState(rules);
+  if (raw.rulesetHash !== rulesetHash) {
+    throw new Error(
+      `header rulesetHash mismatch: logged ${String(raw.rulesetHash)}, expected ${rulesetHash}`,
+    );
+  }
   const expectedInitial = createInitialState(seed, playerCount, rules);
   if (canonicalJson(expectedInitial) !== canonicalJson(raw.initialState)) {
     throw new Error("header initial state does not match seed, players and rules");
@@ -149,6 +158,7 @@ function parseAndVerifyHeader(
     seed,
     playerCount,
     rules,
+    rulesetHash,
     initialState: expectedInitial,
     initialStateHash,
   };
@@ -415,7 +425,19 @@ function parseLines(raw: string): unknown[] {
  */
 export function replayGameLog(raw: string): ReplayReport {
   const records = parseLines(raw);
-  const { header, rules, initialState } = parseAndVerifyHeader(records[0]);
+  let verifiedHeader: ReturnType<typeof parseAndVerifyHeader>;
+  try {
+    verifiedHeader = parseAndVerifyHeader(records[0]);
+  } catch (error) {
+    if (error instanceof ReplayError) {
+      throw error;
+    }
+    throw new ReplayError(
+      null,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  const { header, rules, initialState } = verifiedHeader;
 
   const foldStates: State[] = [];
   const recomputedStates: State[] = [];
@@ -506,20 +528,6 @@ export function replayGameLog(raw: string): ReplayReport {
     throw new ReplayError(null, "canonical log bytes differ in header");
   }
 
-  const lastRound = recomputedLog.rounds[recomputedLog.rounds.length - 1];
-  let ranking: readonly string[] = [];
-  for (const event of lastRound.events) {
-    if (event.type === "roundEnd" && Array.isArray(event.ranking)) {
-      ranking = (event.ranking as unknown[]).map((entry) => String(entry));
-    }
-  }
-  if (ranking.length === 0) {
-    throw new ReplayError(
-      lastRound.round,
-      "final round is missing a roundEnd ranking",
-    );
-  }
-
   // Both paths must agree on every round state, not only on checkpoint hashes.
   for (let index = 0; index < foldStates.length; index += 1) {
     if (canonicalJson(foldStates[index]) !== canonicalJson(recomputedStates[index])) {
@@ -529,6 +537,39 @@ export function replayGameLog(raw: string): ReplayReport {
       );
     }
   }
+
+  // Match ranking is chronological (later elimination ranks higher), not the
+  // round-local ranking from the final roundEnd event.
+  const eliminationRounds: Record<string, number | null> = {};
+  for (const player of initialState.players) {
+    eliminationRounds[player.id] = null;
+  }
+  recomputedRounds.forEach((roundRecord, index) => {
+    for (const event of roundRecord.events) {
+      if (event.type === "elimination" && typeof event.actorId === "string") {
+        const eventRound =
+          typeof event.round === "number" ? event.round : roundRecord.round;
+        const previous = eliminationRounds[event.actorId];
+        if (
+          previous === undefined ||
+          previous === null ||
+          eventRound > previous
+        ) {
+          eliminationRounds[event.actorId] = eventRound;
+        }
+      }
+    }
+    for (const player of recomputedStates[index].players) {
+      if (!player.alive && eliminationRounds[player.id] === null) {
+        eliminationRounds[player.id] = roundRecord.round;
+      }
+    }
+  });
+  const ranking = rankFinal(
+    recomputeState,
+    Object.freeze({ ...eliminationRounds }) as EliminationRounds,
+    rules,
+  );
 
   return {
     rounds: recomputedRounds.length,

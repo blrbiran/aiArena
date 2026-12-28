@@ -6,7 +6,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { canonicalJson } from "../../src/canonical-json.ts";
+import { canonicalJson, hashCanonicalState } from "../../src/canonical-json.ts";
+import { canonicalJsonl, createGameLog } from "../../src/events.ts";
+import { ReplayError, replayGameLog } from "../../src/replay.ts";
+import { normalizeRuleset } from "../../src/rules.ts";
+import { rankFinal, simulate as simulatePure } from "../../src/simulate.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -308,5 +312,84 @@ test("generated log is integer-only and free of volatile metadata", () => {
         updates.every((update) => update.op === "setRound" || update.op === "setPlayer"),
       );
     }
+  });
+});
+
+test("replay final ranking follows the full elimination chronology", () => {
+  const rules = normalizeRuleset({
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 2 },
+    maxRounds: 8,
+  });
+  const result = simulatePure(123, 4, rules);
+  assert.deepEqual(result.eliminationRounds, {
+    p1: 7,
+    p2: 4,
+    p3: 2,
+    p4: null,
+  });
+  assert.equal(result.ranking.join(","), "p4,p1,p2,p3");
+  assert.equal(
+    rankFinal(result.finalState, result.eliminationRounds, rules).join(","),
+    "p4,p1,p2,p3",
+  );
+
+  const log = createGameLog(result);
+  const lastEvents = log.rounds[log.rounds.length - 1].events;
+  const lastRoundEnd = lastEvents.find((event) => event.type === "roundEnd");
+  assert.ok(lastRoundEnd !== undefined);
+  assert.notEqual(
+    (lastRoundEnd.ranking as readonly string[]).join(","),
+    result.ranking.join(","),
+    "fixture proves the final round-local ranking differs from match ranking",
+  );
+
+  const replay = replayGameLog(canonicalJsonl(log));
+  assert.equal(replay.ranking.join(","), "p4,p1,p2,p3");
+});
+
+test("header rulesetHash is seed-independent, option-sensitive and verified", () => {
+  withTempDir((dir) => {
+    const baseInput = {
+      boardSize: 5,
+      map: { obstacleDensityBps: 0, minSpawnDistance: 2 },
+      maxRounds: 8,
+    } as const;
+    const rules = normalizeRuleset(baseInput);
+    const first = createGameLog(simulatePure(123, 4, rules));
+    const second = createGameLog(simulatePure(124, 4, rules));
+    const changed = createGameLog(
+      simulatePure(
+        123,
+        4,
+        normalizeRuleset({
+          ...baseInput,
+          movement: { collisionDamageHp: 6 },
+        }),
+      ),
+    );
+
+    assert.match(first.header.rulesetHash, /^[0-9a-f]{64}$/);
+    assert.equal(first.header.rulesetHash, hashCanonicalState(rules));
+    assert.equal(second.header.rulesetHash, first.header.rulesetHash);
+    assert.notEqual(changed.header.rulesetHash, first.header.rulesetHash);
+
+    const records = canonicalJsonl(first)
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    records[0].rulesetHash = "0".repeat(64);
+    const tampered = records.map((record) => canonicalJson(record)).join("\n") + "\n";
+    assert.throws(
+      () => replayGameLog(tampered),
+      (error: unknown) =>
+        error instanceof ReplayError && /rulesetHash/.test(error.message),
+    );
+
+    const tamperedFile = path.join(dir, "tampered-ruleset.jsonl");
+    writeFileSync(tamperedFile, tampered);
+    const replay = runNpmCli(["replay", tamperedFile]);
+    assert.equal(replay.status, 1);
+    assert.match(replay.stderr, /rulesetHash/);
   });
 });
