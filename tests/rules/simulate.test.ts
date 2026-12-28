@@ -4,8 +4,12 @@ import test from "node:test";
 import { createInitialState } from "../../src/board.ts";
 import { rankPlayers } from "../../src/engine.ts";
 import { normalizeRuleset } from "../../src/rules.ts";
-import { rankFinal, simulate } from "../../src/simulate.ts";
-import type { GameEvent, PlayerState, State } from "../../src/types.ts";
+import {
+  chooseScriptDecision,
+  rankFinal,
+  simulate,
+} from "../../src/simulate.ts";
+import type { Cell, Coord, GameEvent, PlayerState, State } from "../../src/types.ts";
 
 const ALLOWED_ACTION_TYPES = new Set(["move", "fire", "reload", "wait"]);
 
@@ -206,6 +210,150 @@ test("simulate: records reasons, real shot/reload/damage events and next states"
   assert.deepEqual([...result.ranking].sort(), result.finalState.players.map(
     (player) => player.id,
   ).sort());
+});
+
+function handRules(patch: Parameters<typeof normalizeRuleset>[0] = {}) {
+  return normalizeRuleset({
+    boardSize: 7,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    ...patch,
+  });
+}
+
+function makeHandState(
+  specs: ReadonlyArray<{ readonly id: string; readonly row: number; readonly col: number }>,
+  walls: readonly Coord[],
+  rules: ReturnType<typeof normalizeRuleset>,
+): State {
+  const size = rules.boardSize;
+  const grid: Cell[][] = Array.from({ length: size }, () =>
+    Array.from<Cell>({ length: size }).fill(0),
+  );
+  for (const wall of walls) {
+    grid[wall.row][wall.col] = 1;
+  }
+  const players: PlayerState[] = specs.map((spec, slot) =>
+    Object.freeze({
+      id: spec.id,
+      slot,
+      position: Object.freeze({ row: spec.row, col: spec.col }),
+      hp: rules.hp.starting,
+      energy: rules.energy.starting,
+      ammo: rules.ammo.starting,
+      reloading: false,
+      reloadRemaining: 0,
+      shotsSinceReload: 0,
+      alive: true,
+    }),
+  );
+  return Object.freeze({
+    seed: 1,
+    round: 0,
+    rules,
+    grid: Object.freeze(grid.map((row) => Object.freeze(row))),
+    players: Object.freeze(players),
+  });
+}
+
+test("simulate: hand-board scripts choose an open firing lane and avoid an obstructed nearer target", () => {
+  const rules = handRules();
+  const blocked = makeHandState(
+    [
+      { id: "p1", row: 3, col: 3 },
+      { id: "p2", row: 3, col: 5 },
+      { id: "p3", row: 5, col: 3 },
+    ],
+    [{ row: 3, col: 4 }],
+    rules,
+  );
+  for (const strategy of ["aggressive", "cautious"] as const) {
+    const decision = chooseScriptDecision(blocked, "p1", rules, strategy);
+    assert.equal(decision.action.type, "fire", `${strategy} fires a clear lane`);
+    if (decision.action.type === "fire") {
+      assert.deepEqual(
+        decision.action.target,
+        { row: 5, col: 3 },
+        `${strategy} avoids obstructed p2 and fires at clear p3`,
+      );
+    }
+    assert.match(decision.reason, /p3/);
+  }
+
+  const open = makeHandState(
+    [
+      { id: "p1", row: 3, col: 3 },
+      { id: "p2", row: 3, col: 5 },
+      { id: "p3", row: 5, col: 3 },
+    ],
+    [],
+    rules,
+  );
+  for (const strategy of ["aggressive", "cautious"] as const) {
+    const decision = chooseScriptDecision(open, "p1", rules, strategy);
+    assert.equal(decision.action.type, "fire");
+    if (decision.action.type === "fire") {
+      assert.deepEqual(
+        decision.action.target,
+        { row: 3, col: 5 },
+        `${strategy} chooses nearer/id-first clear p2 when open`,
+      );
+    }
+    assert.match(decision.reason, /p2/);
+  }
+});
+
+test("simulate: hand-board scripts deterministically step toward a clear lane when obstructed", () => {
+  const rules = handRules();
+  const state = makeHandState(
+    [
+      { id: "p1", row: 3, col: 3 },
+      { id: "p2", row: 3, col: 5 },
+    ],
+    [{ row: 3, col: 4 }],
+    rules,
+  );
+  for (const strategy of ["aggressive", "cautious"] as const) {
+    const first = chooseScriptDecision(state, "p1", rules, strategy);
+    const second = chooseScriptDecision(state, "p1", rules, strategy);
+    assert.deepEqual(second, first, `${strategy} decision is deterministic`);
+    assert.equal(
+      first.action.type,
+      "move",
+      `${strategy} moves instead of firing a knowingly blocked line`,
+    );
+    assert.match(first.reason, /clear|lane/i);
+    if (first.action.type === "move") {
+      const manhattan =
+        Math.abs(first.action.to.row - 3) + Math.abs(first.action.to.col - 3);
+      assert.equal(manhattan, 1, "next step is one legal orthogonal cell");
+      assert.notDeepEqual(first.action.to, { row: 3, col: 4 });
+      assert.notDeepEqual(first.action.to, { row: 3, col: 5 });
+    }
+  }
+});
+
+test("simulate: hand-board preserves aggressive fire vs cautious retreat distinction", () => {
+  const rules = handRules();
+  const state = makeHandState(
+    [
+      { id: "p1", row: 3, col: 3 },
+      { id: "p2", row: 3, col: 4 },
+    ],
+    [],
+    rules,
+  );
+  const aggressive = chooseScriptDecision(state, "p1", rules, "aggressive");
+  assert.equal(aggressive.action.type, "fire");
+  if (aggressive.action.type === "fire") {
+    assert.deepEqual(aggressive.action.target, { row: 3, col: 4 });
+  }
+
+  const cautious = chooseScriptDecision(state, "p1", rules, "cautious");
+  assert.equal(cautious.action.type, "move");
+  assert.match(cautious.reason, /retreat/);
+  if (cautious.action.type === "move") {
+    assert.deepEqual(cautious.action.to, { row: 3, col: 2 });
+  }
 });
 
 test("simulate: scripts move when opponents are out of range", () => {
