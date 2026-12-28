@@ -72,7 +72,11 @@ test("seed 42 twice with the same flags gives byte-identical JSONL (cmp)", () =>
     assert.equal(cmp.status, 0, cmp.stderr);
 
     const records = parseLog(firstBytes.toString("utf8"));
-    assert.equal(records.length, 13, "header plus 12 capped rounds");
+    assert.equal(
+      records.length,
+      9,
+      "header plus 8 settled rounds ending by elimination under the 4% default",
+    );
     const header = records[0];
     assert.equal(header.type, "header");
     assert.equal(header.schema, "ai-arena-game-log/1");
@@ -391,5 +395,39 @@ test("header rulesetHash is seed-independent, option-sensitive and verified", ()
     const replay = runNpmCli(["replay", tamperedFile]);
     assert.equal(replay.status, 1);
     assert.match(replay.stderr, /rulesetHash/);
+  });
+});
+
+test("former 16% density logs keep their old hash and replay unchanged under the 4% default", () => {
+  withTempDir((dir) => {
+    const oldRules = normalizeRuleset({
+      map: { obstacleDensityBps: 1600 },
+      maxRounds: 4,
+    });
+    const newDefaultRules = normalizeRuleset({ maxRounds: 4 });
+    assert.equal(newDefaultRules.map.obstacleDensityBps, 400);
+    assert.equal(oldRules.map.obstacleDensityBps, 1600);
+    assert.notEqual(
+      hashCanonicalState(oldRules),
+      hashCanonicalState(newDefaultRules),
+      "changing the default intentionally changes the ruleset hash for new logs",
+    );
+
+    const result = simulatePure(42, 2, oldRules);
+    const log = createGameLog(result);
+    assert.equal(log.header.rules.map.obstacleDensityBps, 1600);
+    assert.equal(log.header.rulesetHash, hashCanonicalState(oldRules));
+    assert.notEqual(log.header.rulesetHash, hashCanonicalState(newDefaultRules));
+
+    const raw = canonicalJsonl(log);
+    const report = replayGameLog(raw);
+    assert.equal(report.finalStateHash, hashCanonicalState(result.finalState));
+    assert.equal(report.ranking.join(","), result.ranking.join(","));
+
+    const oldDensityFile = path.join(dir, "old-density-1600.jsonl");
+    writeFileSync(oldDensityFile, raw);
+    const replay = runNpmCli(["replay", oldDensityFile]);
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.match(replay.stdout, /replay ok/i);
   });
 });

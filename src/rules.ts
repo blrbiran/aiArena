@@ -169,7 +169,7 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     );
   }
   const obstacleDensityBps =
-    densityBpsInput ?? densityBpsFromRatio ?? 1600;
+    densityBpsInput ?? densityBpsFromRatio ?? 400;
 
   const minSpawnDistance = readInteger(
     map.minSpawnDistance ?? 6,
