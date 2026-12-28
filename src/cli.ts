@@ -2,6 +2,12 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 import { canonicalJsonl, createGameLog } from "./events.ts";
+import {
+  SIGNED_TIMEOUT_MS,
+  createFakeDecisionProvider,
+  runConfiguredMatch,
+} from "./configured-runner.ts";
+import { normalize } from "./player-config.ts";
 import { ReplayError, replayGameLog } from "./replay.ts";
 import { normalizeRuleset } from "./rules.ts";
 import { simulate } from "./simulate.ts";
@@ -12,16 +18,20 @@ const MAX_ROUNDS_CAP = 1000;
 const USAGE = `Usage:
   npm run cli -- simulate --seed <integer> --players <2..4> --max-rounds <positive integer> --out <fresh filename>
   npm run cli -- replay <filename>
+  npm run cli -- run --config <json> --driver fake --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] --out <fresh filename>
 
 Bounds:
   --seed         unsigned 32-bit integer (0..${MAX_SEED}); wrapping is not allowed
   --players      integer 2..4
   --max-rounds   integer 1..${MAX_ROUNDS_CAP}
+  --timeout-ms   caller-controlled per-round deadline in ms, integer 1..${SIGNED_TIMEOUT_MS} (default ${SIGNED_TIMEOUT_MS})
   --out          must not already exist; existing files are never overwritten
+  run --driver   only "fake" is available offline; no real provider/network calls
+  run --config   validated player config; teamMode "fixed" is rejected until its gate integrates
 
 Exit codes:
   0  success
-  1  refused output file, unreadable/corrupt log, or first diverging replay round
+  1  refused output file, invalid config, unsupported fixed mode, unreadable/corrupt log, or first diverging replay round
   2  invalid CLI usage`;
 
 class UsageError extends Error {
@@ -176,7 +186,146 @@ function runReplay(args: readonly string[]): number {
   }
 }
 
-function main(argv: readonly string[]): number {
+interface RunArgs {
+  readonly configPath: string;
+  readonly driver: "fake";
+  readonly seed: number;
+  readonly maxRounds: number;
+  readonly timeoutMs: number;
+  readonly out: string;
+}
+
+function parseRunArgs(args: readonly string[]): RunArgs {
+  const values = new Map<string, string>();
+  const known = new Set([
+    "--config",
+    "--driver",
+    "--seed",
+    "--max-rounds",
+    "--timeout-ms",
+    "--out",
+  ]);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!known.has(arg)) {
+      throw new UsageError(`unknown argument ${JSON.stringify(arg)}`);
+    }
+    if (values.has(arg)) {
+      throw new UsageError(`duplicate argument ${arg}`);
+    }
+    const next = args[index + 1];
+    if (next === undefined || known.has(next)) {
+      throw new UsageError(`missing value for ${arg}`);
+    }
+    values.set(arg, next);
+    index += 1;
+  }
+  for (const flag of ["--config", "--driver", "--seed", "--max-rounds", "--out"]) {
+    if (!values.has(flag)) {
+      throw new UsageError(`missing required argument ${flag}`);
+    }
+  }
+  const configPath = values.get("--config")!;
+  if (configPath.length === 0) {
+    throw new UsageError("--config must be a non-empty path");
+  }
+  const driver = values.get("--driver")!;
+  if (driver !== "fake") {
+    throw new UsageError(
+      `--driver must be "fake" in this offline slice, got ${JSON.stringify(driver)}`,
+    );
+  }
+  const seed = parseStrictInteger(values.get("--seed")!, "--seed");
+  if (seed < 0 || seed > MAX_SEED) {
+    throw new UsageError(
+      `--seed must be an unsigned 32-bit integer between 0 and ${MAX_SEED}, got ${seed}`,
+    );
+  }
+  const maxRounds = parseStrictInteger(
+    values.get("--max-rounds")!,
+    "--max-rounds",
+  );
+  if (maxRounds < 1 || maxRounds > MAX_ROUNDS_CAP) {
+    throw new UsageError(
+      `--max-rounds must be between 1 and ${MAX_ROUNDS_CAP}, got ${maxRounds}`,
+    );
+  }
+  const timeoutMs = values.has("--timeout-ms")
+    ? parseStrictInteger(values.get("--timeout-ms")!, "--timeout-ms")
+    : SIGNED_TIMEOUT_MS;
+  if (timeoutMs < 1 || timeoutMs > SIGNED_TIMEOUT_MS) {
+    throw new UsageError(
+      `--timeout-ms must be between 1 and ${SIGNED_TIMEOUT_MS}, got ${timeoutMs}`,
+    );
+  }
+  const out = values.get("--out")!;
+  if (out.length === 0) {
+    throw new UsageError("--out must be a non-empty path");
+  }
+  return { configPath, driver, seed, maxRounds, timeoutMs, out };
+}
+
+async function runConfigured(args: readonly string[]): Promise<number> {
+  const parsed = parseRunArgs(args);
+  let rawConfig: unknown;
+  try {
+    rawConfig = JSON.parse(readFileSync(parsed.configPath, "utf8")) as unknown;
+  } catch {
+    process.stderr.write("run failed: config file could not be read as JSON\n");
+    return 1;
+  }
+  const normalized = normalize(rawConfig);
+  if (!normalized.ok) {
+    process.stderr.write(
+      `run failed: invalid player config: ${normalized.issues
+        .map((issue) => `${issue.path}:${issue.code}`)
+        .join(", ")}\n`,
+    );
+    return 1;
+  }
+  let bytes: string;
+  let rounds: number;
+  let ranking: readonly string[];
+  try {
+    const rules = normalizeRuleset({ maxRounds: parsed.maxRounds });
+    const result = await runConfiguredMatch({
+      config: normalized.config,
+      seed: parsed.seed,
+      rules,
+      deadlineMs: parsed.timeoutMs,
+      provider: createFakeDecisionProvider(),
+    });
+    bytes = result.logBytes;
+    rounds = result.rounds.length;
+    ranking = result.ranking;
+  } catch (error) {
+    process.stderr.write(
+      `run failed: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 1;
+  }
+  try {
+    writeFileSync(parsed.out, bytes, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      process.stderr.write(
+        `refusing to overwrite existing output file: ${parsed.out}\n`,
+      );
+    } else {
+      process.stderr.write(
+        `run failed to write ${parsed.out}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+    return 1;
+  }
+  process.stdout.write(
+    `run ok: wrote ${parsed.out} (${rounds} round(s), ranking ${ranking.join(",")}, ${Buffer.byteLength(bytes, "utf8")} byte(s))\n`,
+  );
+  return 0;
+}
+
+async function main(argv: readonly string[]): Promise<number> {
   if (argv.length === 0) {
     throw new UsageError("missing command");
   }
@@ -187,12 +336,15 @@ function main(argv: readonly string[]): number {
   if (command === "replay") {
     return runReplay(rest);
   }
+  if (command === "run") {
+    return runConfigured(rest);
+  }
   throw new UsageError(`unknown command ${JSON.stringify(command)}`);
 }
 
 let exitCode: number;
 try {
-  exitCode = main(process.argv.slice(2));
+  exitCode = await main(process.argv.slice(2));
 } catch (error) {
   if (error instanceof UsageError) {
     process.stderr.write(`error: ${error.message}\n\n${USAGE}\n`);

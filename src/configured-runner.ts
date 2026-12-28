@@ -1,0 +1,402 @@
+import { createInitialState } from "./board.ts";
+import { canonicalJsonLines, hashCanonicalState } from "./canonical-json.ts";
+import type { PriorSettledRoundInput } from "./decision-context.ts";
+import {
+  GAME_LOG_ENGINE,
+  GAME_LOG_SCHEMA_V2,
+  foldStateUpdates,
+  materializeAbstainReason,
+  materializeAction,
+  materializeEvent,
+  stateUpdatesForRound,
+} from "./events.ts";
+import type {
+  GameLog,
+  GameLogHeader,
+  GameLogRound,
+  LoggedDecision,
+  StateUpdate,
+} from "./events.ts";
+import { resolveModelRound } from "./model-round.ts";
+import type {
+  ModelDecisionRecord,
+  ModelDecisionRequest,
+  ModelDecisionRequester,
+} from "./model-round.ts";
+import type { Observation } from "./observation.ts";
+import { normalize, type PlayerConfig } from "./player-config.ts";
+import { replayGameLog } from "./replay.ts";
+import type { LastRoundFeedback } from "./round-feedback.ts";
+import type {
+  ActorFeedbackView,
+  PublicActorView,
+} from "./round-feedback.ts";
+import type {
+  Coord,
+  GameEvent,
+  Grid,
+  Ruleset,
+  State,
+} from "./types.ts";
+
+export const SIGNED_TIMEOUT_MS = 600_000;
+export const MIN_DEADLINE_MS = 1;
+export const MAX_DEADLINE_MS = SIGNED_TIMEOUT_MS;
+
+/** Signed caller-controlled decision deadline bounds. */
+export interface ConfiguredDecisionRequest {
+  readonly actorId: string;
+  readonly alias: string;
+  readonly model: string | null;
+  readonly providerId: string | null;
+  readonly round: number;
+  readonly observation: Observation;
+  readonly feedback: LastRoundFeedback | null;
+  readonly prompt: string;
+  readonly deadlineMs: number;
+}
+
+export type ConfiguredDecisionProvider = (
+  request: ConfiguredDecisionRequest,
+) => unknown | Promise<unknown>;
+
+export interface RunConfiguredMatchOptions {
+  readonly config: PlayerConfig;
+  readonly seed: number;
+  readonly rules: Ruleset;
+  readonly deadlineMs: number;
+  readonly provider: ConfiguredDecisionProvider;
+}
+
+export interface ConfiguredRoundResult {
+  readonly round: number;
+  readonly startState: State;
+  readonly endState: State;
+  readonly decisions: readonly ModelDecisionRecord[];
+  readonly events: readonly GameEvent[];
+}
+
+export interface ConfiguredMatchResult {
+  readonly seed: number;
+  readonly playerCount: number;
+  readonly rules: Ruleset;
+  readonly deadlineMs: number;
+  readonly initialState: State;
+  readonly rounds: readonly ConfiguredRoundResult[];
+  readonly finalState: State;
+  readonly finalStateHash: string;
+  readonly ranking: readonly string[];
+  readonly log: GameLog;
+  readonly logBytes: string;
+}
+
+/**
+ * Deterministic offline fake decision provider for the explicit `run --driver
+ * fake` path. It never reads config credentials, calls a provider, or uses
+ * the network.
+ */
+export function createFakeDecisionProvider(): ConfiguredDecisionProvider {
+  return (request: ConfiguredDecisionRequest): unknown => {
+    if (request.observation.self.reloading) {
+      return { type: "reload", reason: "fake: reload" };
+    }
+    return { type: "wait", reason: "fake: hold position" };
+  };
+}
+
+function scriptDecision(request: ModelDecisionRequest): unknown {
+  if (request.observation.self.reloading) {
+    return { type: "reload", reason: "script: reload" };
+  }
+  return { type: "wait", reason: "script: hold position" };
+}
+
+function gridCells(grid: Grid): readonly Coord[] {
+  const cells: Coord[] = [];
+  for (let row = 0; row < grid.length; row += 1) {
+    for (let col = 0; col < grid[row].length; col += 1) {
+      cells.push(Object.freeze({ row, col }));
+    }
+  }
+  return Object.freeze(cells);
+}
+
+function feedbackViewFor(
+  state: State,
+  viewerId: string,
+  cells: readonly Coord[],
+): ActorFeedbackView {
+  const viewer = state.players.find((player) => player.id === viewerId);
+  if (viewer === undefined) {
+    throw new Error(`feedback view requires known actor ${viewerId}`);
+  }
+  const visibleActors: readonly PublicActorView[] = Object.freeze(
+    state.players.map((player) =>
+      Object.freeze({
+        id: player.id,
+        position: Object.freeze({
+          row: player.position.row,
+          col: player.position.col,
+        }),
+        alive: player.alive,
+      }),
+    ),
+  );
+  // Fog is off in this slice, so all cells/positions are visible. Only the
+  // viewer's own HP is authorized for feedback, never opponents' attributes.
+  return Object.freeze({
+    visibleCells: cells,
+    visibleActors,
+    authorizedHpByActorId: Object.freeze({ [viewerId]: viewer.hp }),
+  });
+}
+
+function buildPriorRoundByActor(options: {
+  readonly previousStart: State;
+  readonly previousEnd: State;
+  readonly events: readonly GameEvent[];
+  readonly round: number;
+}): Readonly<Record<string, PriorSettledRoundInput>> {
+  const cells = gridCells(options.previousStart.grid);
+  const nextAlive = options.previousEnd.players
+    .filter((player) => player.alive)
+    .map((player) => player.id);
+  const prior: Record<string, PriorSettledRoundInput> = {};
+  for (const actorId of nextAlive) {
+    prior[actorId] = Object.freeze({
+      round: options.round,
+      viewerId: actorId,
+      events: options.events,
+      before: feedbackViewFor(options.previousStart, actorId, cells),
+      after: feedbackViewFor(options.previousEnd, actorId, cells),
+    });
+  }
+  return Object.freeze(prior);
+}
+
+function buildConfiguredLog(options: {
+  readonly seed: number;
+  readonly playerCount: number;
+  readonly rules: Ruleset;
+  readonly initialState: State;
+  readonly rounds: readonly ConfiguredRoundResult[];
+}): { log: GameLog; bytes: string } {
+  const header: GameLogHeader = {
+    type: "header",
+    schema: GAME_LOG_SCHEMA_V2,
+    engine: GAME_LOG_ENGINE,
+    seed: options.seed,
+    playerCount: options.playerCount,
+    rules: options.rules,
+    rulesetHash: hashCanonicalState(options.rules),
+    initialState: options.initialState,
+    initialStateHash: hashCanonicalState(options.initialState),
+  };
+
+  const rounds: GameLogRound[] = options.rounds.map((round) => {
+    const decisions: LoggedDecision[] = round.decisions.map((decision) => {
+      if (decision.action === null) {
+        if (!decision.abstained) {
+          throw new Error(
+            `round ${round.round}: null action without abstain flag for ${decision.actorId}`,
+          );
+        }
+        return Object.freeze({
+          actorId: decision.actorId,
+          abstain: true as const,
+          reason: materializeAbstainReason(
+            decision.reason,
+            `round ${round.round} ${decision.actorId} abstain reason`,
+          ),
+        });
+      }
+      return Object.freeze({
+        actorId: decision.actorId,
+        action: materializeAction(
+          decision.action,
+          `round ${round.round} ${decision.actorId} action`,
+        ),
+        reason: decision.reason,
+      });
+    });
+    const updates: readonly StateUpdate[] = stateUpdatesForRound(
+      round.startState,
+      round.endState,
+    );
+    const folded = foldStateUpdates(round.startState, updates, round.round);
+    const stateHash = hashCanonicalState(folded);
+    if (stateHash !== hashCanonicalState(round.endState)) {
+      throw new Error(
+        `round ${round.round}: state update fold does not match settled state`,
+      );
+    }
+    return Object.freeze({
+      type: "round" as const,
+      round: round.round,
+      decisions: Object.freeze(decisions),
+      events: Object.freeze(round.events.map(materializeEvent)),
+      updates: Object.freeze([...updates]),
+      stateHash,
+    });
+  });
+
+  const log: GameLog = Object.freeze({
+    header,
+    rounds: Object.freeze(rounds),
+  });
+  return { log, bytes: canonicalJsonLines([header, ...rounds]) };
+}
+
+/**
+ * Narrow offline configured match runner.
+ *
+ * Validates the shared player config, rejects fixed team mode until that gate
+ * integrates, runs real rounds through `resolveModelRound` with only the
+ * caller's deadline (no competing default), logs abstains as static v2 abstain
+ * records, and verifies the resulting canonical log through replay.
+ */
+export async function runConfiguredMatch(
+  options: RunConfiguredMatchOptions,
+): Promise<ConfiguredMatchResult> {
+  const normalized = normalize(options.config);
+  if (!normalized.ok) {
+    throw new Error(
+      `invalid player config: ${normalized.issues
+        .map((issue) => `${issue.path}:${issue.code}`)
+        .join(", ")}`,
+    );
+  }
+  const config = normalized.config;
+  if (config.teamMode === "fixed") {
+    throw new Error(
+      'configured runner: teamMode "fixed" is not supported by this CLI slice yet',
+    );
+  }
+  if (
+    typeof options.seed !== "number" ||
+    !Number.isSafeInteger(options.seed) ||
+    options.seed < 0 ||
+    options.seed > 0xffffffff
+  ) {
+    throw new Error("seed must be an unsigned 32-bit integer");
+  }
+  if (
+    typeof options.deadlineMs !== "number" ||
+    !Number.isSafeInteger(options.deadlineMs) ||
+    options.deadlineMs < MIN_DEADLINE_MS ||
+    options.deadlineMs > MAX_DEADLINE_MS
+  ) {
+    throw new Error(
+      `deadlineMs must be an integer between ${MIN_DEADLINE_MS} and ${MAX_DEADLINE_MS}`,
+    );
+  }
+  const rules = options.rules;
+  if (
+    rules === undefined ||
+    !Number.isSafeInteger(rules.maxRounds) ||
+    rules.maxRounds < 1
+  ) {
+    throw new Error("rules must be a normalized ruleset with positive maxRounds");
+  }
+  if (typeof options.provider !== "function") {
+    throw new Error("provider must be an injected function");
+  }
+
+  const playerCount = config.players.length;
+  const initialState = createInitialState(options.seed, playerCount, rules);
+  const configByActorId = new Map<string, PlayerConfig["players"][number]>();
+  for (const player of initialState.players) {
+    const entry = config.players[player.slot];
+    if (entry === undefined) {
+      throw new Error(`missing player config for slot ${player.slot}`);
+    }
+    configByActorId.set(player.id, entry);
+  }
+
+  const requestDecision: ModelDecisionRequester = (
+    request: ModelDecisionRequest,
+  ): unknown | Promise<unknown> => {
+    const entry = configByActorId.get(request.actorId);
+    if (entry === undefined) {
+      throw new Error(`missing player config for actor ${request.actorId}`);
+    }
+    if (entry.driver === "script") {
+      return scriptDecision(request);
+    }
+    const providerRequest: ConfiguredDecisionRequest = Object.freeze({
+      actorId: request.actorId,
+      alias: entry.alias,
+      model: entry.model,
+      providerId: entry.providerId,
+      round: request.round,
+      observation: request.observation,
+      feedback: request.feedback,
+      prompt: request.prompt,
+      deadlineMs: options.deadlineMs,
+    });
+    return options.provider(providerRequest);
+  };
+
+  const rounds: ConfiguredRoundResult[] = [];
+  let state = initialState;
+  let priorRoundByActor: Record<string, PriorSettledRoundInput> | undefined;
+  while (
+    state.round < rules.maxRounds &&
+    state.players.filter((player) => player.alive).length > 1
+  ) {
+    const startState = state;
+    const modelRound = await resolveModelRound({
+      state: startState,
+      requestDecision,
+      priorRoundByActor,
+      deadlineMs: options.deadlineMs,
+    });
+    const endState = modelRound.state;
+    const roundResult: ConfiguredRoundResult = Object.freeze({
+      round: endState.round,
+      startState,
+      endState,
+      decisions: modelRound.decisions,
+      events: modelRound.events,
+    });
+    rounds.push(roundResult);
+    if (
+      endState.round < rules.maxRounds &&
+      endState.players.filter((player) => player.alive).length > 1
+    ) {
+      priorRoundByActor = buildPriorRoundByActor({
+        previousStart: startState,
+        previousEnd: endState,
+        events: modelRound.events,
+        round: endState.round,
+      });
+    }
+    state = endState;
+  }
+
+  const { log, bytes } = buildConfiguredLog({
+    seed: options.seed,
+    playerCount,
+    rules,
+    initialState,
+    rounds,
+  });
+  const replay = replayGameLog(bytes);
+  if (replay.finalStateHash !== hashCanonicalState(state)) {
+    throw new Error("internal replay verification failed for configured match");
+  }
+
+  return Object.freeze({
+    seed: options.seed,
+    playerCount,
+    rules,
+    deadlineMs: options.deadlineMs,
+    initialState,
+    rounds: Object.freeze(rounds),
+    finalState: replay.finalState,
+    finalStateHash: replay.finalStateHash,
+    ranking: replay.ranking,
+    log,
+    logBytes: bytes,
+  });
+}
