@@ -4,8 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "cli": "node src/cli.ts",
     "test": "node --test tests/rules/*.test.ts",
     "typecheck": "tsc --noEmit"
+  },
+  "bin": {
+    "ai-arena": "./src/cli.ts"
   },
   "devDependencies": {
     "@types/node": "22.19.19",
