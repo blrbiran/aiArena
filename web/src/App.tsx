@@ -14,6 +14,7 @@ import {
   NOT_AVAILABLE_KNOBS,
   buildGameConfig,
   updateSettings,
+  withObstacleDensityPercent,
   type WebGameSettings,
 } from "./settings.ts";
 import { teamForSlot } from "./team.ts";
@@ -319,7 +320,7 @@ function SettingsPage({
         </fieldset>
 
         <fieldset className="settings-group">
-          <legend>Map</legend>
+          <legend>战斗与棋盘规则</legend>
           <div className="field-grid">
             <NumberField
               label="Board size"
@@ -335,13 +336,46 @@ function SettingsPage({
               min={0}
               max={100}
               step={0.01}
-              onChange={(value) => onChange({ obstacleDensityPercent: value })}
+              hint="0–100%, up to 0.01%; invalid values keep the prior setting."
+              onChange={(value) => {
+                const next = withObstacleDensityPercent(settings, value);
+                if (next !== settings) {
+                  onChange({
+                    obstacleDensityPercent: next.obstacleDensityPercent,
+                  });
+                }
+              }}
             />
             <NumberField
               label="Min spawn distance"
               value={settings.minSpawnDistance}
               min={0}
               onChange={(value) => onChange({ minSpawnDistance: value })}
+            />
+            <NumberField
+              label="Damage range"
+              value={settings.damageRange}
+              min={1}
+              max={6}
+              onChange={(value) => onChange({ damageRange: value })}
+            />
+            <NumberField
+              label="Collision damage HP"
+              value={settings.collisionDamageHp}
+              min={0}
+              onChange={(value) => onChange({ collisionDamageHp: value })}
+            />
+            <NumberField
+              label="Illegal penalty HP"
+              value={settings.illegalPenaltyHp}
+              min={0}
+              onChange={(value) => onChange({ illegalPenaltyHp: value })}
+            />
+            <NumberField
+              label="Illegal HP floor"
+              value={settings.illegalMinHp}
+              min={0}
+              onChange={(value) => onChange({ illegalMinHp: value })}
             />
           </div>
         </fieldset>
@@ -418,36 +452,6 @@ function SettingsPage({
           </div>
         </fieldset>
 
-        <fieldset className="settings-group">
-          <legend>Combat and penalties</legend>
-          <div className="field-grid">
-            <NumberField
-              label="Damage range"
-              value={settings.damageRange}
-              min={1}
-              max={6}
-              onChange={(value) => onChange({ damageRange: value })}
-            />
-            <NumberField
-              label="Collision damage HP"
-              value={settings.collisionDamageHp}
-              min={0}
-              onChange={(value) => onChange({ collisionDamageHp: value })}
-            />
-            <NumberField
-              label="Illegal penalty HP"
-              value={settings.illegalPenaltyHp}
-              min={0}
-              onChange={(value) => onChange({ illegalPenaltyHp: value })}
-            />
-            <NumberField
-              label="Illegal HP floor"
-              value={settings.illegalMinHp}
-              min={0}
-              onChange={(value) => onChange({ illegalMinHp: value })}
-            />
-          </div>
-        </fieldset>
       </div>
 
       <section className="not-available" aria-labelledby="not-available-title">

@@ -52,11 +52,14 @@ export const NOT_AVAILABLE_KNOBS: readonly NotAvailableKnob[] = [
   },
 ];
 
+export const EFFECTIVE_DEFAULT_OBSTACLE_DENSITY_PERCENT =
+  normalizeRuleset().map.obstacleDensityBps / 100;
+
 export const DEFAULT_WEB_SETTINGS: Readonly<WebGameSettings> = Object.freeze({
   seed: 42,
   playerCount: 4,
   boardSize: 9,
-  obstacleDensityPercent: 16,
+  obstacleDensityPercent: EFFECTIVE_DEFAULT_OBSTACLE_DENSITY_PERCENT,
   minSpawnDistance: 2,
   maxRounds: 24,
   hpMax: 100,
@@ -80,6 +83,39 @@ export function updateSettings(
   patch: Partial<WebGameSettings>,
 ): WebGameSettings {
   return Object.freeze({ ...current, ...patch });
+}
+
+/**
+ * Validate a percent value through the shared normalizeRuleset map handling.
+ * Returns the effective whole-basis-point percent, or null for invalid input.
+ */
+export function normalizeObstacleDensityPercent(value: number): number | null {
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+  try {
+    const rules = normalizeRuleset({
+      map: { obstacleRatio: value / 100 },
+    });
+    return rules.map.obstacleDensityBps / 100;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Apply an obstacle density edit only when the shared ruleset normalization
+ * accepts it; invalid input returns the original stored settings unchanged.
+ */
+export function withObstacleDensityPercent(
+  current: Readonly<WebGameSettings>,
+  value: number,
+): Readonly<WebGameSettings> {
+  const normalized = normalizeObstacleDensityPercent(value);
+  if (normalized === null) {
+    return current;
+  }
+  return updateSettings(current, { obstacleDensityPercent: normalized });
 }
 
 export function settingsToRulesInput(

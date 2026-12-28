@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { normalizeRuleset } from "../../src/rules.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
   DEFAULT_WEB_SETTINGS,
@@ -16,7 +17,10 @@ test("default web settings build a valid deterministic game config", () => {
   assert.equal(config.playerCount, DEFAULT_WEB_SETTINGS.playerCount);
   assert.equal(config.rules.boardSize, DEFAULT_WEB_SETTINGS.boardSize);
   assert.equal(config.rules.maxRounds, DEFAULT_WEB_SETTINGS.maxRounds);
-  assert.equal(config.rules.map.obstacleDensityBps, 1600);
+  assert.equal(
+    config.rules.map.obstacleDensityBps,
+    normalizeRuleset().map.obstacleDensityBps,
+  );
   assert.equal(config.rules.hp.max, DEFAULT_WEB_SETTINGS.hpMax);
   assert.equal(config.rules.ammo.max, DEFAULT_WEB_SETTINGS.ammoMax);
   assert.equal(config.rules.energy.max, DEFAULT_WEB_SETTINGS.energyMax);
