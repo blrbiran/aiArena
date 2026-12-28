@@ -1,0 +1,241 @@
+.batch-results {
+  width: 100%;
+  min-width: 0;
+  padding: 14px;
+  border: 2px solid var(--ink, #2b2925);
+  border-radius: 18px;
+  background: var(--cream, #fff7e6);
+  color: var(--ink, #2b2925);
+  font-family:
+    "Avenir Next", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic",
+    "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  box-shadow: 0 4px 0 rgba(43, 41, 37, 0.16);
+  overflow-wrap: anywhere;
+}
+
+.batch-results *,
+.batch-results *::before,
+.batch-results *::after {
+  box-sizing: border-box;
+}
+
+.batch-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.batch-heading {
+  min-width: 0;
+}
+
+.batch-eyebrow {
+  margin: 0;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #7d4f22;
+}
+
+.batch-title {
+  margin: 2px 0 0;
+  font-size: 1.12rem;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+}
+
+.batch-status,
+.batch-evidence {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1.5px solid var(--ink, #2b2925);
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.batch-status.is-sufficient {
+  background: var(--teal-soft, #d6efed);
+  border-color: var(--teal-dark, #075f61);
+  color: #064a4c;
+}
+
+.batch-status.is-insufficient {
+  background: #eee4cf;
+  border-color: #7a6a50;
+  border-style: dashed;
+  color: #4f432f;
+}
+
+.batch-evidence.is-script {
+  background: var(--vermilion-soft, #f8dcd3);
+  border-color: var(--vermilion-dark, #982918);
+  color: #6e1b10;
+}
+
+.batch-evidence.is-model {
+  background: #e8eef7;
+  border-color: #3b4f68;
+  color: #26384f;
+}
+
+.batch-notice {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1.5px dashed #7a6a50;
+  border-radius: 12px;
+  background: #eee4cf;
+  color: #4f432f;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.batch-condition,
+.batch-diagnostics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 8px 12px;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.batch-condition-item,
+.batch-diagnostics > div {
+  min-width: 0;
+}
+
+.batch-condition dt,
+.batch-diagnostics dt,
+.batch-metrics dt {
+  margin: 0;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6b5940;
+}
+
+.batch-condition dd,
+.batch-diagnostics dd {
+  margin: 2px 0 0;
+  min-width: 0;
+  font-weight: 700;
+}
+
+.batch-condition code {
+  font-size: 0.74rem;
+  word-break: break-all;
+}
+
+.batch-diagnostics {
+  padding: 8px 10px;
+  border: 1.5px solid rgba(43, 41, 37, 0.16);
+  border-radius: 12px;
+  background: rgba(233, 220, 193, 0.45);
+}
+
+.batch-participants {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+}
+
+.batch-participant {
+  min-width: 0;
+}
+
+.batch-participant > article {
+  height: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1.5px solid rgba(43, 41, 37, 0.24);
+  border-radius: 14px;
+  background: #f9f1df;
+}
+
+.batch-participant-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+
+.batch-alias {
+  margin: 0;
+  min-width: 0;
+  font-size: 0.95rem;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.batch-participant-games {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--ink-soft, #5c4a33);
+  white-space: nowrap;
+}
+
+.batch-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 92px), 1fr));
+  gap: 8px 10px;
+  margin: 9px 0 0;
+  padding: 0;
+}
+
+.batch-metrics > div {
+  min-width: 0;
+}
+
+.batch-metrics dd {
+  margin: 2px 0 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-value {
+  white-space: nowrap;
+}
+
+.batch-interval {
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--ink-soft, #5c4a33);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .batch-results {
+    padding: 10px;
+    border-radius: 14px;
+  }
+
+  .batch-participants {
+    grid-template-columns: 1fr;
+  }
+
+  .batch-condition,
+  .batch-diagnostics {
+    grid-template-columns: 1fr;
+  }
+
+  .batch-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
