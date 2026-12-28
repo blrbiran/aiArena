@@ -3,6 +3,10 @@ import test from "node:test";
 
 import { MALFORMED_DECISION_REPLY } from "../../src/decision-reply.ts";
 import {
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_RESPONSE_BYTES,
+  DEFAULT_TIMEOUT_MS,
+  MAX_TIMEOUT_MS_BOUND,
   buildChatRequestBody,
   createOpenAiChatDriver,
   parseAssistantContent,
@@ -105,6 +109,7 @@ test("valid reply decodes action and public reason through decision-reply", asyn
   const call = deps.calls[0];
   assert.equal(call.url, ENDPOINT);
   assert.equal(call.init.method, "POST");
+  assert.equal(call.init.redirect, "error");
   const headers = call.init.headers as Record<string, string>;
   assert.equal(headers["content-type"], "application/json");
   assert.equal(headers.authorization, `Bearer ${CREDENTIAL_MARKER}`);
@@ -342,4 +347,126 @@ test("request builder strips hidden-reasoning fields and validates limits", () =
     }),
     /maxResponseBytes/,
   );
+});
+
+test("timeout budget defaults to signed 600000ms and validates upper bound without sleeping", async () => {
+  assert.equal(DEFAULT_TIMEOUT_MS, 600_000);
+  assert.equal(MAX_TIMEOUT_MS_BOUND, 600_000);
+  assert.equal(DEFAULT_MAX_ATTEMPTS, 2);
+  assert.ok(DEFAULT_MAX_RESPONSE_BYTES > 0);
+
+  // Default omitted timeoutMs uses the signed 600000 ms budget, without waiting.
+  const defaultDeps = fixtureFetch(async () =>
+    chatCompletion(
+      JSON.stringify({ type: "wait", reason: "Default timeout fixture." }),
+    ),
+  );
+  const defaultDriver = createOpenAiChatDriver(
+    {
+      role: {
+        endpoint: ENDPOINT,
+        model: MODEL,
+        credentials: CREDENTIAL_MARKER,
+      },
+      maxAttempts: 1,
+      maxResponseBytes: 8192,
+    },
+    { fetch: defaultDeps.fetch },
+  );
+  const defaultResult = await defaultDriver.decide(BASE_MESSAGES);
+  assert.equal(defaultResult.status, "ok");
+  assert.equal(defaultDeps.calls.length, 1);
+
+  // Explicit signed upper bound 600000 is accepted without sleeping.
+  const upperDeps = fixtureFetch(async () =>
+    chatCompletion(
+      JSON.stringify({ type: "wait", reason: "Upper bound fixture." }),
+    ),
+  );
+  const upperDriver = createOpenAiChatDriver(
+    config({ timeoutMs: 600_000, maxAttempts: 1 }),
+    { fetch: upperDeps.fetch },
+  );
+  const upperResult = await upperDriver.decide(BASE_MESSAGES);
+  assert.equal(upperResult.status, "ok");
+  assert.equal(upperDeps.calls.length, 1);
+
+  assert.throws(
+    () =>
+      createOpenAiChatDriver(config({ timeoutMs: 600_001 }), {
+        fetch: fixtureFetch(async () => chatCompletion("{}")).fetch,
+      }),
+    /timeoutMs/,
+  );
+});
+
+test("private reasoning text never appears in results, metrics, timing or requests", async () => {
+  const privateMarker = "PRIVATE_REASON_UNIQUE_MARKER_e41b";
+  const deps = fixtureFetch(async (_call, index) => {
+    if (index === 0) {
+      return new Response(
+        JSON.stringify({
+          id: "chatcmpl-fixture",
+          object: "chat.completion",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: JSON.stringify({
+                  type: "wait",
+                  reason: "Public reason from fixture.",
+                }),
+                reasoning_content: privateMarker,
+                reasoning: privateMarker,
+                thinking: privateMarker,
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return chatCompletion(
+      JSON.stringify({
+        type: "wait",
+        reason: `Bad reply ${privateMarker}${privateMarker}`,
+      }),
+    );
+  });
+  const driver = createOpenAiChatDriver(config({ maxAttempts: 1 }), {
+    fetch: deps.fetch,
+  });
+  const result = await driver.decide(BASE_MESSAGES);
+  assert.equal(result.status, "ok");
+  const artifacts = JSON.stringify({
+    result,
+    metrics: result.metrics,
+    timing: result.timing,
+    requests: deps.calls.map((call) => call.body),
+  });
+  assert.equal(artifacts.includes(privateMarker), false);
+  assert.equal(JSON.stringify(result).includes(CREDENTIAL_MARKER), false);
+
+  const malformedDeps = fixtureFetch(async () =>
+    chatCompletion(
+      JSON.stringify({
+        type: "wait",
+        reason: `Bad ${privateMarker}${privateMarker}`,
+        reasoning: privateMarker,
+      }),
+    ),
+  );
+  const malformedDriver = createOpenAiChatDriver(config({ maxAttempts: 1 }), {
+    fetch: malformedDeps.fetch,
+  });
+  const malformedResult = await malformedDriver.decide(BASE_MESSAGES);
+  assert.equal(malformedResult.status, "abstain");
+  const malformedArtifacts = JSON.stringify({
+    result: malformedResult,
+    metrics: malformedResult.metrics,
+    timing: malformedResult.timing,
+    requests: malformedDeps.calls.map((call) => call.body),
+  });
+  assert.equal(malformedArtifacts.includes(privateMarker), false);
 });

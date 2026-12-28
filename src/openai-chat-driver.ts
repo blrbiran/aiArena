@@ -35,6 +35,10 @@ export interface RoleProviderConfig {
 export interface OpenAiChatDriverConfig {
   readonly role: RoleProviderConfig;
   readonly maxAttempts?: number;
+  /**
+   * Caller-controlled per-attempt timeout in milliseconds. Defaults to the
+   * signed 600000 ms budget and accepts a rules-derived value up to 600000 ms.
+   */
   readonly timeoutMs?: number;
   readonly maxResponseBytes?: number;
 }
@@ -47,8 +51,8 @@ export interface OpenAiChatDriverDeps {
 
 export const DEFAULT_MAX_ATTEMPTS = 2;
 export const MAX_ATTEMPTS_BOUND = 4;
-export const DEFAULT_TIMEOUT_MS = 10_000;
-export const MAX_TIMEOUT_MS_BOUND = 60_000;
+export const DEFAULT_TIMEOUT_MS = 600_000;
+export const MAX_TIMEOUT_MS_BOUND = 600_000;
 export const DEFAULT_MAX_RESPONSE_BYTES = 262_144;
 export const MIN_MAX_RESPONSE_BYTES_BOUND = 128;
 export const MAX_MAX_RESPONSE_BYTES_BOUND = 1_048_576;
@@ -434,6 +438,7 @@ async function runAttempt(
         headers,
         body,
         signal: controller.signal,
+        redirect: "error",
       });
     } catch {
       return controller.signal.aborted
