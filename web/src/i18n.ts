@@ -124,6 +124,9 @@ const EN_MESSAGES = {
   resultsEliminated: "Eliminated",
   resultsSourceNote:
     "From settled replay ranking and elimination records.",
+  terrainCoverLabel: "Indestructible cover",
+  terrainCoverNote:
+    "All obstacle tiles — timber crates, rocks, and steel barricades — are indestructible cover and block movement, shots, and sight.",
   rendererNote: "Q-style canvas renderer",
   deterministicNote:
     "Deterministic local simulate · no provider or network calls",
@@ -300,6 +303,9 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   resultsEliminatedRound: "第 {round} 回合淘汰",
   resultsEliminated: "已淘汰",
   resultsSourceNote: "来自已结算回放的最终排名与淘汰记录。",
+  terrainCoverLabel: "不可破坏掩体",
+  terrainCoverNote:
+    "所有障碍格（木箱、岩石、钢制路障）均为不可破坏掩体，会阻挡移动、射击与视线。",
   rendererNote: "Q 版画布渲染器",
   deterministicNote: "本地确定性模拟 · 不调用模型服务或网络",
   languageSwitchLabel: "English",
