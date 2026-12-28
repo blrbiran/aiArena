@@ -11,13 +11,34 @@ import type {
 import type { SimulationResult } from "./simulate.ts";
 
 export const GAME_LOG_SCHEMA = "ai-arena-game-log/1";
+export const GAME_LOG_SCHEMA_V2 = "ai-arena-game-log/2";
+export type GameLogSchema =
+  | typeof GAME_LOG_SCHEMA
+  | typeof GAME_LOG_SCHEMA_V2;
 export const GAME_LOG_ENGINE = "ai-arena-engine/0.2-first-slice";
 
-export interface LoggedDecision {
+/** Static abstain reason codes; raw provider text is never stored. */
+export const ABSTAIN_DECISION_REASONS = [
+  "deadline",
+  "no_response",
+  "malformed_decision_reply",
+] as const;
+export type AbstainDecisionReason =
+  (typeof ABSTAIN_DECISION_REASONS)[number];
+
+export interface LoggedActionDecision {
   readonly actorId: string;
   readonly action: Action;
   readonly reason: string;
 }
+
+export interface LoggedAbstainDecision {
+  readonly actorId: string;
+  readonly abstain: true;
+  readonly reason: AbstainDecisionReason;
+}
+
+export type LoggedDecision = LoggedActionDecision | LoggedAbstainDecision;
 
 export type StateUpdate =
   | Readonly<{ op: "setRound"; round: number }>
@@ -36,7 +57,7 @@ export type StateUpdate =
 
 export interface GameLogHeader {
   readonly type: "header";
-  readonly schema: typeof GAME_LOG_SCHEMA;
+  readonly schema: GameLogSchema;
   readonly engine: typeof GAME_LOG_ENGINE;
   readonly seed: number;
   readonly playerCount: number;
@@ -150,7 +171,7 @@ export function materializeAction(value: unknown, label = "action"): Action {
 export function materializeDecision(
   value: unknown,
   label = "decision",
-): LoggedDecision {
+): LoggedActionDecision {
   const record = expectRecord(value, label);
   expectExactKeys(record, ["actorId", "action", "reason"], label);
   return {
@@ -158,6 +179,21 @@ export function materializeDecision(
     action: materializeAction(record.action, `${label}.action`),
     reason: expectString(record.reason, `${label}.reason`),
   };
+}
+
+export function materializeAbstainReason(
+  value: unknown,
+  label = "decision.reason",
+): AbstainDecisionReason {
+  if (
+    typeof value !== "string" ||
+    !(ABSTAIN_DECISION_REASONS as readonly string[]).includes(value)
+  ) {
+    throw new Error(
+      `${label} must be a static abstain reason code (${ABSTAIN_DECISION_REASONS.join(", ")})`,
+    );
+  }
+  return value as AbstainDecisionReason;
 }
 
 const EVENT_FIELDS: Readonly<Record<string, readonly string[]>> = {

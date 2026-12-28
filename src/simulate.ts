@@ -713,6 +713,11 @@ const SCRIPT_STRATEGIES: readonly ScriptStrategy[] = [
 
 export type ScriptStrategyName = "aggressive" | "cautious";
 
+export interface SimulateOptions {
+  /** Optional per-slot script policy assignment; defaults to alternating by slot. */
+  readonly strategyBySlot?: readonly ScriptStrategyName[];
+}
+
 /** Pure selector exposed for hand-board runner tests. */
 export function chooseScriptDecision(
   state: State,
@@ -802,7 +807,25 @@ export function simulate(
   seed: number,
   playerCount: number,
   rules: Ruleset,
+  options: SimulateOptions = {},
 ): SimulationResult {
+  const strategyBySlot = options.strategyBySlot;
+  if (strategyBySlot !== undefined) {
+    if (
+      !Array.isArray(strategyBySlot) ||
+      strategyBySlot.length !== playerCount
+    ) {
+      throw new Error(
+        `strategyBySlot must contain exactly ${playerCount} entries`,
+      );
+    }
+    for (let slot = 0; slot < playerCount; slot += 1) {
+      const name = strategyBySlot[slot];
+      if (name !== "aggressive" && name !== "cautious") {
+        throw new Error(`unknown script strategy: ${String(name)}`);
+      }
+    }
+  }
   const initialState = createInitialState(seed, playerCount, rules);
   const eliminationRounds: Record<string, number | null> = {};
   for (const player of initialState.players) {
@@ -822,8 +845,16 @@ export function simulate(
     );
     const decisions: ScriptDecision[] = [];
     for (const player of orderedPlayers) {
-      const strategy =
-        SCRIPT_STRATEGIES[player.slot % SCRIPT_STRATEGIES.length];
+      const strategyName =
+        strategyBySlot === undefined
+          ? SCRIPT_STRATEGIES[player.slot % SCRIPT_STRATEGIES.length].name
+          : strategyBySlot[player.slot];
+      const strategy = SCRIPT_STRATEGIES.find(
+        (entry) => entry.name === strategyName,
+      );
+      if (strategy === undefined) {
+        throw new Error(`unknown script strategy: ${String(strategyName)}`);
+      }
       const actorObservation = observation(startState, player.id, rules);
       const choice = strategy.choose(startState, actorObservation, rules);
       decisions.push(

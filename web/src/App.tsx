@@ -4,13 +4,21 @@ import { createInitialState } from "../../src/board.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
   buildReplay,
+  deriveHeadingAnimationMs,
   deriveRoundDetails,
+  frameHasHeadingChange,
   type ArenaFrame,
   type ReplayModel,
   type ReplayRound,
 } from "./arena-frame.ts";
 import { drawArena } from "./arena-canvas.ts";
 import { syncCanvasBackingStore } from "./canvas-sizing.ts";
+import { buildMatchResults } from "./match-results.ts";
+import {
+  computeInternalScrollTop,
+  defaultOpenRounds,
+  toggleRoundDisclosure,
+} from "./round-disclosure.ts";
 import {
   getBrowserStorage,
   localizeValidationError,
@@ -60,19 +68,47 @@ function makePreviewFrame(): ArenaFrame {
   };
 }
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
 function ArenaCanvas({
   frame,
   label,
+  animateHeadings,
+  rotationDurationMs,
 }: {
   readonly frame: ArenaFrame;
   readonly label: string;
+  readonly animateHeadings: boolean;
+  readonly rotationDurationMs: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const frameRef = useRef(frame);
-  frameRef.current = frame;
-  const drawRef = useRef<() => void>(() => {});
+  const displayFrameRef = useRef<ArenaFrame>(frame);
+  const rotationDurationRef = useRef(rotationDurationMs);
+  rotationDurationRef.current = rotationDurationMs;
+  const rafRef = useRef<number | null>(null);
 
-  drawRef.current = () => {
+  const paintRef = useRef<(nextFrame: ArenaFrame) => void>(() => {});
+  paintRef.current = (nextFrame: ArenaFrame) => {
+    const canvas = canvasRef.current;
+    if (canvas === null) {
+      return;
+    }
+    displayFrameRef.current = nextFrame;
+    drawArena(canvas, nextFrame);
+  };
+
+  const syncAndPaintRef = useRef<() => void>(() => {});
+  syncAndPaintRef.current = () => {
     const canvas = canvasRef.current;
     if (canvas === null) {
       return;
@@ -82,7 +118,7 @@ function ArenaCanvas({
     const cssHeight = rect.height > 0 ? rect.height : canvas.clientHeight;
     const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio;
     syncCanvasBackingStore(canvas, cssWidth, cssHeight, dpr);
-    drawArena(canvas, frameRef.current);
+    paintRef.current(displayFrameRef.current);
   };
 
   useEffect(() => {
@@ -90,7 +126,7 @@ function ArenaCanvas({
     if (canvas === null) {
       return;
     }
-    const render = () => drawRef.current();
+    const render = () => syncAndPaintRef.current();
     let disposed = false;
     let mediaQuery: MediaQueryList | null = null;
 
@@ -122,12 +158,73 @@ function ArenaCanvas({
       observer?.disconnect();
       window.removeEventListener("resize", render);
       mediaQuery?.removeEventListener("change", handleDprChange);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
     };
   }, []);
 
   useEffect(() => {
-    drawRef.current();
-  }, [frame]);
+    const canvas = canvasRef.current;
+    if (canvas === null) {
+      return;
+    }
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const duration = rotationDurationRef.current;
+    const shouldAnimate =
+      animateHeadings &&
+      duration > 0 &&
+      !prefersReducedMotion() &&
+      frameHasHeadingChange(frame);
+    if (!shouldAnimate) {
+      displayFrameRef.current = frame;
+      syncAndPaintRef.current();
+      return;
+    }
+
+    // Size the backing store once before the rotation; animation frames only
+    // repaint with drawArena and never resize/reset the canvas.
+    const rect = canvas.getBoundingClientRect();
+    const cssWidth = rect.width > 0 ? rect.width : canvas.clientWidth;
+    const cssHeight = rect.height > 0 ? rect.height : canvas.clientHeight;
+    const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio;
+    syncCanvasBackingStore(canvas, cssWidth, cssHeight, dpr);
+
+    const startTime = performance.now();
+    let disposed = false;
+    paintRef.current({ ...frame, rotationProgress: 0 });
+
+    const step = (now: number) => {
+      if (disposed) {
+        return;
+      }
+      const elapsed = Math.max(0, now - startTime);
+      const raw = duration <= 0 ? 1 : Math.min(1, elapsed / duration);
+      if (raw >= 1) {
+        rafRef.current = null;
+        paintRef.current(frame);
+        return;
+      }
+      paintRef.current({
+        ...frame,
+        rotationProgress: easeOutCubic(raw),
+      });
+      rafRef.current = window.requestAnimationFrame(step);
+    };
+    rafRef.current = window.requestAnimationFrame(step);
+
+    return () => {
+      disposed = true;
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [frame, animateHeadings]);
 
   return (
     <div className="canvas-bezel">
@@ -206,22 +303,37 @@ function PlayerRoster({
 
 function RoundCard({
   round,
-  currentCursor,
   language,
+  open,
+  onToggle,
+  registerCard,
 }: {
   readonly round: ReplayRound;
-  readonly currentCursor: number;
   readonly language: Language;
+  readonly open: boolean;
+  readonly onToggle: (roundNumber: number) => void;
+  readonly registerCard: (
+    roundNumber: number,
+    element: HTMLDetailsElement | null,
+  ) => void;
 }) {
   const tr = translator(language);
-  const open = round.round === Math.max(1, currentCursor);
   const details = useMemo(
     () => deriveRoundDetails(round.decisions, round.events, language),
     [round, language],
   );
   return (
-    <details className="round-card" open={open}>
-      <summary>
+    <details
+      className="round-card"
+      open={open}
+      ref={(element) => registerCard(round.round, element)}
+    >
+      <summary
+        onClick={(event) => {
+          event.preventDefault();
+          onToggle(round.round);
+        }}
+      >
         <span>{tr("roundTitle", { round: round.round })}</span>
         <span className="round-summary-meta">
           {tr("roundMeta", {
@@ -259,6 +371,89 @@ function RoundCard({
   );
 }
 
+function MatchResultsPanel({
+  replay,
+  cursor,
+  language,
+}: {
+  readonly replay: ReplayModel | null;
+  readonly cursor: number;
+  readonly language: Language;
+}) {
+  const tr = translator(language);
+  const results = buildMatchResults(replay, cursor);
+  const totalRounds = replay === null ? 0 : replay.rounds.length;
+  const detail = results.complete
+    ? tr("resultsSourceNote")
+    : replay === null
+      ? tr("resultsNotStartedDetail")
+      : cursor >= totalRounds && totalRounds > 0
+        ? tr("resultsPendingDetail")
+        : tr("resultsInProgressDetail", {
+            round: cursor,
+            total: totalRounds,
+          });
+  const endLabel =
+    results.endReason === "elimination"
+      ? tr("resultsEndElimination")
+      : results.endReason === "round-cap"
+        ? tr("resultsEndRoundCap")
+        : null;
+
+  return (
+    <section className="results-block" aria-label={tr("resultsAria")}>
+      <div className="results-head">
+        <div>
+          <p className="eyebrow">{tr("resultsEyebrow")}</p>
+          <h2>{tr("resultsTitle")}</h2>
+        </div>
+        <span
+          className={`results-status ${
+            results.complete ? "is-complete" : "is-pending"
+          }`}
+        >
+          {results.complete
+            ? tr("resultsStatusComplete")
+            : tr("resultsStatusPending")}
+        </span>
+      </div>
+      {results.complete ? (
+        <>
+          {endLabel === null ? null : (
+            <p className="results-end">{endLabel}</p>
+          )}
+          <ol className="results-list">
+            {results.rows.map((row) => {
+              const outcome =
+                row.outcome === "eliminated"
+                  ? row.eliminationRound === null
+                    ? tr("resultsEliminated")
+                    : tr("resultsEliminatedRound", {
+                        round: row.eliminationRound,
+                      })
+                  : row.outcome === "alive-at-cap"
+                    ? tr("resultsAliveAtCap")
+                    : tr("resultsSurvivor");
+              return (
+                <li key={row.actorId} className="results-row">
+                  <span className="results-rank">
+                    {tr("resultsRankLabel", { rank: row.rank })}
+                  </span>
+                  <strong className="results-actor">{row.actorId}</strong>
+                  <span className="results-outcome">{outcome}</span>
+                </li>
+              );
+            })}
+          </ol>
+          <p className="results-note">{detail}</p>
+        </>
+      ) : (
+        <p className="results-note">{detail}</p>
+      )}
+    </section>
+  );
+}
+
 function RoundDetailsPanel({
   replay,
   cursor,
@@ -269,9 +464,76 @@ function RoundDetailsPanel({
   readonly language: Language;
 }) {
   const tr = translator(language);
+  const [openRounds, setOpenRounds] = useState<ReadonlySet<number>>(() =>
+    defaultOpenRounds(cursor),
+  );
+  const roundListRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef(new Map<number, HTMLDetailsElement>());
+  const lastScrolledRef = useRef<{
+    replay: ReplayModel;
+    cursor: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setOpenRounds(defaultOpenRounds(cursor));
+    lastScrolledRef.current = null;
+  }, [cursor, replay]);
+
+  useEffect(() => {
+    if (replay === null || cursor <= 0 || !openRounds.has(cursor)) {
+      return;
+    }
+    const last = lastScrolledRef.current;
+    if (
+      last !== null &&
+      last.replay === replay &&
+      last.cursor === cursor
+    ) {
+      return;
+    }
+    const list = roundListRef.current;
+    const card = cardRefs.current.get(cursor);
+    if (list === null || card === undefined) {
+      return;
+    }
+    const listRect = list.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    const nextScrollTop = computeInternalScrollTop(
+      {
+        scrollTop: list.scrollTop,
+        clientHeight: list.clientHeight,
+        panelTop: listRect.top,
+      },
+      {
+        top: cardRect.top,
+        height: cardRect.height,
+      },
+    );
+    if (nextScrollTop !== list.scrollTop) {
+      list.scrollTop = nextScrollTop;
+    }
+    lastScrolledRef.current = { replay, cursor };
+  }, [cursor, replay, openRounds]);
+
+  const toggleRound = (roundNumber: number) => {
+    setOpenRounds((current) => toggleRoundDisclosure(current, roundNumber));
+  };
+
+  const registerCard = (
+    roundNumber: number,
+    element: HTMLDetailsElement | null,
+  ) => {
+    if (element === null) {
+      cardRefs.current.delete(roundNumber);
+    } else {
+      cardRefs.current.set(roundNumber, element);
+    }
+  };
+
   if (replay === null) {
     return (
       <section className="details-panel" aria-label={tr("detailsAria")}>
+        <MatchResultsPanel replay={null} cursor={cursor} language={language} />
         <div className="section-head">
           <div>
             <p className="eyebrow">{tr("detailsEyebrow")}</p>
@@ -285,6 +547,11 @@ function RoundDetailsPanel({
 
   return (
     <section className="details-panel" aria-label={tr("detailsAria")}>
+      <MatchResultsPanel
+        replay={replay}
+        cursor={cursor}
+        language={language}
+      />
       <div className="section-head">
         <div>
           <p className="eyebrow">{tr("detailsEyebrow")}</p>
@@ -295,13 +562,20 @@ function RoundDetailsPanel({
       {replay.rounds.length === 0 ? (
         <p className="empty-note">{tr("noRounds")}</p>
       ) : (
-        <div className="round-list">
+        <div
+          className="round-list"
+          ref={roundListRef}
+          tabIndex={0}
+          aria-label={tr("detailsTitle")}
+        >
           {replay.rounds.map((round) => (
             <RoundCard
               key={round.round}
               round={round}
-              currentCursor={cursor}
               language={language}
+              open={openRounds.has(round.round)}
+              onToggle={toggleRound}
+              registerCard={registerCard}
             />
           ))}
         </div>
@@ -679,6 +953,7 @@ export function App() {
     : tr("boardAriaReady", {
         players: currentFrame.state.players.length,
       });
+  const rotationDurationMs = deriveHeadingAnimationMs(900 / speed);
 
   return (
     <div className="app-shell">
@@ -721,7 +996,9 @@ export function App() {
         />
       ) : (
         <main className="play-page">
-          <section className="board-stage" aria-labelledby="board-title">
+          <div className="play-grid">
+            <div className="board-column">
+              <section className="board-stage" aria-labelledby="board-title">
             <div className="stage-bar">
               <div>
                 <p className="eyebrow">{tr("playEyebrow")}</p>
@@ -750,7 +1027,17 @@ export function App() {
               </div>
             </div>
 
-            <ArenaCanvas frame={currentFrame} label={boardLabel} />
+            <ArenaCanvas
+              frame={currentFrame}
+              label={boardLabel}
+              animateHeadings={playing && page === "play"}
+              rotationDurationMs={rotationDurationMs}
+            />
+
+            <p className="terrain-note">
+              <strong>{tr("terrainCoverLabel")}</strong>{" "}
+              <span>{tr("terrainCoverNote")}</span>
+            </p>
 
             {isReplay ? (
               <div
@@ -839,14 +1126,16 @@ export function App() {
                 })}
               </p>
             ) : null}
-          </section>
+              </section>
 
-          <PlayerRoster frame={currentFrame} language={language} />
-          <RoundDetailsPanel
-            replay={replay}
-            cursor={safeCursor}
-            language={language}
-          />
+              <PlayerRoster frame={currentFrame} language={language} />
+            </div>
+            <RoundDetailsPanel
+              replay={replay}
+              cursor={safeCursor}
+              language={language}
+            />
+          </div>
         </main>
       )}
 

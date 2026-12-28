@@ -14,10 +14,17 @@ export interface ArenaShot {
   readonly stopFraction: ArenaFraction;
 }
 
+export interface TankHeading {
+  readonly start: number;
+  readonly target: number;
+}
+
 export interface ArenaFrame {
   readonly state: State;
   readonly shots: readonly ArenaShot[];
   readonly progress?: number;
+  readonly headings?: Readonly<Record<string, TankHeading>>;
+  readonly rotationProgress?: number;
 }
 
 export interface RoundActorDetail {
@@ -118,6 +125,60 @@ export function shotsFromEvents(
     }
   }
   return shots;
+}
+
+export function deriveHeading(from: Coord, to: Coord): number {
+  const dRow = to.row - from.row;
+  const dCol = to.col - from.col;
+  if (dRow === 0 && dCol === 0) {
+    return 0;
+  }
+  return Math.atan2(dRow, dCol);
+}
+
+export function shortestAngleDelta(from: number, to: number): number {
+  if (!Number.isFinite(from) || !Number.isFinite(to)) {
+    return 0;
+  }
+  const twoPi = Math.PI * 2;
+  let delta = (to - from) % twoPi;
+  if (delta > Math.PI) {
+    delta -= twoPi;
+  }
+  if (delta < -Math.PI) {
+    delta += twoPi;
+  }
+  return delta;
+}
+
+export function interpolateHeading(
+  start: number,
+  target: number,
+  progress: number,
+): number {
+  const clamped = Number.isFinite(progress)
+    ? Math.max(0, Math.min(1, progress))
+    : 1;
+  return start + shortestAngleDelta(start, target) * clamped;
+}
+
+export function frameHasHeadingChange(frame: ArenaFrame): boolean {
+  if (frame.headings === undefined) {
+    return false;
+  }
+  return Object.values(frame.headings).some(
+    (heading) =>
+      Math.abs(shortestAngleDelta(heading.start, heading.target)) > 1e-9,
+  );
+}
+
+export function deriveHeadingAnimationMs(roundIntervalMs: number): number {
+  const safeInterval =
+    Number.isFinite(roundIntervalMs) && roundIntervalMs > 0
+      ? roundIntervalMs
+      : 900;
+  const desired = Math.min(220, Math.max(70, safeInterval * 0.35));
+  return Math.min(desired, safeInterval * 0.6);
 }
 
 export function formatActionLabel(
@@ -302,9 +363,69 @@ export function deriveRoundDetails(
   }));
 }
 
+function freezeHeadings(
+  playerIds: readonly string[],
+  starts: ReadonlyMap<string, number>,
+  targets: ReadonlyMap<string, number>,
+): Readonly<Record<string, TankHeading>> {
+  const headings: Record<string, TankHeading> = {};
+  for (const id of playerIds) {
+    const start = starts.get(id) ?? 0;
+    const target = targets.get(id) ?? start;
+    headings[id] = Object.freeze({ start, target });
+  }
+  return Object.freeze(headings);
+}
+
 export function buildReplay(result: SimulationResult): ReplayModel {
+  const persistentHeadings = new Map<string, number>();
+  for (const player of result.initialState.players) {
+    persistentHeadings.set(player.id, 0);
+  }
+  const initialHeadings = freezeHeadings(
+    result.initialState.players.map((player) => player.id),
+    persistentHeadings,
+    persistentHeadings,
+  );
+  const headingsByRound = new Map<
+    number,
+    Readonly<Record<string, TankHeading>>
+  >();
+
   const rounds: ReplayRound[] = result.rounds.map((round) => {
-    const shots = shotsFromEvents(round.events);
+    const startHeadings = new Map(persistentHeadings);
+    const targetHeadings = new Map(persistentHeadings);
+    const shots: ArenaShot[] = [];
+    // ONE linear pass over settled events: collect shot traces and advance
+    // each firing tank's persistent heading; non-shot events never reset it.
+    for (const event of round.events) {
+      const shot = readShot(event);
+      if (shot === null) {
+        continue;
+      }
+      shots.push(shot);
+      const heading = deriveHeading(shot.from, shot.target);
+      persistentHeadings.set(shot.actorId, heading);
+      targetHeadings.set(shot.actorId, heading);
+    }
+    const playerIds = new Set<string>();
+    for (const id of persistentHeadings.keys()) {
+      playerIds.add(id);
+    }
+    for (const player of round.startState.players) {
+      playerIds.add(player.id);
+    }
+    for (const player of round.endState.players) {
+      playerIds.add(player.id);
+    }
+    headingsByRound.set(
+      round.round,
+      freezeHeadings(
+        [...playerIds].sort(),
+        startHeadings,
+        targetHeadings,
+      ),
+    );
     return {
       round: round.round,
       startState: round.startState,
@@ -320,11 +441,13 @@ export function buildReplay(result: SimulationResult): ReplayModel {
       state: result.initialState,
       shots: [],
       progress: 0,
+      headings: initialHeadings,
     },
     ...rounds.map((round) => ({
       state: round.endState,
       shots: round.shots,
       progress: 1,
+      headings: headingsByRound.get(round.round) ?? initialHeadings,
     })),
   ];
   return {

@@ -1,5 +1,17 @@
 import { CELL_OBSTACLE } from "../../src/types.ts";
 import type { Coord, PlayerState, State } from "../../src/types.ts";
+import {
+  deriveHeading,
+  interpolateHeading,
+  type ArenaFraction,
+  type ArenaFrame,
+  type ArenaShot,
+} from "./arena-frame.ts";
+import { drawTerrainObstacle } from "./terrain-art.ts";
+
+export { deriveHeading, interpolateHeading } from "./arena-frame.ts";
+export type { ArenaFrame, ArenaShot } from "./arena-frame.ts";
+export type FractionPair = ArenaFraction;
 
 export interface BoardLayout {
   readonly originX: number;
@@ -14,24 +26,6 @@ export interface BoardLayout {
 export interface BoardPoint {
   readonly x: number;
   readonly y: number;
-}
-
-export interface FractionPair {
-  readonly numerator: number;
-  readonly denominator: number;
-}
-
-export interface ArenaShot {
-  readonly actorId: string;
-  readonly from: Coord;
-  readonly target: Coord;
-  readonly stopFraction: FractionPair;
-}
-
-export interface ArenaFrame {
-  readonly state: State;
-  readonly shots: readonly ArenaShot[];
-  readonly progress?: number;
 }
 
 export interface ShotGeometry {
@@ -124,19 +118,10 @@ export function deriveCellCenter(cell: Coord, layout: BoardLayout): BoardPoint {
   };
 }
 
-export function deriveHeading(from: Coord, to: Coord): number {
-  const dRow = to.row - from.row;
-  const dCol = to.col - from.col;
-  if (dRow === 0 && dCol === 0) {
-    return 0;
-  }
-  return Math.atan2(dRow, dCol);
-}
-
 export function deriveShotGeometry(
   from: Coord,
   target: Coord,
-  stopFraction: FractionPair,
+  stopFraction: ArenaFraction,
   layout: BoardLayout,
 ): ShotGeometry {
   const start = deriveCellCenter(from, layout);
@@ -283,47 +268,7 @@ function drawBoard(
       }
       const x = layout.originX + col * cell;
       const y = layout.originY + row * cell;
-      const inset = cell * 0.09;
-      const blockX = x + inset;
-      const blockY = y + inset;
-      const blockSize = cell - inset * 2;
-      fillRoundedRect(
-        context,
-        blockX + cell * 0.035,
-        blockY + cell * 0.05,
-        blockSize,
-        blockSize,
-        cell * 0.18,
-        "rgba(15, 23, 42, 0.20)",
-      );
-      const blockGradient = context.createLinearGradient(
-        blockX,
-        blockY,
-        blockX + blockSize,
-        blockY + blockSize,
-      );
-      blockGradient.addColorStop(0, "#a8b3c7");
-      blockGradient.addColorStop(1, "#64748b");
-      fillRoundedRect(
-        context,
-        blockX,
-        blockY,
-        blockSize,
-        blockSize,
-        cell * 0.18,
-        blockGradient,
-        "#475569",
-        Math.max(1, cell * 0.035),
-      );
-      fillRoundedRect(
-        context,
-        blockX + blockSize * 0.18,
-        blockY + blockSize * 0.16,
-        blockSize * 0.64,
-        blockSize * 0.26,
-        cell * 0.08,
-        "rgba(255, 255, 255, 0.26)",
-      );
+      drawTerrainObstacle(context, x, y, cell, state.seed, row, col);
     }
   }
 
@@ -626,15 +571,26 @@ function drawTanks(
     return;
   }
   const maxHp = Math.max(1, frame.state.rules.hp.max);
+  const rotationProgress = clamp01(frame.rotationProgress ?? 1);
   const latestShotByActor = new Map<string, ArenaShot>();
   for (const shot of frame.shots) {
     latestShotByActor.set(shot.actorId, shot);
   }
 
   for (const player of frame.state.players) {
-    const shot = latestShotByActor.get(player.id);
-    const heading =
-      shot === undefined ? 0 : deriveHeading(shot.from, shot.target);
+    const headingState = frame.headings?.[player.id];
+    let heading: number;
+    if (headingState !== undefined) {
+      heading = interpolateHeading(
+        headingState.start,
+        headingState.target,
+        rotationProgress,
+      );
+    } else {
+      const shot = latestShotByActor.get(player.id);
+      heading =
+        shot === undefined ? 0 : deriveHeading(shot.from, shot.target);
+    }
     drawTank(
       context,
       player,
@@ -671,7 +627,13 @@ export function drawArena(canvas: HTMLCanvasElement, frame: ArenaFrame): void {
   context.save();
   try {
     drawBoard(context, frame.state, layout, width, height);
-    drawShots(context, frame, layout);
+    // Rotate existing turrets toward the new aim first; reveal tracers only
+    // after the short shortest-arc heading rotation completes.
+    const rotating =
+      frame.rotationProgress !== undefined && frame.rotationProgress < 1;
+    if (!rotating) {
+      drawShots(context, frame, layout);
+    }
     drawTanks(context, frame, layout);
   } finally {
     context.restore();

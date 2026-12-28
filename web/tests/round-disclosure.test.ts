@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import {
+  computeInternalScrollTop,
+  defaultOpenRounds,
+  toggleRoundDisclosure,
+} from "../src/round-disclosure.ts";
+
+test("round zero has no open detail; playback/step/seek opens only current round", () => {
+  assert.deepEqual([...defaultOpenRounds(0)], []);
+  assert.deepEqual([...defaultOpenRounds(3)], [3]);
+  assert.deepEqual([...defaultOpenRounds(1)], [1]);
+});
+
+test("manual disclosure toggles an older round without touching cursor state", () => {
+  const currentOnly = defaultOpenRounds(3);
+  const withOlder = toggleRoundDisclosure(currentOnly, 1);
+  assert.deepEqual([...currentOnly], [3]);
+  assert.deepEqual([...withOlder].sort(), [1, 3]);
+  const collapsed = toggleRoundDisclosure(withOlder, 1);
+  assert.deepEqual([...collapsed], [3]);
+});
+
+test("auto-scroll adjusts only the detail panel scrollTop to reveal current card", () => {
+  // Card below the visible panel window.
+  assert.equal(
+    computeInternalScrollTop(
+      { scrollTop: 0, clientHeight: 200, panelTop: 100 },
+      { top: 360, height: 120 },
+    ),
+    180,
+  );
+  // Card above the visible panel window.
+  assert.equal(
+    computeInternalScrollTop(
+      { scrollTop: 300, clientHeight: 200, panelTop: 100 },
+      { top: 40, height: 90 },
+    ),
+    240,
+  );
+  // Already visible -> no change.
+  assert.equal(
+    computeInternalScrollTop(
+      { scrollTop: 100, clientHeight: 200, panelTop: 100 },
+      { top: 160, height: 100 },
+    ),
+    100,
+  );
+  // Never returns a negative scrollTop.
+  assert.equal(
+    computeInternalScrollTop(
+      { scrollTop: 0, clientHeight: 200, panelTop: 100 },
+      { top: 60, height: 30 },
+    ),
+    0,
+  );
+});
+
+test("desktop details column beside board, mobile details below with internal scroll", () => {
+  const css = readFileSync(
+    new URL("../src/styles.css", import.meta.url),
+    "utf8",
+  );
+  const playGrid = css.match(/\.play-grid\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(playGrid, /display:\s*grid/);
+  assert.match(
+    playGrid,
+    /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(290px,\s*340px\)/,
+  );
+  const detailsPanel =
+    css.match(/\.play-grid\s*>\s*\.details-panel\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(detailsPanel, /display:\s*flex/);
+  assert.match(detailsPanel, /position:\s*sticky/);
+  assert.match(detailsPanel, /max-height:/);
+  const roundList =
+    css.match(/\.details-panel\s+\.round-list\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(roundList, /overflow-y:\s*auto/);
+
+  const mediaStart = css.indexOf("@media (max-width: 900px)");
+  const mobileStart = css.indexOf("@media (max-width: 640px)");
+  assert.ok(mediaStart >= 0 && mobileStart > mediaStart);
+  const media900 = css.slice(mediaStart, mobileStart);
+  const mobileGrid = media900.match(/\.play-grid\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(mobileGrid, /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  const mobileDetails =
+    media900.match(/\.play-grid\s*>\s*\.details-panel\s*\{([^}]*)\}/)?.[1] ??
+    "";
+  assert.match(mobileDetails, /position:\s*static/);
+  assert.match(mobileDetails, /max-height:\s*none/);
+
+  const appSource = readFileSync(
+    new URL("../src/App.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(appSource, /defaultOpenRounds/);
+  assert.match(appSource, /toggleRoundDisclosure/);
+  assert.match(appSource, /computeInternalScrollTop/);
+  assert.doesNotMatch(appSource, /scrollIntoView|window\.scrollTo|document\.scrollTo/);
+});

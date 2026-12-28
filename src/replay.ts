@@ -4,6 +4,8 @@ import { isMatchTerminal, resolveRound } from "./engine.ts";
 import {
   GAME_LOG_ENGINE,
   GAME_LOG_SCHEMA,
+  GAME_LOG_SCHEMA_V2,
+  materializeAbstainReason,
   materializeAction,
   materializeEvent,
   foldStateUpdates,
@@ -13,6 +15,7 @@ import type {
   GameLog,
   GameLogHeader,
   GameLogRound,
+  GameLogSchema,
   LoggedDecision,
 } from "./events.ts";
 import { normalizeRuleset } from "./rules.ts";
@@ -109,11 +112,12 @@ function parseAndVerifyHeader(
   if (raw.type !== "header") {
     throw new Error("first log record must be a header");
   }
-  if (raw.schema !== GAME_LOG_SCHEMA) {
+  if (raw.schema !== GAME_LOG_SCHEMA && raw.schema !== GAME_LOG_SCHEMA_V2) {
     throw new Error(
-      `unsupported log schema ${String(raw.schema)} (expected ${GAME_LOG_SCHEMA})`,
+      `unsupported log schema ${String(raw.schema)} (expected ${GAME_LOG_SCHEMA} or ${GAME_LOG_SCHEMA_V2})`,
     );
   }
+  const schema: GameLogSchema = raw.schema;
   if (raw.engine !== GAME_LOG_ENGINE) {
     throw new Error(
       `unsupported engine id ${String(raw.engine)} (expected ${GAME_LOG_ENGINE})`,
@@ -153,7 +157,7 @@ function parseAndVerifyHeader(
   }
   const header: GameLogHeader = {
     type: "header",
-    schema: GAME_LOG_SCHEMA,
+    schema,
     engine: GAME_LOG_ENGINE,
     seed,
     playerCount,
@@ -176,6 +180,7 @@ interface ParsedRound {
 function parseRoundRecord(
   value: unknown,
   expectedRound: number,
+  schema: GameLogSchema,
 ): ParsedRound {
   const raw = recordOf(value, `round ${expectedRound}`);
   try {
@@ -196,7 +201,7 @@ function parseRoundRecord(
       throw new Error("decisions must be an array");
     }
     const decisions = raw.decisions.map((entry, index) =>
-      parseLoggedDecision(entry, `decision[${index}]`),
+      parseLoggedDecision(entry, `decision[${index}]`, schema),
     );
     if (!Array.isArray(raw.events)) {
       throw new Error("events must be an array");
@@ -228,8 +233,26 @@ function parseRoundRecord(
 function parseLoggedDecision(
   value: unknown,
   label: string,
+  schema: GameLogSchema,
 ): LoggedDecision {
   const raw = recordOf(value, label);
+  if (
+    schema === GAME_LOG_SCHEMA_V2 &&
+    Object.prototype.hasOwnProperty.call(raw, "abstain")
+  ) {
+    exactKeys(raw, ["actorId", "abstain", "reason"], label);
+    if (raw.abstain !== true) {
+      throw new Error(`${label}.abstain must be true`);
+    }
+    if (typeof raw.actorId !== "string" || raw.actorId.length === 0) {
+      throw new Error(`${label}.actorId must be a non-empty string`);
+    }
+    return {
+      actorId: raw.actorId,
+      abstain: true,
+      reason: materializeAbstainReason(raw.reason, `${label}.reason`),
+    };
+  }
   exactKeys(raw, ["actorId", "action", "reason"], label);
   if (typeof raw.actorId !== "string" || raw.actorId.length === 0) {
     throw new Error(`${label}.actorId must be a non-empty string`);
@@ -283,10 +306,11 @@ function recomputeRound(
   rules: Ruleset,
   round: ParsedRound,
 ): { state: State; record: GameLogRound } {
-  const batch: Decision[] = round.decisions.map((decision) => ({
-    actorId: decision.actorId,
-    action: decision.action,
-  }));
+  const batch: Decision[] = round.decisions.map((decision) =>
+    "action" in decision
+      ? { actorId: decision.actorId, action: decision.action }
+      : { actorId: decision.actorId, abstain: true as const },
+  );
   const resolved = resolveRound(state, batch, rules);
   const events = resolved.events.map(materializeEvent);
   const updates = stateUpdatesForRound(state, resolved.state);
@@ -446,7 +470,7 @@ export function replayGameLog(raw: string): ReplayReport {
 
   for (let index = 1; index < records.length; index += 1) {
     const expectedRound = index;
-    const parsed = parseRoundRecord(records[index], expectedRound);
+    const parsed = parseRoundRecord(records[index], expectedRound, header.schema);
     if (expectedRound > rules.maxRounds) {
       throw new ReplayError(
         expectedRound,
