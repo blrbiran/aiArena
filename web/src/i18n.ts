@@ -1,0 +1,448 @@
+export type Language = "en" | "zh-CN";
+
+export const LANGUAGE_STORAGE_KEY = "ai-arena-ui-language";
+
+const EN_MESSAGES = {
+  documentTitle: "AI Arena — Tabletop Skirmish",
+  brandSub: "Tabletop skirmish · offline",
+  navLabel: "Pages",
+  navPlay: "Play",
+  navSettings: "Settings",
+  playEyebrow: "Toy battlefield",
+  boardTitleReplay: "Match replay",
+  boardTitleReady: "Ready on the table",
+  roundPillReplay: "Round {round} / {total}",
+  roundPillIdle: "Round 0",
+  start: "Start",
+  replayControlsAria: "Replay controls",
+  pause: "❚❚ Pause",
+  play: "▶ Play",
+  stepBack: "◀ Step",
+  stepForward: "Step ▶",
+  stepBackAria: "Step back one round",
+  stepForwardAria: "Step forward one round",
+  speed: "Speed",
+  round: "Round",
+  stageHint:
+    "Press Start to run the real offline simulation, then replay each settled round on the board.",
+  startError: "Could not start match: {message}",
+  matchComplete: "Match complete · Ranking: {ranking}",
+  boardAriaReplay:
+    "Arena board at replay round {round} of {total}, {players} tanks",
+  boardAriaReady: "Arena board ready to start, {players} tanks",
+  rosterAria: "Tank status",
+  teamVermilion: "Vermilion",
+  teamTeal: "Teal",
+  tankStateOut: "Out",
+  tankStateReloading: "Reloading ({rounds})",
+  tankStateReady: "Ready",
+  statHp: "HP",
+  statEnergy: "Energy",
+  statAmmo: "Ammo",
+  detailsAria: "Round details",
+  detailsEyebrow: "Settled event ledger",
+  detailsTitle: "Round details",
+  detailsEmpty:
+    "Start a match to inspect each actor's action, short public reason and settled result for every round.",
+  detailsNote:
+    "Reasons are public. Results and shots come from settled engine events, never recomputed hits.",
+  noRounds: "No rounds were played for this match.",
+  roundTitle: "Round {round}",
+  roundMeta: "Actors: {actors} · Shots: {shots}",
+  roundCaption: "Round {round} actions, public reasons and settled results",
+  colActor: "Actor",
+  colAction: "Action",
+  colReason: "Public reason",
+  colResult: "Result",
+  settingsEyebrow: "Match configuration",
+  settingsTitle: "Settings",
+  settingsLede:
+    "Changes apply to the next game only. Returning to the board keeps the current match, replay round and cursor exactly where they are.",
+  backToBoard: "← Back to board",
+  groupMatch: "Match",
+  groupBoardRules: "Combat & board rules",
+  groupTanksEnergy: "Tanks and energy",
+  groupAmmoReload: "Ammo and reload",
+  fieldSeed: "Seed",
+  hintSeed: "Safe integer; the same seed replays exactly.",
+  fieldPlayers: "Players",
+  optionPlayers: "{count} tanks",
+  fieldMaxRounds: "Max rounds",
+  fieldBoardSize: "Board size",
+  hintBoardSize: "One side of the square board.",
+  fieldObstacleDensity: "Obstacle density (%)",
+  hintObstacleDensity:
+    "0–100%, up to 0.01%; invalid values keep the prior setting.",
+  fieldMinSpawnDistance: "Min spawn distance",
+  fieldDamageRange: "Damage range",
+  fieldCollisionDamage: "Collision damage HP",
+  fieldIllegalPenalty: "Illegal penalty HP",
+  fieldIllegalFloor: "Illegal HP floor",
+  fieldMaxHp: "Max HP",
+  fieldStartingHp: "Starting HP",
+  fieldMaxEnergy: "Max energy",
+  fieldStartingEnergy: "Starting energy",
+  fieldFireCost: "Fire cost",
+  fieldWaitCharge: "Wait charge",
+  fieldMaxAmmo: "Max ammo",
+  fieldStartingAmmo: "Starting ammo",
+  fieldReloadEvery: "Reload every (shots)",
+  fieldReloadRounds: "Reload rounds",
+  notAvailableEyebrow: "Honest boundaries",
+  notAvailableTitle: "Not available in this slice",
+  notAvailableNote:
+    "These knobs are shown as unavailable instead of being faked.",
+  notAvailableBadge: "Not available",
+  naFogLabel: "Fog of war / hidden map cells",
+  naFogReason:
+    "Not available: the accepted observation exposes the full map in this slice.",
+  naProviderLabel: "Model provider or LLM strategies",
+  naProviderReason:
+    "Not available: matches run only the built-in deterministic aggressive and cautious scripts offline.",
+  naShieldLabel: "Shield and ultimate actions",
+  naShieldReason:
+    "Not available: the engine settles move, fire, reload and wait; shield and ultimate are transport-only shapes without rules yet.",
+  naNetworkLabel: "Network multiplayer",
+  naNetworkReason:
+    "Not available: every match is a local deterministic simulation with no server connection.",
+  rendererNote: "Q-style canvas renderer",
+  deterministicNote:
+    "Deterministic local simulate · no provider or network calls",
+  languageSwitchLabel: "简体中文",
+  languageSwitchAria: "Switch to Simplified Chinese",
+  actionMove: "Move to ({row}, {col})",
+  actionFire: "Fire at ({row}, {col})",
+  actionShield: "Shield",
+  actionUltimate: "Ultimate at ({row}, {col})",
+  actionReload: "Reload",
+  actionWait: "Wait",
+  resultIllegal: "Illegal action ({reason}): -{penalty} HP",
+  resultAbstain: "Abstained",
+  resultSettled: "Settled",
+  resultCollision: "Collision at {coord}",
+  resultMoved: "Moved to {coord}",
+  resultMoveFallback: "Move to {coord}",
+  resultHit: "Hit {targetId}",
+  resultHitWithDamage: "Hit {targetId} for {amount} HP",
+  resultBlocked: "Blocked at {coord}",
+  resultMiss: "Missed",
+  resultShotSettled: "Shot settled: {outcome}",
+  resultFireFallback: "Fire at {coord}",
+  resultReloaded: "Reloaded",
+  resultReloading: "Reloading ({remaining} round(s) left)",
+  resultReloadFallback: "Reload",
+  resultWaited: "Waited (+{charge} energy)",
+  resultWaitFallback: "Waited",
+  resultShieldRecorded: "Shield recorded (no engine effect in this slice)",
+  resultUltimateRecorded:
+    "Ultimate at {coord} recorded (no engine effect in this slice)",
+  resultEliminatedSuffix: "; eliminated ({cause})",
+  unknownCell: "unknown cell",
+  causeShot: "shot",
+  causeCollision: "collision",
+  causePenalty: "penalty",
+  validationSeed: "Seed must be a safe integer.",
+  validationPlayerCount:
+    "Player count must be an integer between 2 and 4.",
+  validationHpStarting: "Starting HP must be between 1 and Max HP.",
+  validationHpMax: "Max HP must be at least 1.",
+  validationEnergyStarting:
+    "Starting energy must be between 0 and Max energy.",
+  validationEnergyMax: "Max energy must be a non-negative integer.",
+  validationFireCost: "Fire cost must be a non-negative integer.",
+  validationWaitCharge: "Wait charge must be a non-negative integer.",
+  validationAmmoStarting: "Starting ammo must be between 0 and Max ammo.",
+  validationAmmoMax: "Max ammo must be a non-negative integer.",
+  validationReloadEvery: "Reload every must be at least 1.",
+  validationReloadRounds: "Reload rounds must be at least 1.",
+  validationObstacleDensity:
+    "Obstacle density must be between 0 and 100%, in 0.01% steps.",
+  validationBoardSize: "Board size must be an integer between 3 and 101.",
+  validationMinSpawnDistance:
+    "Min spawn distance must be a non-negative integer.",
+  validationMaxRounds: "Max rounds must be a positive integer.",
+  validationDamageRange: "Damage range must be between 1 and 6.",
+  validationCollisionDamage:
+    "Collision damage must be a non-negative integer.",
+  validationIllegalPenalty:
+    "Illegal penalty must be a non-negative integer.",
+  validationIllegalMinHp: "Illegal HP floor must be a non-negative integer.",
+  validationGeneric: "Invalid settings. Check the values and try again.",
+} as const;
+
+export type MessageKey = keyof typeof EN_MESSAGES;
+
+const ZH_CN_MESSAGES: Record<MessageKey, string> = {
+  documentTitle: "AI Arena — 桌面坦克对战",
+  brandSub: "桌面坦克对战 · 离线",
+  navLabel: "页面",
+  navPlay: "对战",
+  navSettings: "设置",
+  playEyebrow: "玩具战场",
+  boardTitleReplay: "对局回放",
+  boardTitleReady: "桌面待命",
+  roundPillReplay: "第 {round} / {total} 回合",
+  roundPillIdle: "第 0 回合",
+  start: "开始",
+  replayControlsAria: "回放控制",
+  pause: "❚❚ 暂停",
+  play: "▶ 播放",
+  stepBack: "◀ 上一步",
+  stepForward: "下一步 ▶",
+  stepBackAria: "后退一回合",
+  stepForwardAria: "前进一回合",
+  speed: "速度",
+  round: "回合",
+  stageHint: "点击开始运行真实的离线模拟，然后可在棋盘上逐回合回放已结算的结果。",
+  startError: "无法开始对局：{message}",
+  matchComplete: "对局结束 · 排名：{ranking}",
+  boardAriaReplay: "竞技场棋盘：回放第 {round}/{total} 回合，{players} 辆坦克",
+  boardAriaReady: "竞技场棋盘：准备开始，{players} 辆坦克",
+  rosterAria: "坦克状态",
+  teamVermilion: "朱红队",
+  teamTeal: "青绿队",
+  tankStateOut: "出局",
+  tankStateReloading: "装填中（{rounds}）",
+  tankStateReady: "就绪",
+  statHp: "生命",
+  statEnergy: "能量",
+  statAmmo: "弹药",
+  detailsAria: "回合详情",
+  detailsEyebrow: "已结算事件记录",
+  detailsTitle: "回合详情",
+  detailsEmpty: "开始对局后，可查看每个回合每位行动者的行动、简短公开理由与结算结果。",
+  detailsNote: "理由为公开信息。结果与射击来自已结算的引擎事件，不重新计算命中。",
+  noRounds: "本场对局没有进行任何回合。",
+  roundTitle: "第 {round} 回合",
+  roundMeta: "行动者：{actors} · 射击：{shots}",
+  roundCaption: "第 {round} 回合的行动、公开理由与结算结果",
+  colActor: "行动者",
+  colAction: "行动",
+  colReason: "公开理由",
+  colResult: "结果",
+  settingsEyebrow: "对局配置",
+  settingsTitle: "设置",
+  settingsLede: "修改仅应用于下一场对局。返回棋盘时，当前对局、回放回合与游标位置都会保持不变。",
+  backToBoard: "← 返回棋盘",
+  groupMatch: "对局",
+  groupBoardRules: "战斗与棋盘规则",
+  groupTanksEnergy: "坦克与能量",
+  groupAmmoReload: "弹药与装填",
+  fieldSeed: "种子",
+  hintSeed: "安全整数；相同种子会精确重放。",
+  fieldPlayers: "玩家",
+  optionPlayers: "{count} 辆坦克",
+  fieldMaxRounds: "最大回合数",
+  fieldBoardSize: "棋盘尺寸",
+  hintBoardSize: "正方形棋盘的单边长度。",
+  fieldObstacleDensity: "障碍密度（%）",
+  hintObstacleDensity: "0–100%，精确到 0.01%；无效值会保留原设置。",
+  fieldMinSpawnDistance: "最小出生距离",
+  fieldDamageRange: "伤害射程",
+  fieldCollisionDamage: "碰撞伤害生命",
+  fieldIllegalPenalty: "非法行动惩罚生命",
+  fieldIllegalFloor: "非法行动生命下限",
+  fieldMaxHp: "最大生命值",
+  fieldStartingHp: "初始生命值",
+  fieldMaxEnergy: "最大能量",
+  fieldStartingEnergy: "初始能量",
+  fieldFireCost: "射击消耗",
+  fieldWaitCharge: "等待充能",
+  fieldMaxAmmo: "最大弹药",
+  fieldStartingAmmo: "初始弹药",
+  fieldReloadEvery: "每几次射击后装填",
+  fieldReloadRounds: "装填回合数",
+  notAvailableEyebrow: "功能边界",
+  notAvailableTitle: "当前切片暂不可用",
+  notAvailableNote: "这些选项会明确标记为暂不可用，而不是伪造效果。",
+  notAvailableBadge: "暂不可用",
+  naFogLabel: "战争迷雾 / 隐藏地图格",
+  naFogReason: "暂不可用：当前切片中已接受的观测会暴露完整地图。",
+  naProviderLabel: "模型提供商或 LLM 策略",
+  naProviderReason: "暂不可用：对局仅离线运行内置的确定性激进与谨慎脚本。",
+  naShieldLabel: "护盾与终极技能",
+  naShieldReason: "暂不可用：引擎只结算移动、射击、装填与等待；护盾和终极技能只是传输结构，尚无规则。",
+  naNetworkLabel: "联机多人",
+  naNetworkReason: "暂不可用：每场对局都是本地确定性模拟，不连接服务器。",
+  rendererNote: "Q 版画布渲染器",
+  deterministicNote: "本地确定性模拟 · 不调用模型服务或网络",
+  languageSwitchLabel: "English",
+  languageSwitchAria: "切换为英文",
+  actionMove: "移动到 ({row}, {col})",
+  actionFire: "射击 ({row}, {col})",
+  actionShield: "护盾",
+  actionUltimate: "终极技能 ({row}, {col})",
+  actionReload: "装填",
+  actionWait: "等待",
+  resultIllegal: "非法行动（{reason}）：-{penalty} 生命",
+  resultAbstain: "弃权",
+  resultSettled: "已结算",
+  resultCollision: "在 {coord} 发生碰撞",
+  resultMoved: "移动到 {coord}",
+  resultMoveFallback: "移动到 {coord}",
+  resultHit: "命中 {targetId}",
+  resultHitWithDamage: "命中 {targetId}，造成 {amount} 点伤害",
+  resultBlocked: "在 {coord} 被阻挡",
+  resultMiss: "未命中",
+  resultShotSettled: "射击已结算：{outcome}",
+  resultFireFallback: "射击 {coord}",
+  resultReloaded: "装填完成",
+  resultReloading: "装填中（剩余 {remaining} 回合）",
+  resultReloadFallback: "装填",
+  resultWaited: "等待（+{charge} 能量）",
+  resultWaitFallback: "等待",
+  resultShieldRecorded: "已记录护盾（当前切片无引擎效果）",
+  resultUltimateRecorded: "已记录终极技能 {coord}（当前切片无引擎效果）",
+  resultEliminatedSuffix: "；已淘汰（{cause}）",
+  unknownCell: "未知格",
+  causeShot: "射击",
+  causeCollision: "碰撞",
+  causePenalty: "惩罚",
+  validationSeed: "种子必须是安全整数。",
+  validationPlayerCount: "玩家人数必须是 2 到 4 之间的整数。",
+  validationHpStarting: "初始生命值必须在 1 到最大生命值之间。",
+  validationHpMax: "最大生命值至少为 1。",
+  validationEnergyStarting: "初始能量必须在 0 到最大能量之间。",
+  validationEnergyMax: "最大能量必须是非负整数。",
+  validationFireCost: "射击消耗必须是非负整数。",
+  validationWaitCharge: "等待充能必须是非负整数。",
+  validationAmmoStarting: "初始弹药必须在 0 到最大弹药之间。",
+  validationAmmoMax: "最大弹药必须是非负整数。",
+  validationReloadEvery: "装填间隔至少为 1。",
+  validationReloadRounds: "装填回合数至少为 1。",
+  validationObstacleDensity: "障碍密度必须在 0–100% 之间，且以 0.01% 为步长。",
+  validationBoardSize: "棋盘尺寸必须是 3 到 101 之间的整数。",
+  validationMinSpawnDistance: "最小出生距离必须是非负整数。",
+  validationMaxRounds: "最大回合数必须是正整数。",
+  validationDamageRange: "伤害射程必须在 1 到 6 之间。",
+  validationCollisionDamage: "碰撞伤害必须是非负整数。",
+  validationIllegalPenalty: "非法行动惩罚必须是非负整数。",
+  validationIllegalMinHp: "非法行动生命下限必须是非负整数。",
+  validationGeneric: "设置无效，请检查输入值后重试。",
+};
+
+export const MESSAGES: Record<
+  Language,
+  Record<MessageKey, string>
+> = {
+  en: EN_MESSAGES,
+  "zh-CN": ZH_CN_MESSAGES,
+};
+
+export function t(
+  language: Language,
+  key: MessageKey,
+  params?: Readonly<Record<string, string | number>>,
+): string {
+  const template = MESSAGES[language][key] ?? MESSAGES.en[key];
+  if (params === undefined) {
+    return template;
+  }
+  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+    Object.prototype.hasOwnProperty.call(params, name)
+      ? String(params[name])
+      : match,
+  );
+}
+
+export function otherLanguage(language: Language): Language {
+  return language === "en" ? "zh-CN" : "en";
+}
+
+function isLanguage(value: unknown): value is Language {
+  return value === "en" || value === "zh-CN";
+}
+
+export function resolveInitialLanguage(options?: {
+  readonly stored?: unknown;
+  // Browser language is intentionally ignored: first visit is always English.
+  readonly browserLanguage?: string | null;
+}): Language {
+  const stored = options?.stored;
+  return isLanguage(stored) ? stored : "en";
+}
+
+interface StorageReader {
+  getItem(key: string): string | null;
+}
+
+interface StorageWriter {
+  setItem(key: string, value: string): void;
+}
+
+export function readStoredLanguage(
+  storage?: StorageReader | null,
+): Language | null {
+  if (storage === null || storage === undefined) {
+    return null;
+  }
+  try {
+    const stored = storage.getItem(LANGUAGE_STORAGE_KEY);
+    return isLanguage(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+export function persistLanguage(
+  storage: StorageWriter | null | undefined,
+  language: Language,
+): void {
+  if (storage === null || storage === undefined) {
+    return;
+  }
+  try {
+    storage.setItem(LANGUAGE_STORAGE_KEY, language);
+  } catch {
+    // Storage can be blocked or full; the in-memory choice still applies.
+  }
+}
+
+export function getBrowserStorage(): Storage | null {
+  try {
+    if (typeof window === "undefined") {
+      return null;
+    }
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+const VALIDATION_FIELD_PATTERNS: ReadonlyArray<
+  readonly [RegExp, MessageKey]
+> = [
+  [/^Seed\b/i, "validationSeed"],
+  [/^Player count\b/i, "validationPlayerCount"],
+  [/^hp\.max\b/i, "validationHpMax"],
+  [/^hp\.starting\b/i, "validationHpStarting"],
+  [/^energy\.max\b/i, "validationEnergyMax"],
+  [/^energy\.starting\b/i, "validationEnergyStarting"],
+  [/^energy\.fireCost\b/i, "validationFireCost"],
+  [/^energy\.waitCharge\b/i, "validationWaitCharge"],
+  [/^ammo\.max\b/i, "validationAmmoMax"],
+  [/^ammo\.starting\b/i, "validationAmmoStarting"],
+  [/^ammo\.reloadEvery\b/i, "validationReloadEvery"],
+  [/^ammo\.reloadRounds\b/i, "validationReloadRounds"],
+  [/^map\.obstacleDensityBps\b/i, "validationObstacleDensity"],
+  [/^map\.obstacleRatio\b/i, "validationObstacleDensity"],
+  [/^map\.minSpawnDistance\b/i, "validationMinSpawnDistance"],
+  [/^boardSize\b/i, "validationBoardSize"],
+  [/^maxRounds\b/i, "validationMaxRounds"],
+  [/^damage\.range\b/i, "validationDamageRange"],
+  [/^(?:movement|damage)\.collisionDamageHp\b/i, "validationCollisionDamage"],
+  [/^illegal\.penaltyHp\b/i, "validationIllegalPenalty"],
+  [/^illegal\.minHp\b/i, "validationIllegalMinHp"],
+];
+
+export function localizeValidationError(
+  rawMessage: string,
+  language: Language,
+): string {
+  for (const [pattern, key] of VALIDATION_FIELD_PATTERNS) {
+    if (pattern.test(rawMessage)) {
+      return t(language, key);
+    }
+  }
+  return t(language, "validationGeneric");
+}

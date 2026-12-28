@@ -4,6 +4,7 @@ import { createInitialState } from "../../src/board.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
   buildReplay,
+  deriveRoundDetails,
   type ArenaFrame,
   type ReplayModel,
   type ReplayRound,
@@ -11,8 +12,18 @@ import {
 import { drawArena } from "./arena-canvas.ts";
 import { syncCanvasBackingStore } from "./canvas-sizing.ts";
 import {
+  getBrowserStorage,
+  localizeValidationError,
+  otherLanguage,
+  persistLanguage,
+  readStoredLanguage,
+  resolveInitialLanguage,
+  t,
+  type Language,
+  type MessageKey,
+} from "./i18n.ts";
+import {
   DEFAULT_WEB_SETTINGS,
-  NOT_AVAILABLE_KNOBS,
   buildGameConfig,
   updateSettings,
   withObstacleDensityPercent,
@@ -21,6 +32,24 @@ import {
 import { teamForSlot } from "./team.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
+
+type Translate = (
+  key: MessageKey,
+  params?: Readonly<Record<string, string | number>>,
+) => string;
+
+function translator(language: Language): Translate {
+  return (key, params) => t(language, key, params);
+}
+
+const NOT_AVAILABLE_ITEMS: ReadonlyArray<
+  readonly [MessageKey, MessageKey]
+> = [
+  ["naFogLabel", "naFogReason"],
+  ["naProviderLabel", "naProviderReason"],
+  ["naShieldLabel", "naShieldReason"],
+  ["naNetworkLabel", "naNetworkReason"],
+];
 
 function makePreviewFrame(): ArenaFrame {
   const config = buildGameConfig(DEFAULT_WEB_SETTINGS);
@@ -112,19 +141,30 @@ function ArenaCanvas({
   );
 }
 
-function PlayerRoster({ frame }: { readonly frame: ArenaFrame }) {
+function PlayerRoster({
+  frame,
+  language,
+}: {
+  readonly frame: ArenaFrame;
+  readonly language: Language;
+}) {
+  const tr = translator(language);
   const { players, rules } = frame.state;
   return (
-    <section className="roster-strip" aria-label="Tank status">
+    <section className="roster-strip" aria-label={tr("rosterAria")}>
       {players.map((player) => {
         const team = teamForSlot(player.slot);
         const teamClass =
           player.slot % 2 === 0 ? "team-vermilion" : "team-teal";
+        const teamName =
+          team.id === "vermilion"
+            ? tr("teamVermilion")
+            : tr("teamTeal");
         const status = !player.alive
-          ? "Out"
+          ? tr("tankStateOut")
           : player.reloading
-            ? `Reloading (${player.reloadRemaining})`
-            : "Ready";
+            ? tr("tankStateReloading", { rounds: player.reloadRemaining })
+            : tr("tankStateReady");
         return (
           <article
             key={player.id}
@@ -133,25 +173,25 @@ function PlayerRoster({ frame }: { readonly frame: ArenaFrame }) {
             <div className="tank-chip-head">
               <span className="team-swatch" aria-hidden="true" />
               <strong>
-                {team.name} {player.id.replace(/^p/, "")}
+                {teamName} {player.id.replace(/^p/, "")}
               </strong>
               <span className="tank-state">{status}</span>
             </div>
             <dl className="tank-stats">
               <div>
-                <dt>HP</dt>
+                <dt>{tr("statHp")}</dt>
                 <dd>
                   {player.hp}/{rules.hp.max}
                 </dd>
               </div>
               <div>
-                <dt>Energy</dt>
+                <dt>{tr("statEnergy")}</dt>
                 <dd>
                   {player.energy}/{rules.energy.max}
                 </dd>
               </div>
               <div>
-                <dt>Ammo</dt>
+                <dt>{tr("statAmmo")}</dt>
                 <dd>
                   {player.ammo}/{rules.ammo.max}
                 </dd>
@@ -167,35 +207,44 @@ function PlayerRoster({ frame }: { readonly frame: ArenaFrame }) {
 function RoundCard({
   round,
   currentCursor,
+  language,
 }: {
   readonly round: ReplayRound;
   readonly currentCursor: number;
+  readonly language: Language;
 }) {
+  const tr = translator(language);
   const open = round.round === Math.max(1, currentCursor);
+  const details = useMemo(
+    () => deriveRoundDetails(round.decisions, round.events, language),
+    [round, language],
+  );
   return (
     <details className="round-card" open={open}>
       <summary>
-        <span>Round {round.round}</span>
+        <span>{tr("roundTitle", { round: round.round })}</span>
         <span className="round-summary-meta">
-          {round.details.length} actor{round.details.length === 1 ? "" : "s"} ·{" "}
-          {round.shots.length} shot{round.shots.length === 1 ? "" : "s"}
+          {tr("roundMeta", {
+            actors: details.length,
+            shots: round.shots.length,
+          })}
         </span>
       </summary>
       <div className="table-wrap">
         <table>
           <caption className="sr-only">
-            Round {round.round} actions, public reasons and settled results
+            {tr("roundCaption", { round: round.round })}
           </caption>
           <thead>
             <tr>
-              <th scope="col">Actor</th>
-              <th scope="col">Action</th>
-              <th scope="col">Public reason</th>
-              <th scope="col">Result</th>
+              <th scope="col">{tr("colActor")}</th>
+              <th scope="col">{tr("colAction")}</th>
+              <th scope="col">{tr("colReason")}</th>
+              <th scope="col">{tr("colResult")}</th>
             </tr>
           </thead>
           <tbody>
-            {round.details.map((detail) => (
+            {details.map((detail) => (
               <tr key={detail.actorId}>
                 <th scope="row">{detail.actorId.toUpperCase()}</th>
                 <td>{detail.actionLabel}</td>
@@ -213,41 +262,38 @@ function RoundCard({
 function RoundDetailsPanel({
   replay,
   cursor,
+  language,
 }: {
   readonly replay: ReplayModel | null;
   readonly cursor: number;
+  readonly language: Language;
 }) {
+  const tr = translator(language);
   if (replay === null) {
     return (
-      <section className="details-panel" aria-label="Round details">
+      <section className="details-panel" aria-label={tr("detailsAria")}>
         <div className="section-head">
           <div>
-            <p className="eyebrow">Settled event ledger</p>
-            <h2>Round details</h2>
+            <p className="eyebrow">{tr("detailsEyebrow")}</p>
+            <h2>{tr("detailsTitle")}</h2>
           </div>
         </div>
-        <p className="empty-note">
-          Start a match to inspect each actor&apos;s action, short public reason
-          and settled result for every round.
-        </p>
+        <p className="empty-note">{tr("detailsEmpty")}</p>
       </section>
     );
   }
 
   return (
-    <section className="details-panel" aria-label="Round details">
+    <section className="details-panel" aria-label={tr("detailsAria")}>
       <div className="section-head">
         <div>
-          <p className="eyebrow">Settled event ledger</p>
-          <h2>Round details</h2>
+          <p className="eyebrow">{tr("detailsEyebrow")}</p>
+          <h2>{tr("detailsTitle")}</h2>
         </div>
-        <p className="section-note">
-          Reasons are public. Results and shots come from settled engine events,
-          never recomputed hits.
-        </p>
+        <p className="section-note">{tr("detailsNote")}</p>
       </div>
       {replay.rounds.length === 0 ? (
-        <p className="empty-note">No rounds were played for this match.</p>
+        <p className="empty-note">{tr("noRounds")}</p>
       ) : (
         <div className="round-list">
           {replay.rounds.map((round) => (
@@ -255,6 +301,7 @@ function RoundDetailsPanel({
               key={round.round}
               round={round}
               currentCursor={cursor}
+              language={language}
             />
           ))}
         </div>
@@ -307,41 +354,41 @@ function SettingsPage({
   settings,
   onChange,
   onBack,
+  language,
 }: {
   readonly settings: WebGameSettings;
   readonly onChange: (patch: Partial<WebGameSettings>) => void;
   readonly onBack: () => void;
+  readonly language: Language;
 }) {
+  const tr = translator(language);
   const playersId = useId();
   return (
     <main className="settings-page" aria-labelledby="settings-title">
       <div className="settings-head">
         <div>
-          <p className="eyebrow">Match configuration</p>
-          <h1 id="settings-title">Settings</h1>
-          <p className="lede">
-            Changes apply to the next game only. Returning to the board keeps
-            the current match, replay round and cursor exactly where they are.
-          </p>
+          <p className="eyebrow">{tr("settingsEyebrow")}</p>
+          <h1 id="settings-title">{tr("settingsTitle")}</h1>
+          <p className="lede">{tr("settingsLede")}</p>
         </div>
         <button type="button" className="btn btn-ink" onClick={onBack}>
-          ← Back to board
+          {tr("backToBoard")}
         </button>
       </div>
 
       <div className="settings-sheet">
         <fieldset className="settings-group">
-          <legend>Match</legend>
+          <legend>{tr("groupMatch")}</legend>
           <div className="field-grid">
             <NumberField
-              label="Seed"
+              label={tr("fieldSeed")}
               value={settings.seed}
               step={1}
-              hint="Safe integer; the same seed replays exactly."
+              hint={tr("hintSeed")}
               onChange={(value) => onChange({ seed: value })}
             />
             <label className="field" htmlFor={playersId}>
-              <span className="field-label">Players</span>
+              <span className="field-label">{tr("fieldPlayers")}</span>
               <select
                 id={playersId}
                 value={settings.playerCount}
@@ -349,13 +396,15 @@ function SettingsPage({
                   onChange({ playerCount: Number(event.currentTarget.value) })
                 }
               >
-                <option value={2}>2 tanks</option>
-                <option value={3}>3 tanks</option>
-                <option value={4}>4 tanks</option>
+                {[2, 3, 4].map((count) => (
+                  <option key={count} value={count}>
+                    {tr("optionPlayers", { count })}
+                  </option>
+                ))}
               </select>
             </label>
             <NumberField
-              label="Max rounds"
+              label={tr("fieldMaxRounds")}
               value={settings.maxRounds}
               min={1}
               max={60}
@@ -365,23 +414,23 @@ function SettingsPage({
         </fieldset>
 
         <fieldset className="settings-group">
-          <legend>战斗与棋盘规则</legend>
+          <legend>{tr("groupBoardRules")}</legend>
           <div className="field-grid">
             <NumberField
-              label="Board size"
+              label={tr("fieldBoardSize")}
               value={settings.boardSize}
               min={3}
               max={101}
-              hint="One side of the square board."
+              hint={tr("hintBoardSize")}
               onChange={(value) => onChange({ boardSize: value })}
             />
             <NumberField
-              label="Obstacle density (%)"
+              label={tr("fieldObstacleDensity")}
               value={settings.obstacleDensityPercent}
               min={0}
               max={100}
               step={0.01}
-              hint="0–100%, up to 0.01%; invalid values keep the prior setting."
+              hint={tr("hintObstacleDensity")}
               onChange={(value) => {
                 const next = withObstacleDensityPercent(settings, value);
                 if (next !== settings) {
@@ -392,32 +441,32 @@ function SettingsPage({
               }}
             />
             <NumberField
-              label="Min spawn distance"
+              label={tr("fieldMinSpawnDistance")}
               value={settings.minSpawnDistance}
               min={0}
               onChange={(value) => onChange({ minSpawnDistance: value })}
             />
             <NumberField
-              label="Damage range"
+              label={tr("fieldDamageRange")}
               value={settings.damageRange}
               min={1}
               max={6}
               onChange={(value) => onChange({ damageRange: value })}
             />
             <NumberField
-              label="Collision damage HP"
+              label={tr("fieldCollisionDamage")}
               value={settings.collisionDamageHp}
               min={0}
               onChange={(value) => onChange({ collisionDamageHp: value })}
             />
             <NumberField
-              label="Illegal penalty HP"
+              label={tr("fieldIllegalPenalty")}
               value={settings.illegalPenaltyHp}
               min={0}
               onChange={(value) => onChange({ illegalPenaltyHp: value })}
             />
             <NumberField
-              label="Illegal HP floor"
+              label={tr("fieldIllegalFloor")}
               value={settings.illegalMinHp}
               min={0}
               onChange={(value) => onChange({ illegalMinHp: value })}
@@ -426,40 +475,40 @@ function SettingsPage({
         </fieldset>
 
         <fieldset className="settings-group">
-          <legend>Tanks and energy</legend>
+          <legend>{tr("groupTanksEnergy")}</legend>
           <div className="field-grid">
             <NumberField
-              label="Max HP"
+              label={tr("fieldMaxHp")}
               value={settings.hpMax}
               min={1}
               onChange={(value) => onChange({ hpMax: value })}
             />
             <NumberField
-              label="Starting HP"
+              label={tr("fieldStartingHp")}
               value={settings.hpStarting}
               min={1}
               onChange={(value) => onChange({ hpStarting: value })}
             />
             <NumberField
-              label="Max energy"
+              label={tr("fieldMaxEnergy")}
               value={settings.energyMax}
               min={0}
               onChange={(value) => onChange({ energyMax: value })}
             />
             <NumberField
-              label="Starting energy"
+              label={tr("fieldStartingEnergy")}
               value={settings.energyStarting}
               min={0}
               onChange={(value) => onChange({ energyStarting: value })}
             />
             <NumberField
-              label="Fire cost"
+              label={tr("fieldFireCost")}
               value={settings.fireCost}
               min={0}
               onChange={(value) => onChange({ fireCost: value })}
             />
             <NumberField
-              label="Wait charge"
+              label={tr("fieldWaitCharge")}
               value={settings.waitCharge}
               min={0}
               onChange={(value) => onChange({ waitCharge: value })}
@@ -468,55 +517,52 @@ function SettingsPage({
         </fieldset>
 
         <fieldset className="settings-group">
-          <legend>Ammo and reload</legend>
+          <legend>{tr("groupAmmoReload")}</legend>
           <div className="field-grid">
             <NumberField
-              label="Max ammo"
+              label={tr("fieldMaxAmmo")}
               value={settings.ammoMax}
               min={0}
               onChange={(value) => onChange({ ammoMax: value })}
             />
             <NumberField
-              label="Starting ammo"
+              label={tr("fieldStartingAmmo")}
               value={settings.ammoStarting}
               min={0}
               onChange={(value) => onChange({ ammoStarting: value })}
             />
             <NumberField
-              label="Reload every (shots)"
+              label={tr("fieldReloadEvery")}
               value={settings.reloadEvery}
               min={1}
               onChange={(value) => onChange({ reloadEvery: value })}
             />
             <NumberField
-              label="Reload rounds"
+              label={tr("fieldReloadRounds")}
               value={settings.reloadRounds}
               min={1}
               onChange={(value) => onChange({ reloadRounds: value })}
             />
           </div>
         </fieldset>
-
       </div>
 
       <section className="not-available" aria-labelledby="not-available-title">
         <div className="section-head">
           <div>
-            <p className="eyebrow">Honest boundaries</p>
-            <h2 id="not-available-title">Not available in this slice</h2>
+            <p className="eyebrow">{tr("notAvailableEyebrow")}</p>
+            <h2 id="not-available-title">{tr("notAvailableTitle")}</h2>
           </div>
-          <p className="section-note">
-            These knobs are shown as unavailable instead of being faked.
-          </p>
+          <p className="section-note">{tr("notAvailableNote")}</p>
         </div>
         <ul className="na-list">
-          {NOT_AVAILABLE_KNOBS.map((knob) => (
-            <li key={knob.label} className="na-item">
+          {NOT_AVAILABLE_ITEMS.map(([labelKey, reasonKey]) => (
+            <li key={labelKey} className="na-item">
               <div className="na-item-head">
-                <strong>{knob.label}</strong>
-                <span className="na-badge">Not available</span>
+                <strong>{tr(labelKey)}</strong>
+                <span className="na-badge">{tr("notAvailableBadge")}</span>
               </div>
-              <p>{knob.reason}</p>
+              <p>{tr(reasonKey)}</p>
             </li>
           ))}
         </ul>
@@ -533,8 +579,21 @@ export function App() {
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
+  const [language, setLanguage] = useState<Language>(() =>
+    resolveInitialLanguage({
+      stored: readStoredLanguage(getBrowserStorage()),
+    }),
+  );
+  const tr = translator(language);
 
   const previewFrame = useMemo(() => makePreviewFrame(), []);
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = language;
+      document.title = t(language, "documentTitle");
+    }
+  }, [language]);
 
   useEffect(() => {
     if (page !== "play" || replay === null || !playing) {
@@ -577,6 +636,12 @@ export function App() {
     setDraft((current) => updateSettings(current, patch));
   };
 
+  const toggleLanguage = () => {
+    const next = otherLanguage(language);
+    setLanguage(next);
+    persistLanguage(getBrowserStorage(), next);
+  };
+
   const totalRounds = replay === null ? 0 : replay.rounds.length;
   const safeCursor = replay === null ? 0 : Math.min(cursor, totalRounds);
   const currentFrame =
@@ -606,8 +671,14 @@ export function App() {
   };
 
   const boardLabel = isReplay
-    ? `Arena board at replay round ${safeCursor} of ${totalRounds}, ${currentFrame.state.players.length} tanks`
-    : `Arena board ready to start, ${currentFrame.state.players.length} tanks`;
+    ? tr("boardAriaReplay", {
+        round: safeCursor,
+        total: totalRounds,
+        players: currentFrame.state.players.length,
+      })
+    : tr("boardAriaReady", {
+        players: currentFrame.state.players.length,
+      });
 
   return (
     <div className="app-shell">
@@ -618,17 +689,17 @@ export function App() {
           </span>
           <div>
             <p className="brand-kicker">AI Arena</p>
-            <p className="brand-sub">Tabletop skirmish · offline</p>
+            <p className="brand-sub">{tr("brandSub")}</p>
           </div>
         </div>
-        <nav className="page-nav" aria-label="Pages">
+        <nav className="page-nav" aria-label={tr("navLabel")}>
           <button
             type="button"
             className={`nav-tab ${page === "play" ? "is-active" : ""}`}
             aria-current={page === "play" ? "page" : undefined}
             onClick={() => setPage("play")}
           >
-            Play
+            {tr("navPlay")}
           </button>
           <button
             type="button"
@@ -636,7 +707,7 @@ export function App() {
             aria-current={page === "settings" ? "page" : undefined}
             onClick={openSettings}
           >
-            Settings
+            {tr("navSettings")}
           </button>
         </nav>
       </header>
@@ -646,29 +717,35 @@ export function App() {
           settings={draft}
           onChange={updateDraft}
           onBack={() => setPage("play")}
+          language={language}
         />
       ) : (
         <main className="play-page">
           <section className="board-stage" aria-labelledby="board-title">
             <div className="stage-bar">
               <div>
-                <p className="eyebrow">Toy battlefield</p>
+                <p className="eyebrow">{tr("playEyebrow")}</p>
                 <h1 id="board-title">
-                  {isReplay ? "Match replay" : "Ready on the table"}
+                  {isReplay
+                    ? tr("boardTitleReplay")
+                    : tr("boardTitleReady")}
                 </h1>
               </div>
               <div className="stage-status">
                 <span className="round-pill" aria-live="polite">
                   {isReplay
-                    ? `Round ${safeCursor} / ${totalRounds}`
-                    : "Round 0"}
+                    ? tr("roundPillReplay", {
+                        round: safeCursor,
+                        total: totalRounds,
+                      })
+                    : tr("roundPillIdle")}
                 </span>
                 <button
                   type="button"
                   className="btn btn-start"
                   onClick={startMatch}
                 >
-                  Start
+                  {tr("start")}
                 </button>
               </div>
             </div>
@@ -679,35 +756,35 @@ export function App() {
               <div
                 className="transport"
                 role="group"
-                aria-label="Replay controls"
+                aria-label={tr("replayControlsAria")}
               >
                 <button
                   type="button"
                   className="btn btn-control"
                   onClick={togglePlay}
                 >
-                  {playing ? "❚❚ Pause" : "▶ Play"}
+                  {playing ? tr("pause") : tr("play")}
                 </button>
                 <button
                   type="button"
                   className="btn btn-control"
                   onClick={() => step(-1)}
                   disabled={safeCursor <= 0}
-                  aria-label="Step back one round"
+                  aria-label={tr("stepBackAria")}
                 >
-                  ◀ Step
+                  {tr("stepBack")}
                 </button>
                 <button
                   type="button"
                   className="btn btn-control"
                   onClick={() => step(1)}
                   disabled={safeCursor >= totalRounds}
-                  aria-label="Step forward one round"
+                  aria-label={tr("stepForwardAria")}
                 >
-                  Step ▶
+                  {tr("stepForward")}
                 </button>
                 <label className="speed-control">
-                  <span>Speed</span>
+                  <span>{tr("speed")}</span>
                   <select
                     value={speed}
                     onChange={(event) =>
@@ -722,7 +799,7 @@ export function App() {
                   </select>
                 </label>
                 <label className="scrubber">
-                  <span>Round</span>
+                  <span>{tr("round")}</span>
                   <input
                     type="range"
                     min={0}
@@ -737,15 +814,14 @@ export function App() {
                 </label>
               </div>
             ) : (
-              <p className="stage-hint">
-                Press Start to run the real offline simulation, then replay each
-                settled round on the board.
-              </p>
+              <p className="stage-hint">{tr("stageHint")}</p>
             )}
 
             {error === null ? null : (
               <p className="error-banner" role="alert">
-                Could not start match: {error}
+                {tr("startError", {
+                  message: localizeValidationError(error, language),
+                })}
               </p>
             )}
 
@@ -753,24 +829,38 @@ export function App() {
             safeCursor === totalRounds &&
             !playing ? (
               <p className="finish-banner" aria-live="polite">
-                Match complete · Ranking:{" "}
-                {replay.ranking
-                  .map(
-                    (id, index) => `${index + 1}. ${id.toUpperCase()}`,
-                  )
-                  .join(" · ")}
+                {tr("matchComplete", {
+                  ranking: replay.ranking
+                    .map(
+                      (id, index) =>
+                        `${index + 1}. ${id.toUpperCase()}`,
+                    )
+                    .join(" · "),
+                })}
               </p>
             ) : null}
           </section>
 
-          <PlayerRoster frame={currentFrame} />
-          <RoundDetailsPanel replay={replay} cursor={safeCursor} />
+          <PlayerRoster frame={currentFrame} language={language} />
+          <RoundDetailsPanel
+            replay={replay}
+            cursor={safeCursor}
+            language={language}
+          />
         </main>
       )}
 
       <footer className="site-foot">
-        <span>Q-style canvas renderer</span>
-        <span>Deterministic local simulate · no provider or network calls</span>
+        <span>{tr("rendererNote")}</span>
+        <span>{tr("deterministicNote")}</span>
+        <button
+          type="button"
+          className="language-switch"
+          onClick={toggleLanguage}
+          aria-label={tr("languageSwitchAria")}
+        >
+          {tr("languageSwitchLabel")}
+        </button>
       </footer>
     </div>
   );
