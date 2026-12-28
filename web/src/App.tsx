@@ -1034,6 +1034,11 @@ export function App() {
               rotationDurationMs={rotationDurationMs}
             />
 
+            <p className="terrain-note">
+              <strong>{tr("terrainCoverLabel")}</strong>{" "}
+              <span>{tr("terrainCoverNote")}</span>
+            </p>
+
             {isReplay ? (
               <div
                 className="transport"
