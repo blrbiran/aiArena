@@ -7,6 +7,7 @@ import {
   type ArenaFrame,
   type ArenaShot,
 } from "./arena-frame.ts";
+import { drawTerrainObstacle } from "./terrain-art.ts";
 
 export { deriveHeading, interpolateHeading } from "./arena-frame.ts";
 export type { ArenaFrame, ArenaShot } from "./arena-frame.ts";
@@ -267,47 +268,7 @@ function drawBoard(
       }
       const x = layout.originX + col * cell;
       const y = layout.originY + row * cell;
-      const inset = cell * 0.09;
-      const blockX = x + inset;
-      const blockY = y + inset;
-      const blockSize = cell - inset * 2;
-      fillRoundedRect(
-        context,
-        blockX + cell * 0.035,
-        blockY + cell * 0.05,
-        blockSize,
-        blockSize,
-        cell * 0.18,
-        "rgba(15, 23, 42, 0.20)",
-      );
-      const blockGradient = context.createLinearGradient(
-        blockX,
-        blockY,
-        blockX + blockSize,
-        blockY + blockSize,
-      );
-      blockGradient.addColorStop(0, "#a8b3c7");
-      blockGradient.addColorStop(1, "#64748b");
-      fillRoundedRect(
-        context,
-        blockX,
-        blockY,
-        blockSize,
-        blockSize,
-        cell * 0.18,
-        blockGradient,
-        "#475569",
-        Math.max(1, cell * 0.035),
-      );
-      fillRoundedRect(
-        context,
-        blockX + blockSize * 0.18,
-        blockY + blockSize * 0.16,
-        blockSize * 0.64,
-        blockSize * 0.26,
-        cell * 0.08,
-        "rgba(255, 255, 255, 0.26)",
-      );
+      drawTerrainObstacle(context, x, y, cell, state.seed, row, col);
     }
   }
 
