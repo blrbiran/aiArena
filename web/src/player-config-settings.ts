@@ -1,0 +1,312 @@
+import { normalize, validate } from "../../src/player-config.ts";
+import type { ConfigIssue, PlayerConfig } from "../../src/player-config.ts";
+
+/**
+ * Pure Settings-integration helpers for the player configuration editor.
+ * All validation and normalization is delegated to the shared core
+ * `src/player-config.ts` module; this file only adds label/error projection and
+ * the draft load/export workflow.
+ */
+
+export type PlayerConfigLanguage = "en" | "zh-CN";
+export type PlayerConfigImportStatus =
+  | "idle"
+  | "loaded"
+  | "exported"
+  | "error";
+
+export interface PlayerConfigSettingsLabels {
+  readonly groupLegend: string;
+  readonly eyebrow: string;
+  readonly title: string;
+  readonly lede: string;
+  readonly fakeCliOnlyNote: string;
+  readonly startLocalNote: string;
+  readonly fixedTeamNote: string;
+  readonly privacyNote: string;
+  readonly jsonLegend: string;
+  readonly jsonLabel: string;
+  readonly jsonPlaceholder: string;
+  readonly loadJson: string;
+  readonly fileLabel: string;
+  readonly fileHint: string;
+  readonly exportButton: string;
+  readonly exportedLabel: string;
+  readonly exportedPlaceholder: string;
+  readonly errorsTitle: string;
+  readonly statusIdle: string;
+  readonly statusLoaded: string;
+  readonly statusExported: string;
+  readonly statusError: string;
+}
+
+const EN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
+  groupLegend: "Players & providers (draft)",
+  eyebrow: "Configured-runner draft",
+  title: "Players, providers & JSON round-trip",
+  lede: "Edit two to four players and optional providers, or paste/import a player config JSON. Validation uses the shared player-config schema.",
+  fakeCliOnlyNote:
+    "Draft and export for the offline fake CLI only (run --driver fake) until Web runner/server integration exists. It never calls a provider, network, or stores secrets.",
+  startLocalNote:
+    "Start on the Play page still runs only the built-in local script simulation; it does not run this draft, teams, or models.",
+  fixedTeamNote:
+    "Fixed-team drafts can be edited and validated, but the current release cannot run fixed-team matches yet.",
+  privacyNote:
+    "Secrets are never entered here: provider setup accepts only an environment variable NAME. Provider endpoints, env-var names and player config are never written into match logs.",
+  jsonLegend: "JSON paste / import / export",
+  jsonLabel: "Paste player config JSON",
+  jsonPlaceholder:
+    '{"teamMode":"ffa","players":[...],"providers":[...]}',
+  loadJson: "Validate & load JSON",
+  fileLabel: "Import JSON file",
+  fileHint: "Imported files are read locally in the browser; nothing is uploaded.",
+  exportButton: "Export normalized JSON",
+  exportedLabel: "Normalized JSON export (fake CLI only)",
+  exportedPlaceholder: "Validated normalized JSON will appear here.",
+  errorsTitle: "Validation errors",
+  statusIdle: "No JSON loaded yet; editing the draft above is local.",
+  statusLoaded: "Normalized config loaded into the draft.",
+  statusExported: "Normalized JSON exported locally.",
+  statusError: "Input rejected; the validated draft was not modified.",
+});
+
+const ZH_CN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
+  groupLegend: "玩家与提供商（草稿）",
+  eyebrow: "配置化运行器草稿",
+  title: "玩家、提供商与 JSON 往返",
+  lede: "编辑 2 到 4 名玩家及可选提供商，或粘贴/导入玩家配置 JSON。校验复用共享的 player-config 模式。",
+  fakeCliOnlyNote:
+    "当前仅用于离线假 CLI（run --driver fake）的草稿与导出，直至 Web 运行器/服务端集成完成。它不会调用提供商、网络，也不会保存凭证。",
+  startLocalNote:
+    "对局页的「开始」仍只运行内置的本地脚本模拟；不会运行此草稿、队伍或模型。",
+  fixedTeamNote:
+    "固定队伍草稿可以编辑并通过校验，但当前版本尚不能运行固定队伍对局。",
+  privacyNote:
+    "这里绝不填写密钥：提供商设置只接受环境变量名称。提供商端点、环境变量名称和玩家配置都不会写入对局日志。",
+  jsonLegend: "JSON 粘贴 / 导入 / 导出",
+  jsonLabel: "粘贴玩家配置 JSON",
+  jsonPlaceholder:
+    '{"teamMode":"ffa","players":[...],"providers":[...]}',
+  loadJson: "校验并载入 JSON",
+  fileLabel: "导入 JSON 文件",
+  fileHint: "导入文件只在浏览器本地读取，不会上传。",
+  exportButton: "导出规范化 JSON",
+  exportedLabel: "规范化 JSON 导出（仅限假 CLI）",
+  exportedPlaceholder: "通过校验的规范化 JSON 会显示在这里。",
+  errorsTitle: "校验错误",
+  statusIdle: "尚未载入 JSON；上方草稿编辑仅在本地生效。",
+  statusLoaded: "已将规范化配置载入草稿。",
+  statusExported: "已在本地导出规范化 JSON。",
+  statusError: "输入被拒绝；已验证的草稿未被修改。",
+});
+
+export const PLAYER_CONFIG_SETTINGS_LABELS: Readonly<
+  Record<PlayerConfigLanguage, PlayerConfigSettingsLabels>
+> = Object.freeze({
+  en: EN_LABELS,
+  "zh-CN": ZH_CN_LABELS,
+});
+
+export function playerConfigSettingsLabels(
+  language: PlayerConfigLanguage,
+): PlayerConfigSettingsLabels {
+  return PLAYER_CONFIG_SETTINGS_LABELS[language] ?? EN_LABELS;
+}
+
+const EN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
+  invalid_json: "Input must be a non-empty JSON player config object.",
+  unknown_field: "Unknown field is not allowed.",
+  invalid_type: "Value has the wrong type.",
+  invalid_value: "Value is not allowed (expected ffa or fixed).",
+  invalid_provider_id: "Provider ID must be a non-empty string.",
+  duplicate_provider_id: "Provider ID must be unique.",
+  invalid_url: "Base URL must be a safe http(s) URL without credentials, query, or hash.",
+  invalid_env_name:
+    "Enter only an environment variable NAME (uppercase letters, digits, underscore), never a secret value.",
+  invalid_length: "Player count must be between 2 and 4.",
+  invalid_alias: "Alias must be a non-empty string.",
+  duplicate_alias: "Alias must be unique (case-insensitive).",
+  invalid_team: "Team must be a non-empty string or null.",
+  invalid_driver: "Driver must be script or openai.",
+  invalid_model: "Model must be a non-empty string or null.",
+  invalid_provider_ref: "Provider reference must be a non-empty string or null.",
+  missing_model: "OpenAI driver requires a model.",
+  missing_provider: "OpenAI driver requires a providerId.",
+  unknown_provider: "ProviderId must reference a declared provider.",
+  fixed_team_missing: "Fixed team mode requires a team for every player.",
+  fixed_team_count: "Fixed team mode requires exactly two distinct teams.",
+  generic: "Value failed shared player-config validation.",
+});
+
+const ZH_CN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
+  invalid_json: "输入必须是非空的 JSON 玩家配置对象。",
+  unknown_field: "不允许未知字段。",
+  invalid_type: "值的类型不正确。",
+  invalid_value: "值不被允许（应为 ffa 或 fixed）。",
+  invalid_provider_id: "提供商 ID 必须是非空字符串。",
+  duplicate_provider_id: "提供商 ID 必须唯一。",
+  invalid_url: "基础 URL 必须是不含凭证、查询串或片段的 http(s) 安全地址。",
+  invalid_env_name:
+    "这里只能填写环境变量名称（大写字母、数字、下划线），切勿填写密钥值。",
+  invalid_length: "玩家人数必须在 2 到 4 之间。",
+  invalid_alias: "别名必须是非空字符串。",
+  duplicate_alias: "别名必须唯一（不区分大小写）。",
+  invalid_team: "队伍必须是非空字符串或 null。",
+  invalid_driver: "驱动必须是 script 或 openai。",
+  invalid_model: "模型必须是非空字符串或 null。",
+  invalid_provider_ref: "提供商引用必须是非空字符串或 null。",
+  missing_model: "OpenAI 驱动需要填写模型。",
+  missing_provider: "OpenAI 驱动需要填写 providerId。",
+  unknown_provider: "providerId 必须引用已声明的提供商。",
+  fixed_team_missing: "固定队伍模式下每位玩家都需要填写队伍。",
+  fixed_team_count: "固定队伍模式需要恰好两个不同队伍。",
+  generic: "该值未通过共享 player-config 校验。",
+});
+
+export function localizePlayerConfigIssue(
+  issue: Readonly<Pick<ConfigIssue, "code">>,
+  language: PlayerConfigLanguage,
+): string {
+  const table =
+    language === "zh-CN" ? ZH_CN_ERROR_MESSAGES : EN_ERROR_MESSAGES;
+  return table[issue.code] ?? table.generic;
+}
+
+export function formatPlayerConfigIssue(
+  issue: Readonly<Pick<ConfigIssue, "path" | "code">>,
+  language: PlayerConfigLanguage,
+): string {
+  return `${issue.path}: ${localizePlayerConfigIssue(issue, language)}`;
+}
+
+function invalidJsonIssue(): ConfigIssue {
+  return Object.freeze({
+    path: "$",
+    code: "invalid_json",
+    message: "config must be a non-empty JSON object",
+  });
+}
+
+export type PlayerConfigParseResult =
+  | Readonly<{
+      ok: true;
+      config: PlayerConfig;
+      normalizedJson: string;
+      issues: readonly [];
+    }>
+  | Readonly<{
+      ok: false;
+      config: null;
+      normalizedJson: null;
+      issues: readonly ConfigIssue[];
+    }>;
+
+/** Parse and validate a player-config JSON text via the shared core codec. */
+export function parsePlayerConfigJson(text: string): PlayerConfigParseResult {
+  if (typeof text !== "string" || text.trim().length === 0) {
+    return { ok: false, config: null, normalizedJson: null, issues: [invalidJsonIssue()] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return { ok: false, config: null, normalizedJson: null, issues: [invalidJsonIssue()] };
+  }
+  const result = normalize(parsed);
+  if (!result.ok) {
+    return {
+      ok: false,
+      config: null,
+      normalizedJson: null,
+      issues: result.issues,
+    };
+  }
+  return {
+    ok: true,
+    config: result.config,
+    normalizedJson: exportNormalizedPlayerConfigJson(result.config),
+    issues: [],
+  };
+}
+
+/** Export canonical normalized JSON using the shared core normalizer. */
+export function exportNormalizedPlayerConfigJson(
+  config: PlayerConfig | unknown,
+): string {
+  const result = normalize(config);
+  if (!result.ok) {
+    throw new Error(
+      `invalid player config: ${result.issues
+        .map((issue) => `${issue.path}:${issue.code}`)
+        .join(", ")}`,
+    );
+  }
+  return `${JSON.stringify(result.config, null, 2)}\n`;
+}
+
+export interface PlayerConfigApplyResult {
+  readonly ok: boolean;
+  readonly config: PlayerConfig;
+  readonly normalizedJson: string | null;
+  readonly issues: readonly ConfigIssue[];
+}
+
+/**
+ * Apply JSON text to the current validated draft. Invalid input leaves the
+ * current draft object untouched and returns only static field-level issues.
+ */
+export function applyPlayerConfigJson(
+  current: PlayerConfig,
+  text: string,
+): PlayerConfigApplyResult {
+  const parsed = parsePlayerConfigJson(text);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      config: current,
+      normalizedJson: null,
+      issues: parsed.issues,
+    };
+  }
+  return {
+    ok: true,
+    config: parsed.config,
+    normalizedJson: parsed.normalizedJson,
+    issues: [],
+  };
+}
+
+/** Live field-level validation of the editable draft via shared core rules. */
+export function validatePlayerConfigDraft(
+  draft: unknown,
+): readonly ConfigIssue[] {
+  return validate(draft);
+}
+
+/** Generic valid starter draft (no engine/rule defaults are duplicated). */
+export function createInitialPlayerConfig(): PlayerConfig {
+  const result = normalize({
+    teamMode: "ffa",
+    players: [
+      {
+        alias: "Player 1",
+        team: null,
+        driver: "script",
+        model: null,
+        providerId: null,
+      },
+      {
+        alias: "Player 2",
+        team: null,
+        driver: "script",
+        model: null,
+        providerId: null,
+      },
+    ],
+    providers: [],
+  });
+  if (!result.ok) {
+    throw new Error("initial player config failed shared validation");
+  }
+  return result.config;
+}
