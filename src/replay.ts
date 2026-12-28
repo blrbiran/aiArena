@@ -1,6 +1,6 @@
 import { createInitialState } from "./board.ts";
 import { canonicalJson, canonicalJsonLines, hashCanonicalState } from "./canonical-json.ts";
-import { isMatchTerminal, resolveRound } from "./engine.ts";
+import { isMatchTerminal, rankFixedTeams, resolveRound } from "./engine.ts";
 import {
   GAME_LOG_ENGINE,
   GAME_LOG_SCHEMA,
@@ -39,6 +39,7 @@ export interface ReplayReport {
   readonly finalState: State;
   readonly finalStateHash: string;
   readonly ranking: readonly string[];
+  readonly teamRanking: readonly string[] | null;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -588,16 +589,24 @@ export function replayGameLog(raw: string): ReplayReport {
       }
     }
   });
+  const frozenEliminationRounds = Object.freeze({
+    ...eliminationRounds,
+  }) as EliminationRounds;
   const ranking = rankFinal(
     recomputeState,
-    Object.freeze({ ...eliminationRounds }) as EliminationRounds,
+    frozenEliminationRounds,
     rules,
   );
+  const teamRanking =
+    rules.gameMode === "fixed-teams"
+      ? rankFixedTeams(recomputeState, rules, frozenEliminationRounds).ranking
+      : null;
 
   return {
     rounds: recomputedRounds.length,
     finalState: recomputeState,
     finalStateHash: hashCanonicalState(recomputeState),
     ranking,
+    teamRanking,
   };
 }

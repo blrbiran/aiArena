@@ -48,9 +48,10 @@ Replay a log offline through both independent verification paths:
 npm run cli -- replay match-a.jsonl
 ```
 
-Success prints `replay ok: <N> round(s), final state <sha256>, ranking <ids>` and
-exits 0. Replay runs at CLI speed with no wall-clock waits and makes zero
-model/network calls.
+Success prints `replay ok: <N> round(s), final state <sha256>, ranking <ids>` for
+FFA logs and exits 0. For fixed-team logs it prints the same verified chronological
+`teamRanking <teams>` line as `run` instead of a personal ranking. Replay runs at
+CLI speed with no wall-clock waits and makes zero model/network calls.
 
 CLI argument bounds (invalid usage exits 2):
 
@@ -98,7 +99,8 @@ bounds: `--seed` unsigned 32-bit, `--max-rounds` `1..1000`, `--timeout-ms`
 output; unknown/unsupported drivers exit 2. To run a fixed-team fixture, export
 or prepare a config with `teamMode: "fixed"` and assign every player to one of
 two distinct teams. Use the same `run --driver fake` command with that config;
-its `teamRanking` is a team result, not a personal win or a model evaluation.
+its `teamRanking` (also printed by `replay` for that log) is a team result, not a
+personal win or a model evaluation.
 The Web Play button still runs the offline FFA demo.
 
 One-command offline verification (also available as the project

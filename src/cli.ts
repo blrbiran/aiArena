@@ -164,8 +164,12 @@ function runReplay(args: readonly string[]): number {
   }
   try {
     const report = replayGameLog(raw);
+    const reportLegend =
+      report.teamRanking === null
+        ? `ranking ${report.ranking.join(",")}`
+        : `teamRanking ${report.teamRanking.join(",")}`;
     process.stdout.write(
-      `replay ok: ${report.rounds} round(s), final state ${report.finalStateHash}, ranking ${report.ranking.join(",")}\n`,
+      `replay ok: ${report.rounds} round(s), final state ${report.finalStateHash}, ${reportLegend}\n`,
     );
     return 0;
   } catch (error) {

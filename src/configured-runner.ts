@@ -17,7 +17,7 @@ import type {
   LoggedDecision,
   StateUpdate,
 } from "./events.ts";
-import { isMatchTerminal, rankFixedTeams } from "./engine.ts";
+import { isMatchTerminal } from "./engine.ts";
 import { resolveModelRound } from "./model-round.ts";
 import type {
   ModelDecisionRecord,
@@ -459,35 +459,7 @@ export async function runConfiguredMatch(
   if (replay.finalStateHash !== hashCanonicalState(state)) {
     throw new Error("internal replay verification failed for configured match");
   }
-  let teamRanking: readonly string[] | null = null;
-  if (rules.gameMode === "fixed-teams") {
-    const eliminationRounds: Record<string, number | null> = {};
-    for (const player of initialState.players) {
-      eliminationRounds[player.id] = null;
-    }
-    for (const round of rounds) {
-      for (const event of round.events) {
-        if (event.type === "elimination" && typeof event.actorId === "string") {
-          const eventRound =
-            typeof event.round === "number" ? event.round : round.round;
-          const previous = eliminationRounds[event.actorId];
-          if (previous === undefined || previous === null || eventRound > previous) {
-            eliminationRounds[event.actorId] = eventRound;
-          }
-        }
-      }
-      for (const player of round.endState.players) {
-        if (!player.alive && eliminationRounds[player.id] === null) {
-          eliminationRounds[player.id] = round.round;
-        }
-      }
-    }
-    teamRanking = rankFixedTeams(
-      replay.finalState,
-      replay.finalState.rules,
-      eliminationRounds,
-    ).ranking;
-  }
+  const teamRanking = replay.teamRanking;
 
   return Object.freeze({
     seed: options.seed,

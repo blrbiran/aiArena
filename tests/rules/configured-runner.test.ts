@@ -544,8 +544,10 @@ test("CLI run --driver fake runs a 4-player/2-team fixed fixture with exact resu
     }
     const replay = runCli(["replay", outA], env);
     assert.equal(replay.status, 0, replay.stderr);
-    assert.match(replay.stdout, /replay ok: 2 round\(s\), final state [0-9a-f]{64}, ranking p2,p3,p1,p4/);
-    assert.equal(replayGameLog(raw).ranking.join(","), "p2,p3,p1,p4");
+    assert.match(replay.stdout, /replay ok: 2 round\(s\), final state [0-9a-f]{64}, teamRanking Red,Blue/);
+    const fixedReport = replayGameLog(raw);
+    assert.equal(fixedReport.ranking.join(","), "p2,p3,p1,p4");
+    assert.deepEqual(fixedReport.teamRanking, ["Red", "Blue"]);
 
     const parsed = records.map((record) => structuredClone(record));
     const tamperedRules = structuredClone(parsed);
@@ -574,6 +576,76 @@ test("CLI run --driver fake runs a 4-player/2-team fixed fixture with exact resu
     );
     assert.throws(() => replayGameLog(readFileSync(badStatePath, "utf8")));
     assert.equal(runCli(["replay", badStatePath]).status, 1);
+  });
+});
+
+test("CLI fixed run/replay report the same teamRanking on the operator 4-script fixture; FFA replay output is unchanged", () => {
+  withTempDir((dir) => {
+    const configPath = path.join(dir, "operator-fixed.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        teamMode: "fixed",
+        players: [
+          { alias: "Red1", team: "Red", driver: "script" },
+          { alias: "Blue1", team: "Blue", driver: "script" },
+          { alias: "Red2", team: "Red", driver: "script" },
+          { alias: "Blue2", team: "Blue", driver: "script" },
+        ],
+        providers: [],
+      }),
+    );
+    const out = path.join(dir, "operator-fixed.jsonl");
+    const run = runCli([
+      "run",
+      "--config",
+      configPath,
+      "--driver",
+      "fake",
+      "--seed",
+      "42",
+      "--max-rounds",
+      "2",
+      "--timeout-ms",
+      "200",
+      "--out",
+      out,
+    ]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /teamRanking Blue,Red/);
+
+    const replay = runCli(["replay", out]);
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.match(
+      replay.stdout,
+      /replay ok: 2 round\(s\), final state [0-9a-f]{64}, teamRanking Blue,Red/,
+    );
+    assert.equal(replay.stdout.includes("ranking p2"), false);
+    const report = replayGameLog(readFileSync(out, "utf8"));
+    assert.deepEqual(report.teamRanking, ["Blue", "Red"]);
+    assert.equal(report.ranking.join(","), "p2,p3,p1,p4");
+
+    const ffaOut = path.join(dir, "legacy-ffa.jsonl");
+    const ffaRun = runCli([
+      "simulate",
+      "--seed",
+      "42",
+      "--players",
+      "2",
+      "--max-rounds",
+      "2",
+      "--out",
+      ffaOut,
+    ]);
+    assert.equal(ffaRun.status, 0, ffaRun.stderr);
+    const ffaReplay = runCli(["replay", ffaOut]);
+    assert.equal(ffaReplay.status, 0, ffaReplay.stderr);
+    assert.match(
+      ffaReplay.stdout,
+      /replay ok: \d+ round\(s\), final state [0-9a-f]{64}, ranking p[12],p[12]/,
+    );
+    assert.equal(ffaReplay.stdout.includes("teamRanking"), false);
+    assert.equal(replayGameLog(readFileSync(ffaOut, "utf8")).teamRanking, null);
   });
 });
 
@@ -606,6 +678,7 @@ test("legacy FFA configured run keeps the default FFA ruleset shape and replay b
   const replay = replayGameLog(result.logBytes);
   assert.equal(replay.finalStateHash, result.finalStateHash);
   assert.deepEqual(replay.ranking, result.ranking);
+  assert.equal(replay.teamRanking, null);
 });
 
 test("CLI run --driver fake is deterministic, replayable and refuses overwrite", async () => {

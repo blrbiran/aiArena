@@ -1,5 +1,4 @@
 import { canonicalJson, hashCanonicalState } from "./canonical-json.ts";
-import { rankFixedTeams } from "./engine.ts";
 import { replayGameLog } from "./replay.ts";
 
 export const ROTATION_SCHEME_ALL_SLOTS_CYCLIC = "all-slots-cyclic/1";
@@ -994,23 +993,13 @@ function summarizeRun(
     let fixedPlaceByTeam: ReadonlyMap<string, number> | null = null;
     let teamByActor: ReadonlyMap<string, string | undefined> | null = null;
     if (condition.teamMode === "fixed") {
-      const eliminationRounds: Record<string, number | null> = {};
-      for (const player of report.finalState.players) {
-        eliminationRounds[player.id] =
-          facts.eliminationRounds.get(player.id) ?? null;
+      if (report.teamRanking === null || report.teamRanking.length === 0) {
+        throw new Error(
+          `fixed-team replay report for match ${entry.matchId} is missing teamRanking`,
+        );
       }
-      for (const player of report.finalState.players) {
-        if (!player.alive && eliminationRounds[player.id] === null) {
-          eliminationRounds[player.id] = report.finalState.round;
-        }
-      }
-      const fixedRanking = rankFixedTeams(
-        report.finalState,
-        report.finalState.rules,
-        eliminationRounds,
-      );
       fixedPlaceByTeam = new Map(
-        fixedRanking.ranking.map((team, index) => [team, index + 1]),
+        report.teamRanking.map((team, index) => [team, index + 1]),
       );
       teamByActor = new Map(
         report.finalState.players.map((player) => [player.id, player.team]),
