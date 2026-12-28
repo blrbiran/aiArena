@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { createInitialState } from "../../src/board.ts";
+import type { ConfigIssue, PlayerConfig } from "../../src/player-config.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
   buildReplay,
@@ -38,6 +39,14 @@ import {
   type WebGameSettings,
 } from "./settings.ts";
 import { teamForSlot } from "./team.ts";
+import { PlayerConfigSettingsSection } from "./PlayerConfigSettingsSection.tsx";
+import {
+  applyPlayerConfigJson,
+  createInitialPlayerConfig,
+  exportNormalizedPlayerConfigJson,
+  validatePlayerConfigDraft,
+} from "./player-config-settings.ts";
+import type { PlayerConfigImportStatus } from "./player-config-settings.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
 
@@ -627,16 +636,39 @@ function NumberField({
 function SettingsPage({
   settings,
   onChange,
+  playerDraft,
+  onPlayerDraftChange,
+  playerJsonText,
+  onPlayerJsonTextChange,
+  playerErrors,
+  playerStatus,
+  playerExportedJson,
+  onLoadPlayerJson,
+  onImportPlayerFile,
+  onExportPlayerJson,
   onBack,
   language,
 }: {
   readonly settings: WebGameSettings;
   readonly onChange: (patch: Partial<WebGameSettings>) => void;
+  readonly playerDraft: PlayerConfig;
+  readonly onPlayerDraftChange: (next: PlayerConfig) => void;
+  readonly playerJsonText: string;
+  readonly onPlayerJsonTextChange: (text: string) => void;
+  readonly playerErrors: readonly ConfigIssue[];
+  readonly playerStatus: PlayerConfigImportStatus;
+  readonly playerExportedJson: string | null;
+  readonly onLoadPlayerJson: () => void;
+  readonly onImportPlayerFile: (file: File) => void;
+  readonly onExportPlayerJson: () => void;
   readonly onBack: () => void;
   readonly language: Language;
 }) {
   const tr = translator(language);
   const playersId = useId();
+  const playerDraftIssues = validatePlayerConfigDraft(playerDraft);
+  const visiblePlayerErrors =
+    playerErrors.length > 0 ? playerErrors : playerDraftIssues;
   return (
     <main className="settings-page" aria-labelledby="settings-title">
       <div className="settings-head">
@@ -819,6 +851,21 @@ function SettingsPage({
             />
           </div>
         </fieldset>
+
+        <PlayerConfigSettingsSection
+          draft={playerDraft}
+          onDraftChange={onPlayerDraftChange}
+          jsonText={playerJsonText}
+          onJsonTextChange={onPlayerJsonTextChange}
+          errors={visiblePlayerErrors}
+          status={playerStatus}
+          exportedJson={playerExportedJson}
+          canExport={playerDraftIssues.length === 0}
+          onLoadJson={onLoadPlayerJson}
+          onImportFile={onImportPlayerFile}
+          onExport={onExportPlayerJson}
+          language={language}
+        />
       </div>
 
       <section className="not-available" aria-labelledby="not-available-title">
@@ -853,6 +900,16 @@ export function App() {
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
+  const [playerDraft, setPlayerDraft] = useState<PlayerConfig>(() =>
+    createInitialPlayerConfig(),
+  );
+  const [playerJsonText, setPlayerJsonText] = useState("");
+  const [playerErrors, setPlayerErrors] = useState<readonly ConfigIssue[]>([]);
+  const [playerStatus, setPlayerStatus] =
+    useState<PlayerConfigImportStatus>("idle");
+  const [playerExportedJson, setPlayerExportedJson] = useState<string | null>(
+    null,
+  );
   const [language, setLanguage] = useState<Language>(() =>
     resolveInitialLanguage({
       stored: readStoredLanguage(getBrowserStorage()),
@@ -914,6 +971,72 @@ export function App() {
     const next = otherLanguage(language);
     setLanguage(next);
     persistLanguage(getBrowserStorage(), next);
+  };
+
+  const updatePlayerDraft = (next: PlayerConfig) => {
+    setPlayerDraft(next);
+    setPlayerErrors([]);
+    setPlayerStatus("idle");
+    setPlayerExportedJson(null);
+  };
+
+  const updatePlayerJsonText = (text: string) => {
+    setPlayerJsonText(text);
+    setPlayerErrors([]);
+    setPlayerStatus("idle");
+  };
+
+  const loadPlayerJson = () => {
+    const applied = applyPlayerConfigJson(playerDraft, playerJsonText);
+    if (!applied.ok) {
+      setPlayerErrors(applied.issues);
+      setPlayerStatus("error");
+      return;
+    }
+    setPlayerDraft(applied.config);
+    setPlayerErrors([]);
+    setPlayerStatus("loaded");
+    setPlayerExportedJson(applied.normalizedJson);
+  };
+
+  const importPlayerFile = (file: File) => {
+    void file
+      .text()
+      .then((text) => {
+        setPlayerJsonText(text);
+        const applied = applyPlayerConfigJson(playerDraft, text);
+        if (!applied.ok) {
+          setPlayerErrors(applied.issues);
+          setPlayerStatus("error");
+          return;
+        }
+        setPlayerDraft(applied.config);
+        setPlayerErrors([]);
+        setPlayerStatus("loaded");
+        setPlayerExportedJson(applied.normalizedJson);
+      })
+      .catch(() => {
+        setPlayerErrors([
+          {
+            path: "$",
+            code: "invalid_json",
+            message: "config file could not be read as JSON",
+          },
+        ]);
+        setPlayerStatus("error");
+      });
+  };
+
+  const exportPlayerJson = () => {
+    try {
+      const exported = exportNormalizedPlayerConfigJson(playerDraft);
+      setPlayerExportedJson(exported);
+      setPlayerErrors([]);
+      setPlayerStatus("exported");
+    } catch {
+      setPlayerErrors(validatePlayerConfigDraft(playerDraft));
+      setPlayerStatus("error");
+    }
   };
 
   const totalRounds = replay === null ? 0 : replay.rounds.length;
@@ -991,6 +1114,16 @@ export function App() {
         <SettingsPage
           settings={draft}
           onChange={updateDraft}
+          playerDraft={playerDraft}
+          onPlayerDraftChange={updatePlayerDraft}
+          playerJsonText={playerJsonText}
+          onPlayerJsonTextChange={updatePlayerJsonText}
+          playerErrors={playerErrors}
+          playerStatus={playerStatus}
+          playerExportedJson={playerExportedJson}
+          onLoadPlayerJson={loadPlayerJson}
+          onImportPlayerFile={importPlayerFile}
+          onExportPlayerJson={exportPlayerJson}
           onBack={() => setPage("play")}
           language={language}
         />
@@ -1101,7 +1234,12 @@ export function App() {
                 </label>
               </div>
             ) : (
-              <p className="stage-hint">{tr("stageHint")}</p>
+              <>
+                <p className="stage-hint">{tr("stageHint")}</p>
+                <p className="stage-hint start-local-note">
+                  {tr("startLocalOnlyNote")}
+                </p>
+              </>
             )}
 
             {error === null ? null : (

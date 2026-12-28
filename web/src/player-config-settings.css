@@ -1,0 +1,161 @@
+.player-config-settings {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.player-config-settings-head {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.player-config-settings-head h2 {
+  margin: 0;
+  font-size: clamp(1.15rem, 2vw, 1.35rem);
+}
+
+.player-config-settings-notes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.player-config-settings-note {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1.5px solid rgba(43, 41, 37, 0.22);
+  border-left: 4px solid var(--teal);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.player-config-settings-note.is-warn {
+  border-left-color: var(--vermilion);
+  background: var(--vermilion-soft);
+}
+
+.player-config-json {
+  margin-top: 14px;
+  padding: 12px;
+  border: 2px dashed rgba(43, 41, 37, 0.35);
+  border-radius: 14px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.player-config-json h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.player-config-json-field,
+.player-config-file-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.player-config-json-field textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 9px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  background: #fffdf6;
+  color: var(--ink);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.player-config-json-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.player-config-json-actions .btn {
+  flex: 0 1 auto;
+}
+
+.player-config-file-field {
+  flex: 1 1 180px;
+}
+
+.player-config-file-field input[type="file"] {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.78rem;
+}
+
+.player-config-file-hint,
+.player-config-status {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.player-config-errors {
+  padding: 9px 11px;
+  border: 1.5px solid var(--vermilion-dark);
+  border-radius: 10px;
+  background: var(--vermilion-soft);
+  color: var(--ink);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.player-config-errors strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.player-config-errors ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 3px;
+}
+
+@media (max-width: 640px) {
+  .player-config-settings {
+    padding: 10px 12px 13px;
+  }
+
+  .player-config-settings-notes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .player-config-json {
+    padding: 10px;
+  }
+
+  .player-config-json-actions > * {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .player-config-json-actions .btn,
+  .player-config-file-field {
+    width: 100%;
+  }
+
+  .player-config-json-field textarea {
+    font-size: 0.72rem;
+  }
+}
