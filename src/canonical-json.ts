@@ -29,6 +29,7 @@ const VOLATILE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   "elapsedms",
   "pid",
   "processid",
+  "uuid",
   "nonce",
   "requestid",
   "random",
@@ -37,6 +38,59 @@ const VOLATILE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
 function isPlainObject(value: object): boolean {
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+function arrayLengthWithoutHiddenOrAccessors(
+  array: readonly unknown[],
+  path: string,
+): number {
+  const length = array.length;
+  for (const key of Reflect.ownKeys(array)) {
+    if (key === "length") {
+      continue;
+    }
+    if (typeof key === "symbol") {
+      throw new Error(`Canonical JSON does not support symbol keys at ${path}`);
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(array, key);
+    if (descriptor === undefined) {
+      continue;
+    }
+    if (!("value" in descriptor)) {
+      throw new Error(
+        `Canonical JSON does not support array accessor properties at ${path}[${key}]`,
+      );
+    }
+    if (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= length) {
+      throw new Error(
+        `Canonical JSON does not support hidden own property ${key} at ${path}`,
+      );
+    }
+    if (!descriptor.enumerable) {
+      throw new Error(
+        `Canonical JSON does not support hidden own property ${key} at ${path}`,
+      );
+    }
+  }
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(array, index);
+    if (descriptor === undefined) {
+      throw new Error(
+        `Canonical JSON does not support sparse arrays at ${path}[${index}]`,
+      );
+    }
+    if (!("value" in descriptor)) {
+      throw new Error(
+        `Canonical JSON does not support array accessor properties at ${path}[${index}]`,
+      );
+    }
+    if (!descriptor.enumerable) {
+      throw new Error(
+        `Canonical JSON does not support hidden own property ${index} at ${path}`,
+      );
+    }
+  }
+  return length;
 }
 
 function encode(value: unknown, path: string, stack: WeakSet<object>): string {
@@ -72,22 +126,16 @@ function encode(value: unknown, path: string, stack: WeakSet<object>): string {
   stack.add(objectValue);
   try {
     if (Array.isArray(objectValue)) {
-      const length = objectValue.length;
-      const ownKeys = Object.keys(objectValue);
-      if (ownKeys.length !== length) {
-        // Covers sparse holes as well as extra non-index own properties.
-        throw new Error(
-          `Canonical JSON does not support sparse arrays or non-index array keys at ${path}`,
-        );
-      }
+      const length = arrayLengthWithoutHiddenOrAccessors(objectValue, path);
       const parts: string[] = [];
       for (let index = 0; index < length; index += 1) {
-        if (!Object.prototype.hasOwnProperty.call(objectValue, index)) {
+        const descriptor = Object.getOwnPropertyDescriptor(objectValue, index);
+        if (descriptor === undefined || !("value" in descriptor)) {
           throw new Error(
-            `Canonical JSON does not support sparse arrays at ${path}[${index}]`,
+            `Canonical JSON does not support array accessor properties at ${path}[${index}]`,
           );
         }
-        parts.push(encode(objectValue[index], `${path}[${index}]`, stack));
+        parts.push(encode(descriptor.value, `${path}[${index}]`, stack));
       }
       return `[${parts.join(",")}]`;
     }
@@ -98,20 +146,30 @@ function encode(value: unknown, path: string, stack: WeakSet<object>): string {
       );
     }
 
-    if (Object.getOwnPropertySymbols(objectValue).length > 0) {
-      throw new Error(
-        `Canonical JSON does not support symbol keys at ${path}`,
-      );
-    }
-
     const record = objectValue as Record<string, unknown>;
-    const keys = Object.keys(record).sort();
+    const ownKeys = Reflect.ownKeys(record);
+    for (const key of ownKeys) {
+      if (typeof key === "symbol") {
+        throw new Error(
+          `Canonical JSON does not support symbol keys at ${path}`,
+        );
+      }
+    }
+    const keys = (ownKeys as string[]).sort();
     const parts: string[] = [];
     for (const key of keys) {
       const descriptor = Object.getOwnPropertyDescriptor(record, key);
-      if (descriptor === undefined || !("value" in descriptor)) {
+      if (descriptor === undefined) {
+        continue;
+      }
+      if (!("value" in descriptor)) {
         throw new Error(
           `Canonical JSON does not support accessor properties at ${path}.${key}`,
+        );
+      }
+      if (!descriptor.enumerable) {
+        throw new Error(
+          `Canonical JSON does not support hidden own property ${path}.${key}`,
         );
       }
       const childPath = path === "" ? key : `${path}.${key}`;
@@ -135,20 +193,19 @@ export function canonicalJsonLines(values: readonly unknown[]): string {
   if (!Array.isArray(values)) {
     throw new Error("canonicalJsonLines requires an array");
   }
-  if (Object.keys(values).length !== values.length) {
-    throw new Error("canonicalJsonLines does not support sparse arrays");
-  }
-  if (values.length === 0) {
+  const length = arrayLengthWithoutHiddenOrAccessors(values, "$");
+  if (length === 0) {
     return "";
   }
   const lines: string[] = [];
-  for (let index = 0; index < values.length; index += 1) {
-    if (!Object.prototype.hasOwnProperty.call(values, index)) {
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(values, index);
+    if (descriptor === undefined || !("value" in descriptor)) {
       throw new Error(
-        `canonicalJsonLines does not support sparse arrays at [${index}]`,
+        `canonicalJsonLines does not support array accessor properties at [${index}]`,
       );
     }
-    lines.push(canonicalJson(values[index]));
+    lines.push(canonicalJson(descriptor.value));
   }
   return `${lines.join("\n")}\n`;
 }

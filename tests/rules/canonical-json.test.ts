@@ -178,3 +178,64 @@ test("state hashing is deterministic and key-order independent", () => {
 test("state hashing rejects invalid numeric states", () => {
   assert.throws(() => hashCanonicalState({ seed: 1.25 }), /safe integer/);
 });
+
+test("rejects symbol-keyed arrays in encoder and canonicalJsonLines", () => {
+  const arrayWithSymbol = [1] as unknown as Record<PropertyKey, unknown>;
+  arrayWithSymbol[Symbol("k")] = 2;
+  assert.throws(() => canonicalJson(arrayWithSymbol), /symbol/);
+  assert.throws(() => canonicalJsonLines([arrayWithSymbol]), /symbol/);
+
+  const listWithSymbol = [{ a: 1 }] as unknown as Record<PropertyKey, unknown>;
+  listWithSymbol[Symbol("k")] = 2;
+  assert.throws(() => canonicalJsonLines(listWithSymbol as unknown as readonly unknown[]), /symbol/);
+});
+
+test("rejects hidden own properties and accessors without running getters", () => {
+  const hidden = { visible: 1 };
+  Object.defineProperty(hidden, "hidden", { value: 2, enumerable: false });
+  assert.throws(() => canonicalJson(hidden), /hidden own property/);
+  assert.throws(() => canonicalJson({ nested: hidden }), /hidden own property/);
+  assert.throws(() => canonicalJsonLines([hidden]), /hidden own property/);
+
+  const listWithHidden = [{ a: 1 }] as unknown as Record<string, unknown>;
+  Object.defineProperty(listWithHidden, "hidden", { value: 2, enumerable: false });
+  assert.throws(
+    () => canonicalJsonLines(listWithHidden as unknown as readonly unknown[]),
+    /hidden own property/,
+  );
+
+  let getterCalls = 0;
+  const arrayWithAccessor = [1];
+  Object.defineProperty(arrayWithAccessor, "0", {
+    get() {
+      getterCalls += 1;
+      return 1;
+    },
+    enumerable: true,
+  });
+  assert.throws(() => canonicalJson(arrayWithAccessor), /accessor/);
+  assert.equal(getterCalls, 0);
+
+  let listGetterCalls = 0;
+  const listWithAccessor: unknown[] = [1];
+  Object.defineProperty(listWithAccessor, "0", {
+    get() {
+      listGetterCalls += 1;
+      return 1;
+    },
+    enumerable: true,
+  });
+  assert.throws(() => canonicalJsonLines(listWithAccessor), /accessor/);
+  assert.equal(listGetterCalls, 0);
+});
+
+test("rejects uuid at the event envelope", () => {
+  assert.throws(
+    () => canonicalEventEnvelope({ type: "roundEnd", uuid: "first" }),
+    /volatile envelope key/,
+  );
+  assert.throws(
+    () => assertNoVolatileEnvelopeKeys({ type: "roundEnd", uuid: "first" }),
+    /volatile envelope key/,
+  );
+});
