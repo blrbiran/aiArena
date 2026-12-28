@@ -144,7 +144,7 @@ test("R12: over-max, fractional, and out-of-range starts throw", () => {
 test("map: defaults normalize density to basis points", () => {
   const defaults = normalizeRuleset();
   assert.equal(defaults.boardSize, 19);
-  assert.equal(defaults.map.obstacleDensityBps, 1600);
+  assert.equal(defaults.map.obstacleDensityBps, 400);
   assert.equal(defaults.map.minSpawnDistance, 6);
   assert.equal(defaults.damage.range, 6);
   assert.deepEqual(defaults.damage.table, [40, 35, 30, 25, 20, 15]);
@@ -166,6 +166,112 @@ test("map: defaults normalize density to basis points", () => {
   assert.throws(
     () => normalizeRuleset({ map: { obstacleRatio: 0.12345 } }),
     /basis points|obstacleRatio/,
+  );
+});
+
+test("map: former 16% density remains an explicit compatibility option and 0% stays usable", () => {
+  const formerRatio = normalizeRuleset({ map: { obstacleRatio: 0.16 } });
+  const formerBps = normalizeRuleset({ map: { obstacleDensityBps: 1600 } });
+  assert.equal(formerRatio.map.obstacleDensityBps, 1600);
+  assert.equal(formerBps.map.obstacleDensityBps, 1600);
+  assert.deepEqual(formerRatio, formerBps);
+
+  const zeroBps = normalizeRuleset({ map: { obstacleDensityBps: 0 } });
+  const zeroRatio = normalizeRuleset({ map: { obstacleRatio: 0 } });
+  assert.equal(zeroBps.map.obstacleDensityBps, 0);
+  assert.deepEqual(zeroBps, zeroRatio);
+  const zeroState = createInitialState(42, 2, zeroBps);
+  assert.ok(
+    zeroState.grid.every((row) => row.every((cell) => cell === 0)),
+    "0% density stays usable for open geometry-only boards",
+  );
+  assert.throws(
+    () =>
+      normalizeRuleset({
+        map: { obstacleRatio: 0.16, obstacleDensityBps: 400 },
+      }),
+    /conflict/,
+  );
+});
+
+test("map: 4% default matches explicit 400 bps with stable fixtures and 900-case digest", { timeout: 5000 }, () => {
+  const defaults = normalizeRuleset();
+  const explicit = normalizeRuleset({ map: { obstacleDensityBps: 400 } });
+  assert.equal(defaults.map.obstacleDensityBps, 400);
+  assert.deepEqual(defaults, explicit);
+
+  const fixtures: ReadonlyArray<{
+    readonly label: string;
+    readonly seed: number;
+    readonly playerCount: number;
+    readonly positions: readonly Coord[];
+    readonly stateSha256: string;
+  }> = [
+    {
+      label: "4% default seed100 players2",
+      seed: 100,
+      playerCount: 2,
+      positions: [
+        { row: 14, col: 16 },
+        { row: 18, col: 2 },
+      ],
+      stateSha256:
+        "aaf7fb3e9b77ad44b956a444b1ad06183b3c1a4a5eb82065db88fa634216a55a",
+    },
+    {
+      label: "4% default seed399 players4",
+      seed: 399,
+      playerCount: 4,
+      positions: [
+        { row: 1, col: 18 },
+        { row: 9, col: 1 },
+        { row: 1, col: 8 },
+        { row: 8, col: 18 },
+      ],
+      stateSha256:
+        "abd443dfe81decea073a92e3c8bfe2827697de4af53f2f67a4ed9a1906a4a801",
+    },
+    {
+      label: "4% default seed42 players2",
+      seed: 42,
+      playerCount: 2,
+      positions: [
+        { row: 10, col: 8 },
+        { row: 17, col: 8 },
+      ],
+      stateSha256:
+        "cac185a18b1c2aa8ad8e7d343921a5903d3d40e90e2de40235f5ea54901e6d3b",
+    },
+  ];
+  for (const fixture of fixtures) {
+    const state = createInitialState(fixture.seed, fixture.playerCount, defaults);
+    assert.deepEqual(
+      state.players.map((player) => player.position),
+      fixture.positions,
+      fixture.label,
+    );
+    assert.equal(
+      createHash("sha256").update(JSON.stringify(state)).digest("hex"),
+      fixture.stateSha256,
+      fixture.label,
+    );
+  }
+
+  const digest = createHash("sha256");
+  let cases = 0;
+  for (let seed = 100; seed <= 399; seed += 1) {
+    for (let playerCount = 2; playerCount <= 4; playerCount += 1) {
+      const state = createInitialState(seed, playerCount, defaults);
+      digest.update(
+        `default4:${seed}:${playerCount}:${JSON.stringify(state)}\n`,
+      );
+      cases += 1;
+    }
+  }
+  assert.equal(cases, 900);
+  assert.equal(
+    digest.digest("hex"),
+    "d3fbf951bdb54f3a384c3ab169bc6c6d172ae1fd549140c769baf86fef8b9816",
   );
 });
 
@@ -307,7 +413,10 @@ test("map: player count and seed are validated", () => {
   assert.throws(() => createInitialState(1.5, 2, rules), /seed/);
 });
 
-test("map: spawn-selection fixtures and 1,800-case digest match the pre-optimization output", { timeout: 10000 }, () => {
+test("map: spawn-selection fixtures and 1,800-case digest match the pre-optimization output at former 16% and dense 39%", { timeout: 10000 }, () => {
+  const former16Rules = normalizeRuleset({
+    map: { obstacleDensityBps: 1600 },
+  });
   const fixtures: ReadonlyArray<{
     readonly label: string;
     readonly rules: ReturnType<typeof normalizeRuleset>;
@@ -317,8 +426,8 @@ test("map: spawn-selection fixtures and 1,800-case digest match the pre-optimiza
     readonly stateSha256: string;
   }> = [
     {
-      label: "default seed100 players2",
-      rules: normalizeRuleset(),
+      label: "former 16% seed100 players2",
+      rules: former16Rules,
       seed: 100,
       playerCount: 2,
       positions: [
@@ -329,8 +438,8 @@ test("map: spawn-selection fixtures and 1,800-case digest match the pre-optimiza
         "9a377c962da21f17e147915e4c88692f8ac6a095044728576dfa4cfca9fa1ff4",
     },
     {
-      label: "default seed399 players4",
-      rules: normalizeRuleset(),
+      label: "former 16% seed399 players4",
+      rules: former16Rules,
       seed: 399,
       playerCount: 4,
       positions: [
@@ -403,7 +512,9 @@ test("map: spawn-selection fixtures and 1,800-case digest match the pre-optimiza
   const configs: ReadonlyArray<
     readonly [string, ReturnType<typeof normalizeRuleset>]
   > = [
-    ["default", normalizeRuleset()],
+    // Keep the historical "default" label so the pre-change digest remains
+    // pinned against explicit former-16% rules.
+    ["default", former16Rules],
     [
       "dense",
       normalizeRuleset({
