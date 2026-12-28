@@ -87,6 +87,7 @@ test("R12: omitted starts follow configured maxima", () => {
     assert.equal(player.ammo, 3);
     assert.equal(player.reloading, false);
     assert.equal(player.reloadRemaining, 0);
+    assert.equal(player.shotsSinceReload, 0);
   }
 });
 
@@ -104,6 +105,7 @@ test("R12: explicit 1,0 stay 1,0 and start in reload", () => {
     assert.equal(player.ammo, 0);
     assert.equal(player.reloading, true);
     assert.equal(player.reloadRemaining, rules.ammo.reloadRounds);
+    assert.equal(player.shotsSinceReload, 0);
   }
 });
 

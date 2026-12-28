@@ -206,6 +206,7 @@ export function createInitialState(
       ammo: startingAmmo,
       reloading: startsReloading,
       reloadRemaining: startsReloading ? rules.ammo.reloadRounds : 0,
+      shotsSinceReload: 0,
       alive: true,
     }),
   );

@@ -13,6 +13,7 @@ export interface SelfObservation extends ObservedPlayer {
   readonly ammo: number;
   readonly reloading: boolean;
   readonly reloadRemaining: number;
+  readonly shotsSinceReload: number;
 }
 
 export interface Observation {
@@ -61,6 +62,7 @@ export function observation(
     ammo: actor.ammo,
     reloading: actor.reloading,
     reloadRemaining: actor.reloadRemaining,
+    shotsSinceReload: actor.shotsSinceReload,
   });
 
   return Object.freeze({

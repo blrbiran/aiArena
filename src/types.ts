@@ -79,6 +79,7 @@ export interface PlayerState {
   readonly ammo: number;
   readonly reloading: boolean;
   readonly reloadRemaining: number;
+  readonly shotsSinceReload: number;
   readonly alive: boolean;
 }
 

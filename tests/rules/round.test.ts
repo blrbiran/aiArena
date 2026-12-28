@@ -31,6 +31,7 @@ interface PlayerSpec {
   readonly ammo?: number;
   readonly reloading?: boolean;
   readonly reloadRemaining?: number;
+  readonly shotsSinceReload?: number;
   readonly alive?: boolean;
   readonly team?: string;
 }
@@ -71,6 +72,7 @@ function makeState(
       ammo: spec.ammo ?? rules.ammo.starting,
       reloading: spec.reloading ?? false,
       reloadRemaining: spec.reloadRemaining ?? 0,
+      shotsSinceReload: spec.shotsSinceReload ?? 0,
       alive: spec.alive ?? true,
     };
     const withTeam =
@@ -436,6 +438,7 @@ test("R04: empty target with a tank behind is a miss; distance 7 is out_of_range
   assert.equal(missShots.length, 1);
   assert.equal(missShots[0].outcome, "miss");
   assert.deepEqual(missShots[0].stopCell, coord(4, 6));
+  assert.deepEqual(missShots[0].stopFraction, { numerator: 1, denominator: 1 });
   assert.deepEqual((missShots[0].path as readonly Coord[]).at(-1), coord(4, 6));
   assert.ok(
     !(missShots[0].path as readonly Coord[]).some(
@@ -481,6 +484,8 @@ test("R06: corner-blocking ray groups stop visibility and shots; open corner doe
     "corner tie group contains both side cells",
   );
   assert.deepEqual(diagonal[2].cells, [coord(5, 5)]);
+  assert.deepEqual(diagonal[2].fraction, { numerator: 1, denominator: 2 });
+  assert.deepEqual(diagonal[1].fraction, { numerator: 1, denominator: 2 });
 
   const openGrid = makeGrid();
   assert.equal(hasLineOfSight(coord(4, 4), coord(5, 5), openGrid), true);
@@ -527,6 +532,10 @@ test("R06: corner-blocking ray groups stop visibility and shots; open corner doe
     assert.equal(blockedShots.length, 1);
     assert.equal(blockedShots[0].outcome, "blocked");
     assert.deepEqual(blockedShots[0].stopCell, wall);
+    assert.deepEqual(blockedShots[0].stopFraction, {
+      numerator: 1,
+      denominator: 2,
+    });
     assert.deepEqual((blockedShots[0].path as readonly Coord[]).at(-1), wall);
     assert.equal(eventsOfType(blockedShot.events, "damage").length, 0);
   }
@@ -591,6 +600,7 @@ test("R13: non-45 degree shot (4,4)->(6,9) is distance 5 for 20 and consumes amm
   assert.equal(shots[0].distance, 5);
   assert.equal(shots[0].rawDamage, 20);
   assert.deepEqual(shots[0].stopCell, coord(6, 9));
+  assert.deepEqual(shots[0].stopFraction, { numerator: 9, denominator: 10 });
   assert.deepEqual(shots[0].path, [
     coord(4, 5),
     coord(5, 5),
@@ -620,6 +630,10 @@ test("R13: non-45 degree shot (4,4)->(6,9) is distance 5 for 20 and consumes amm
   assert.equal(blockedShots.length, 1);
   assert.equal(blockedShots[0].outcome, "blocked");
   assert.deepEqual(blockedShots[0].stopCell, coord(5, 6));
+  assert.deepEqual(blockedShots[0].stopFraction, {
+    numerator: 3,
+    denominator: 10,
+  });
   const path = blockedShots[0].path as readonly Coord[];
   assert.deepEqual(path.at(-1), coord(5, 6));
   assert.ok(
@@ -645,6 +659,7 @@ test("observation: far-away positions are visible but opponent attributes are no
   assert.equal(obs.self.hp, 100);
   assert.equal(obs.self.energy, 2);
   assert.equal(obs.self.ammo, 2);
+  assert.equal(obs.self.shotsSinceReload, 0);
   assert.deepEqual(obs.self.position, coord(0, 0));
 
   const opponent = obs.players.find((entry) => entry.id === "B");
@@ -657,6 +672,7 @@ test("observation: far-away positions are visible but opponent attributes are no
     "ammo",
     "reloading",
     "reloadRemaining",
+    "shotsSinceReload",
   ]) {
     assert.equal(
       hidden in (opponent as object),
@@ -759,6 +775,7 @@ test("reload: shots-since-reload threshold and empty magazine both enter reload"
     thresholdRules,
   ).state;
   assert.equal(player(state, "A").ammo, 2);
+  assert.equal(player(state, "A").shotsSinceReload, 1);
   assert.equal(player(state, "A").reloading, false);
   state = resolveRound(
     state,
@@ -766,6 +783,7 @@ test("reload: shots-since-reload threshold and empty magazine both enter reload"
     thresholdRules,
   ).state;
   assert.equal(player(state, "A").ammo, 1);
+  assert.equal(player(state, "A").shotsSinceReload, 2);
   assert.equal(player(state, "A").reloading, true, "2 shots triggers reload before empty");
   assert.equal(player(state, "A").reloadRemaining, 1);
   state = resolveRound(
@@ -774,6 +792,7 @@ test("reload: shots-since-reload threshold and empty magazine both enter reload"
     thresholdRules,
   ).state;
   assert.equal(player(state, "A").ammo, 3);
+  assert.equal(player(state, "A").shotsSinceReload, 0);
   assert.equal(player(state, "A").reloading, false);
 
   const emptyRules = normalizeRuleset({
@@ -798,7 +817,66 @@ test("reload: shots-since-reload threshold and empty magazine both enter reload"
     emptyRules,
   ).state;
   assert.equal(player(emptyState, "A").ammo, 0);
+  assert.equal(player(emptyState, "A").shotsSinceReload, 2);
   assert.equal(player(emptyState, "A").reloading, true, "empty magazine triggers reload");
+});
+
+test("reload: shotsSinceReload survives a JSON round trip", () => {
+  const rules = normalizeRuleset({
+    ammo: { max: 4, starting: 2, reloadEvery: 3 },
+  });
+  const step = (state: State, decision: Decision): State =>
+    resolveRound(
+      state,
+      [decision, abstain("B")],
+      rules,
+    ).state;
+  let state = makeState(
+    [
+      { id: "A", row: 4, col: 4 },
+      { id: "B", row: 10, col: 10 },
+    ],
+    { rules },
+  );
+  state = step(state, fire("A", 4, 5)); // fire: ammo 1, shots 1
+  state = step(state, fire("A", 4, 5)); // empty -> reload
+  assert.equal(player(state, "A").reloading, true);
+  state = step(state, reload("A")); // refill 4, shots reset 0
+  assert.equal(player(state, "A").ammo, 4);
+  state = step(state, fire("A", 4, 5)); // fire: ammo 3, shots 1
+  state = step(state, fire("A", 4, 5)); // fire: ammo 2, shots 2
+  assert.equal(player(state, "A").ammo, 2);
+  assert.equal(player(state, "A").reloading, false);
+
+  const roundTripped = JSON.parse(JSON.stringify(state)) as State;
+  const liveResult = resolveRound(
+    state,
+    [fire("A", 4, 5), abstain("B")],
+    rules,
+  );
+  const jsonResult = resolveRound(
+    roundTripped,
+    [fire("A", 4, 5), abstain("B")],
+    rules,
+  );
+  assert.equal(player(liveResult.state, "A").reloading, true);
+  assert.equal(
+    player(jsonResult.state, "A").reloading,
+    true,
+    "reload trigger must survive JSON round trip",
+  );
+  assert.equal(player(liveResult.state, "A").ammo, 1);
+  assert.equal(player(liveResult.state, "A").shotsSinceReload, 3);
+  assert.equal(player(jsonResult.state, "A").ammo, 1);
+  assert.equal(player(jsonResult.state, "A").shotsSinceReload, 3);
+  assert.equal(player(state, "A").shotsSinceReload, 2);
+  assert.equal(
+    (roundTripped.players[0] as PlayerState).shotsSinceReload,
+    2,
+    "shotsSinceReload is an enumerable typed field",
+  );
+  assert.deepEqual(roundTripped, state, "shotsSinceReload is enumerable state");
+  assert.deepEqual(jsonResult, liveResult, "state and events match after JSON round trip");
 });
 
 test("illegal penalty defaults to 5, cannot kill at min 1 HP and has no action effect", () => {

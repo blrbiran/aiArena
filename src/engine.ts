@@ -1,6 +1,7 @@
 import { validateAction } from "./actions.ts";
 import type { Decision } from "./actions.ts";
 import { ray } from "./geometry.ts";
+import type { ExactFraction } from "./geometry.ts";
 import { observation } from "./observation.ts";
 import { CELL_OBSTACLE } from "./types.ts";
 import type {
@@ -19,11 +20,10 @@ export interface RoundResult {
   readonly events: readonly GameEvent[];
 }
 
-const SHOTS_SINCE_RELOAD = Symbol("shotsSinceReload");
-
-type TaggedPlayer = PlayerState & {
-  readonly [SHOTS_SINCE_RELOAD]?: number;
-};
+const ONE_FRACTION: ExactFraction = Object.freeze({
+  numerator: 1,
+  denominator: 1,
+});
 
 interface WorkPlayer {
   readonly id: string;
@@ -48,6 +48,7 @@ interface ShotResult {
   readonly impactDistance: number | null;
   readonly path: readonly Coord[];
   readonly stopCell: Coord;
+  readonly stopFraction: ExactFraction;
   readonly outcome: "hit" | "miss" | "blocked";
   readonly hitPlayerId: string | null;
   readonly rawDamage: number;
@@ -111,28 +112,8 @@ function stableOrder<T extends { readonly slot: number; readonly id: string }>(
   );
 }
 
-function readShotsSinceReload(player: PlayerState, rules: Ruleset): number {
-  const tagged = (player as TaggedPlayer)[SHOTS_SINCE_RELOAD];
-  if (typeof tagged === "number" && Number.isInteger(tagged) && tagged >= 0) {
-    return tagged;
-  }
-  if (player.reloading) {
-    return 0;
-  }
-  if (player.ammo >= rules.ammo.max) {
-    return 0;
-  }
-  if (player.ammo === rules.ammo.starting) {
-    return 0;
-  }
-  if (player.ammo < rules.ammo.starting) {
-    return rules.ammo.starting - player.ammo;
-  }
-  return Math.max(0, rules.ammo.max - player.ammo);
-}
-
 function buildPlayer(work: WorkPlayer): PlayerState {
-  const base = {
+  return Object.freeze({
     id: work.id,
     slot: work.slot,
     position: freezeCoord(work.position.row, work.position.col),
@@ -141,16 +122,9 @@ function buildPlayer(work: WorkPlayer): PlayerState {
     ammo: work.ammo,
     reloading: work.reloading,
     reloadRemaining: work.reloadRemaining,
+    shotsSinceReload: work.shotsSinceReload,
     alive: work.alive,
-  };
-  const tagged: Record<PropertyKey, unknown> = { ...base };
-  Object.defineProperty(tagged, SHOTS_SINCE_RELOAD, {
-    value: work.shotsSinceReload,
-    enumerable: false,
-    writable: false,
-    configurable: false,
   });
-  return Object.freeze(tagged) as unknown as PlayerState;
 }
 
 function isAbstainDecision(decision: Decision): boolean {
@@ -218,7 +192,7 @@ export function resolveRound(
       reloading: player.reloading,
       reloadRemaining: player.reloadRemaining,
       alive: player.alive,
-      shotsSinceReload: readShotsSinceReload(player, rules),
+      shotsSinceReload: player.shotsSinceReload,
       energyCost: 0,
       energyGain: 0,
     });
@@ -335,6 +309,7 @@ export function resolveRound(
     const path: Coord[] = [];
     let outcome: "hit" | "miss" | "blocked" = "miss";
     let stopCell = target;
+    let stopFraction: ExactFraction = ONE_FRACTION;
     let hitPlayerId: string | null = null;
 
     for (let groupIndex = 1; groupIndex < groups.length; groupIndex += 1) {
@@ -353,6 +328,7 @@ export function resolveRound(
         }
         outcome = "blocked";
         stopCell = group.cells[obstacleIndex];
+        stopFraction = group.fraction;
         break;
       }
 
@@ -385,6 +361,7 @@ export function resolveRound(
         outcome = "hit";
         hitPlayerId = chosen.id;
         stopCell = freezeCoord(chosen.position.row, chosen.position.col);
+        stopFraction = group.fraction;
         break;
       }
 
@@ -394,6 +371,7 @@ export function resolveRound(
       if (groupIndex === groups.length - 1) {
         outcome = "miss";
         stopCell = freezeCoord(target.row, target.col);
+        stopFraction = ONE_FRACTION;
         break;
       }
     }
@@ -424,6 +402,7 @@ export function resolveRound(
       impactDistance,
       path: Object.freeze(path),
       stopCell,
+      stopFraction,
       outcome,
       hitPlayerId,
       rawDamage,
@@ -501,6 +480,7 @@ export function resolveRound(
       impactDistance: shot.impactDistance,
       path: shot.path,
       stopCell: shot.stopCell,
+      stopFraction: shot.stopFraction,
       outcome: shot.outcome,
       rawDamage: shot.rawDamage,
       ammoBefore: shot.ammoBefore,
