@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+
+import { canonicalJsonl, createGameLog } from "./events.ts";
+import { ReplayError, replayGameLog } from "./replay.ts";
+import { normalizeRuleset } from "./rules.ts";
+import { simulate } from "./simulate.ts";
+
+const MAX_SEED = 0xffffffff;
+const MAX_ROUNDS_CAP = 1000;
+
+const USAGE = `Usage:
+  npm run cli -- simulate --seed <integer> --players <2..4> --max-rounds <positive integer> --out <fresh filename>
+  npm run cli -- replay <filename>
+
+Bounds:
+  --seed         unsigned 32-bit integer (0..${MAX_SEED}); wrapping is not allowed
+  --players      integer 2..4
+  --max-rounds   integer 1..${MAX_ROUNDS_CAP}
+  --out          must not already exist; existing files are never overwritten
+
+Exit codes:
+  0  success
+  1  refused output file, unreadable/corrupt log, or first diverging replay round
+  2  invalid CLI usage`;
+
+class UsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UsageError";
+  }
+}
+
+interface SimulateArgs {
+  readonly seed: number;
+  readonly players: number;
+  readonly maxRounds: number;
+  readonly out: string;
+}
+
+function parseStrictInteger(text: string, flag: string): number {
+  if (!/^-?(0|[1-9][0-9]*)$/.test(text)) {
+    throw new UsageError(`${flag} must be an integer, got ${JSON.stringify(text)}`);
+  }
+  const value = Number(text);
+  if (!Number.isSafeInteger(value)) {
+    throw new UsageError(`${flag} must be a safe integer`);
+  }
+  return value;
+}
+
+function parseSimulateArgs(args: readonly string[]): SimulateArgs {
+  const values = new Map<string, string>();
+  const known = new Set(["--seed", "--players", "--max-rounds", "--out"]);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!known.has(arg)) {
+      throw new UsageError(`unknown argument ${JSON.stringify(arg)}`);
+    }
+    if (values.has(arg)) {
+      throw new UsageError(`duplicate argument ${arg}`);
+    }
+    const next = args[index + 1];
+    if (next === undefined || known.has(next)) {
+      throw new UsageError(`missing value for ${arg}`);
+    }
+    values.set(arg, next);
+    index += 1;
+  }
+  for (const flag of known) {
+    if (!values.has(flag)) {
+      throw new UsageError(`missing required argument ${flag}`);
+    }
+  }
+  const seed = parseStrictInteger(values.get("--seed")!, "--seed");
+  if (seed < 0 || seed > MAX_SEED) {
+    throw new UsageError(
+      `--seed must be an unsigned 32-bit integer between 0 and ${MAX_SEED}, got ${seed}`,
+    );
+  }
+  const players = parseStrictInteger(values.get("--players")!, "--players");
+  if (players < 2 || players > 4) {
+    throw new UsageError(`--players must be between 2 and 4, got ${players}`);
+  }
+  const maxRounds = parseStrictInteger(
+    values.get("--max-rounds")!,
+    "--max-rounds",
+  );
+  if (maxRounds < 1 || maxRounds > MAX_ROUNDS_CAP) {
+    throw new UsageError(
+      `--max-rounds must be between 1 and ${MAX_ROUNDS_CAP}, got ${maxRounds}`,
+    );
+  }
+  const out = values.get("--out")!;
+  if (out.length === 0) {
+    throw new UsageError("--out must be a non-empty path");
+  }
+  return { seed, players, maxRounds, out };
+}
+
+function runSimulate(args: readonly string[]): number {
+  const parsed = parseSimulateArgs(args);
+  let bytes: string;
+  let rounds: number;
+  try {
+    const rules = normalizeRuleset({ maxRounds: parsed.maxRounds });
+    const result = simulate(parsed.seed, parsed.players, rules);
+    const log = createGameLog(result);
+    bytes = canonicalJsonl(log);
+    rounds = log.rounds.length;
+  } catch (error) {
+    process.stderr.write(
+      `simulate failed: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 1;
+  }
+  try {
+    writeFileSync(parsed.out, bytes, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      process.stderr.write(
+        `refusing to overwrite existing output file: ${parsed.out}\n`,
+      );
+    } else {
+      process.stderr.write(
+        `simulate failed to write ${parsed.out}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+    return 1;
+  }
+  process.stdout.write(
+    `simulate ok: wrote ${parsed.out} (${rounds} round(s), ${Buffer.byteLength(bytes, "utf8")} byte(s))\n`,
+  );
+  return 0;
+}
+
+function runReplay(args: readonly string[]): number {
+  if (args.length !== 1) {
+    throw new UsageError("replay requires exactly one log filename");
+  }
+  const filename = args[0];
+  if (filename.startsWith("--")) {
+    throw new UsageError(`unknown argument ${JSON.stringify(filename)}`);
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(filename, "utf8");
+  } catch (error) {
+    process.stderr.write(
+      `replay failed: cannot read ${filename}: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 1;
+  }
+  try {
+    const report = replayGameLog(raw);
+    process.stdout.write(
+      `replay ok: ${report.rounds} round(s), final state ${report.finalStateHash}, ranking ${report.ranking.join(",")}\n`,
+    );
+    return 0;
+  } catch (error) {
+    if (error instanceof ReplayError) {
+      if (error.round !== null) {
+        process.stderr.write(
+          `replay failed at round ${error.round}: ${error.message}\n`,
+        );
+      } else {
+        process.stderr.write(`replay failed: ${error.message}\n`);
+      }
+    } else {
+      process.stderr.write(
+        `replay failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+    return 1;
+  }
+}
+
+function main(argv: readonly string[]): number {
+  if (argv.length === 0) {
+    throw new UsageError("missing command");
+  }
+  const [command, ...rest] = argv;
+  if (command === "simulate") {
+    return runSimulate(rest);
+  }
+  if (command === "replay") {
+    return runReplay(rest);
+  }
+  throw new UsageError(`unknown command ${JSON.stringify(command)}`);
+}
+
+let exitCode: number;
+try {
+  exitCode = main(process.argv.slice(2));
+} catch (error) {
+  if (error instanceof UsageError) {
+    process.stderr.write(`error: ${error.message}\n\n${USAGE}\n`);
+    exitCode = 2;
+  } else {
+    process.stderr.write(
+      `error: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    exitCode = 1;
+  }
+}
+process.exitCode = exitCode;
