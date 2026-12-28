@@ -1,7 +1,12 @@
 import { validateAction } from "./actions.ts";
 import type { Decision } from "./actions.ts";
 import { createInitialState } from "./board.ts";
-import { rankPlayers, resolveRound } from "./engine.ts";
+import {
+  isMatchTerminal,
+  rankFixedTeamPlayers,
+  rankPlayers,
+  resolveRound,
+} from "./engine.ts";
 import { ray } from "./geometry.ts";
 import { observation } from "./observation.ts";
 import type { Observation, ObservedPlayer } from "./observation.ts";
@@ -196,14 +201,17 @@ function searchGrid(
 
 function sortedReachableOpponents(
   actorObservation: Observation,
+  rules: Ruleset,
 ): readonly ObservedPlayer[] {
   const self = actorObservation.self;
+  const selfTeam = rules.gameMode === "fixed-teams" ? self.team : undefined;
   const openSearch = searchGrid(actorObservation, self.position, false);
   return [...actorObservation.players]
     .filter(
       (player) =>
         player.alive &&
         player.id !== self.id &&
+        !(selfTeam !== undefined && player.team === selfTeam) &&
         openSearch.distance[player.position.row][player.position.col] !== -1,
     )
     .sort(
@@ -509,7 +517,7 @@ function chooseAggressive(
       `aggressive: reload (${self.reloadRemaining} round(s) left)`,
     );
   }
-  const enemies = sortedReachableOpponents(actorObservation);
+  const enemies = sortedReachableOpponents(actorObservation, rules);
   if (enemies.length === 0) {
     return checkedChoice(
       state,
@@ -597,7 +605,7 @@ function chooseCautious(
       `cautious: reload (${self.reloadRemaining} round(s) left)`,
     );
   }
-  const enemies = sortedReachableOpponents(actorObservation);
+  const enemies = sortedReachableOpponents(actorObservation, rules);
   if (enemies.length === 0) {
     return checkedChoice(
       state,
@@ -749,6 +757,14 @@ export function rankFinal(
   eliminationRounds: EliminationRounds,
   rules: Ruleset,
 ): readonly string[] {
+  if (rules.gameMode === "fixed-teams") {
+    const flattened = rankFixedTeamPlayers(
+      state,
+      rules,
+      eliminationRounds,
+    ).flatMap((group) => [...group.playerIds]);
+    return Object.freeze(flattened);
+  }
   const engineOrder = rankPlayers(state, rules);
   const engineIndex = new Map<string, number>(
     engineOrder.map((id, index) => [id, index]),
@@ -797,10 +813,10 @@ export function simulate(
   let state = initialState;
   while (state.round < rules.maxRounds) {
     const startState = state;
-    const alivePlayers = startState.players.filter((player) => player.alive);
-    if (alivePlayers.length <= 1) {
+    if (isMatchTerminal(startState, rules)) {
       break;
     }
+    const alivePlayers = startState.players.filter((player) => player.alive);
     const orderedPlayers = [...alivePlayers].sort(
       (a, b) => a.slot - b.slot || compareIds(a.id, b.id),
     );

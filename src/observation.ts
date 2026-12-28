@@ -5,6 +5,7 @@ export interface ObservedPlayer {
   readonly slot: number;
   readonly position: Coord;
   readonly alive: boolean;
+  readonly team?: string;
 }
 
 export interface SelfObservation extends ObservedPlayer {
@@ -44,15 +45,18 @@ export function observation(
     throw new Error(`Unknown actor: ${actorId}`);
   }
 
-  const players: ObservedPlayer[] = state.players.map((player) =>
-    Object.freeze({
+  const players: ObservedPlayer[] = state.players.map((player) => {
+    const base = {
       id: player.id,
       slot: player.slot,
       position: freezeCoord(player.position.row, player.position.col),
       alive: player.alive,
-    }),
-  );
-  const self: SelfObservation = Object.freeze({
+    };
+    return Object.freeze(
+      player.team === undefined ? base : { ...base, team: player.team },
+    );
+  });
+  const selfBase = {
     id: actor.id,
     slot: actor.slot,
     position: freezeCoord(actor.position.row, actor.position.col),
@@ -63,7 +67,12 @@ export function observation(
     reloading: actor.reloading,
     reloadRemaining: actor.reloadRemaining,
     shotsSinceReload: actor.shotsSinceReload,
-  });
+  };
+  const self: SelfObservation = Object.freeze(
+    actor.team === undefined
+      ? selfBase
+      : { ...selfBase, team: actor.team },
+  );
 
   return Object.freeze({
     actorId,

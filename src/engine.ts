@@ -3,6 +3,7 @@ import type { Decision } from "./actions.ts";
 import { ray } from "./geometry.ts";
 import type { ExactFraction } from "./geometry.ts";
 import { observation } from "./observation.ts";
+import type { Observation } from "./observation.ts";
 import { CELL_OBSTACLE } from "./types.ts";
 import type {
   Action,
@@ -28,6 +29,7 @@ const ONE_FRACTION: ExactFraction = Object.freeze({
 interface WorkPlayer {
   readonly id: string;
   readonly slot: number;
+  readonly team?: string;
   position: Coord;
   hp: number;
   energy: number;
@@ -113,7 +115,7 @@ function stableOrder<T extends { readonly slot: number; readonly id: string }>(
 }
 
 function buildPlayer(work: WorkPlayer): PlayerState {
-  return Object.freeze({
+  const base = {
     id: work.id,
     slot: work.slot,
     position: freezeCoord(work.position.row, work.position.col),
@@ -124,7 +126,10 @@ function buildPlayer(work: WorkPlayer): PlayerState {
     reloadRemaining: work.reloadRemaining,
     shotsSinceReload: work.shotsSinceReload,
     alive: work.alive,
-  });
+  };
+  return Object.freeze(
+    work.team === undefined ? base : { ...base, team: work.team },
+  );
 }
 
 function isAbstainDecision(decision: Decision): boolean {
@@ -145,6 +150,10 @@ function damageAtDistance(rules: Ruleset, distance: number): number {
   return rules.damage.table[index] ?? 0;
 }
 
+export interface ResolveRoundOptions {
+  readonly actorObservations?: Readonly<Record<string, Observation>>;
+}
+
 /**
  * Resolve one simultaneous round from a pure round-start snapshot.
  * Decision array order never participates in validation, collision grouping,
@@ -154,6 +163,7 @@ export function resolveRound(
   state: State,
   decisions: readonly Decision[],
   rules: Ruleset,
+  options: ResolveRoundOptions = {},
 ): RoundResult {
   const round = state.round + 1;
   const stable = stableOrder(state.players);
@@ -185,6 +195,7 @@ export function resolveRound(
     workById.set(player.id, {
       id: player.id,
       slot: player.slot,
+      ...(player.team === undefined ? {} : { team: player.team }),
       position: freezeCoord(player.position.row, player.position.col),
       hp: player.hp,
       energy: player.energy,
@@ -215,7 +226,9 @@ export function resolveRound(
       events.push({ type: "abstain", round, actorId: player.id });
       continue;
     }
-    const actorObservation = observation(state, player.id, rules);
+    const actorObservation =
+      options.actorObservations?.[player.id] ??
+      observation(state, player.id, rules);
     const parsedAction = (decision as { action?: unknown }).action;
     const validation = validateAction(
       state,
@@ -440,6 +453,23 @@ export function resolveRound(
     );
     const targetWork = workById.get(targetPlayer.id)!;
     for (const hit of orderedHits) {
+      const attackerWork = workById.get(hit.actorId)!;
+      const teammateDamage =
+        rules.gameMode === "fixed-teams" &&
+        attackerWork.team !== undefined &&
+        targetWork.team !== undefined &&
+        attackerWork.team === targetWork.team;
+      if (
+        teammateDamage &&
+        rules.friendlyFirePolicy === "illegal"
+      ) {
+        // Hidden/uncertain friendly intercept: stop the shot at the teammate,
+        // do not hurt them, do not pass through and award no attack energy.
+        hit.actualDamage = 0;
+        hit.damageHpBefore = targetWork.hp;
+        hit.damageHpAfter = targetWork.hp;
+        continue;
+      }
       const hpBefore = targetWork.hp;
       const applied =
         targetWork.hp > 0 ? Math.min(targetWork.hp, hit.rawDamage) : 0;
@@ -448,8 +478,7 @@ export function resolveRound(
       hit.actualDamage = applied;
       hit.damageHpBefore = hpBefore;
       hit.damageHpAfter = hpAfter;
-      if (applied >= 1) {
-        const attackerWork = workById.get(hit.actorId)!;
+      if (applied >= 1 && !teammateDamage) {
         attackerWork.energyGain += 1;
       }
       if (hpAfter <= 0 && targetWork.alive) {
@@ -654,4 +683,275 @@ export function rankPlayers(state: State, _rules: Ruleset): readonly string[] {
     return compareSeededIds(state.seed, "rank", a.id, b.id);
   });
   return Object.freeze(ordered.map((player) => player.id));
+}
+
+
+export type EliminationRoundsMap = Readonly<Record<string, number | null>>;
+
+export interface RankedPlayerGroup {
+  readonly rank: number;
+  readonly playerIds: readonly string[];
+  readonly tieBreak: "hp,energy,seed" | "within-team-draw";
+}
+
+export interface FixedTeamStanding {
+  readonly team: string;
+  readonly rank: number;
+  readonly alive: boolean;
+  readonly eliminatedRound: number | null;
+  readonly topPlayerId: string;
+  readonly members: readonly string[];
+}
+
+export interface FixedTeamRanking {
+  readonly winnerTeam: string | null;
+  readonly ranking: readonly string[];
+  readonly teams: readonly FixedTeamStanding[];
+  readonly withinTeamRanking: "ordered" | "draw";
+  readonly rankTieBreak: string;
+}
+
+function fixedTeamOfPlayer(
+  player: PlayerState,
+  rules: Ruleset,
+): string | undefined {
+  if (rules.gameMode !== "fixed-teams") {
+    return undefined;
+  }
+  if (player.team === undefined) {
+    throw new Error(`fixed-teams player ${player.id} is missing team`);
+  }
+  return player.team;
+}
+
+export function aliveTeamIds(
+  state: State,
+  rules: Ruleset,
+): readonly string[] {
+  if (rules.gameMode !== "fixed-teams") {
+    return Object.freeze([]);
+  }
+  const teams: string[] = [];
+  for (const player of stableOrder(state.players)) {
+    if (!player.alive) {
+      continue;
+    }
+    const team = fixedTeamOfPlayer(player, rules)!;
+    if (!teams.includes(team)) {
+      teams.push(team);
+    }
+  }
+  return Object.freeze(teams);
+}
+
+export function winningTeam(state: State, rules: Ruleset): string | null {
+  const alive = aliveTeamIds(state, rules);
+  return alive.length === 1 ? alive[0] : null;
+}
+
+export function isMatchTerminal(state: State, rules: Ruleset): boolean {
+  if (state.round >= rules.maxRounds) {
+    return true;
+  }
+  if (rules.gameMode === "fixed-teams") {
+    const aliveTeams = new Set<string>();
+    for (const player of state.players) {
+      if (player.alive) {
+        aliveTeams.add(player.team ?? `__missing_team_${player.id}`);
+      }
+    }
+    return aliveTeams.size <= 1;
+  }
+  return state.players.filter((player) => player.alive).length <= 1;
+}
+
+function playerEliminationLayer(
+  player: PlayerState,
+  eliminationRounds: EliminationRoundsMap,
+): number | null {
+  if (Object.prototype.hasOwnProperty.call(eliminationRounds, player.id)) {
+    return eliminationRounds[player.id] ?? null;
+  }
+  return player.alive ? null : 0;
+}
+
+function compareFinalPlayers(
+  a: PlayerState,
+  b: PlayerState,
+  state: State,
+  eliminationRounds: EliminationRoundsMap,
+): number {
+  const layerA = playerEliminationLayer(a, eliminationRounds);
+  const layerB = playerEliminationLayer(b, eliminationRounds);
+  if (layerA === null && layerB !== null) {
+    return -1;
+  }
+  if (layerA !== null && layerB === null) {
+    return 1;
+  }
+  if (layerA !== null && layerB !== null && layerA !== layerB) {
+    return layerB - layerA;
+  }
+  if (a.hp !== b.hp) {
+    return b.hp - a.hp;
+  }
+  if (a.energy !== b.energy) {
+    return b.energy - a.energy;
+  }
+  return compareSeededIds(state.seed, "rank", a.id, b.id);
+}
+
+export function rankFixedTeamPlayers(
+  state: State,
+  rules: Ruleset,
+  eliminationRounds: EliminationRoundsMap = {},
+): readonly RankedPlayerGroup[] {
+  const sorted = [...state.players].sort((a, b) =>
+    compareFinalPlayers(a, b, state, eliminationRounds),
+  );
+  const draw =
+    rules.gameMode === "fixed-teams" &&
+    rules.withinTeamRanking === "draw";
+  if (!draw) {
+    return Object.freeze(
+      sorted.map((player, index) =>
+        Object.freeze({
+          rank: index + 1,
+          playerIds: Object.freeze([player.id]),
+          tieBreak: "hp,energy,seed" as const,
+        }),
+      ),
+    );
+  }
+  const groups: Array<{
+    readonly layer: number | null;
+    readonly team: string | undefined;
+    readonly playerIds: string[];
+  }> = [];
+  for (const player of sorted) {
+    const layer = playerEliminationLayer(player, eliminationRounds);
+    const team = player.team;
+    const existing =
+      team === undefined
+        ? undefined
+        : groups.find((group) => group.layer === layer && group.team === team);
+    if (existing !== undefined) {
+      existing.playerIds.push(player.id);
+    } else {
+      groups.push({ layer, team, playerIds: [player.id] });
+    }
+  }
+  let rank = 1;
+  const result: RankedPlayerGroup[] = [];
+  for (const group of groups) {
+    const playerIds = Object.freeze([...group.playerIds]);
+    result.push(
+      Object.freeze({
+        rank,
+        playerIds,
+        tieBreak: "within-team-draw" as const,
+      }),
+    );
+    rank += playerIds.length;
+  }
+  return Object.freeze(result);
+}
+
+export function rankFixedTeams(
+  state: State,
+  rules: Ruleset,
+  eliminationRounds: EliminationRoundsMap = {},
+): FixedTeamRanking {
+  if (rules.gameMode !== "fixed-teams") {
+    throw new Error("rankFixedTeams requires gameMode fixed-teams");
+  }
+  const membersByTeam = new Map<string, PlayerState[]>();
+  for (const player of stableOrder(state.players)) {
+    const team = fixedTeamOfPlayer(player, rules)!;
+    const existing = membersByTeam.get(team);
+    if (existing === undefined) {
+      membersByTeam.set(team, [player]);
+    } else {
+      existing.push(player);
+    }
+  }
+  const entries = [...membersByTeam.entries()].map(([team, members]) => {
+    const alive = members.some((player) => player.alive);
+    let eliminatedRound: number | null = null;
+    if (!alive) {
+      let latest = 0;
+      for (const member of members) {
+        const layer = playerEliminationLayer(member, eliminationRounds);
+        const numeric = layer === null ? 0 : layer;
+        if (numeric > latest) {
+          latest = numeric;
+        }
+      }
+      eliminatedRound = latest;
+    }
+    const teamLayer = alive ? null : eliminatedRound;
+    const sameLayerMembers = alive
+      ? members.filter((player) => player.alive)
+      : members.filter(
+          (player) =>
+            playerEliminationLayer(player, eliminationRounds) === teamLayer,
+        );
+    const candidates =
+      sameLayerMembers.length > 0 ? sameLayerMembers : members;
+    const top = [...candidates].sort((a, b) =>
+      compareFinalPlayers(a, b, state, eliminationRounds),
+    )[0];
+    return {
+      team,
+      alive,
+      eliminatedRound,
+      layer: teamLayer,
+      top,
+      members: members.map((player) => player.id),
+    };
+  });
+  entries.sort((a, b) => {
+    if (a.layer === null && b.layer !== null) {
+      return -1;
+    }
+    if (a.layer !== null && b.layer === null) {
+      return 1;
+    }
+    if (a.layer !== null && b.layer !== null && a.layer !== b.layer) {
+      return b.layer - a.layer;
+    }
+    const byTop = compareFinalPlayers(a.top, b.top, state, eliminationRounds);
+    if (byTop !== 0) {
+      return byTop;
+    }
+    return compareIds(a.team, b.team);
+  });
+  const ranking = Object.freeze(entries.map((entry) => entry.team));
+  const teams = Object.freeze(
+    entries.map((entry, index) =>
+      Object.freeze({
+        team: entry.team,
+        rank: index + 1,
+        alive: entry.alive,
+        eliminatedRound: entry.eliminatedRound,
+        topPlayerId: entry.top.id,
+        members: Object.freeze([...entry.members]),
+      }),
+    ),
+  );
+  return Object.freeze({
+    winnerTeam: winningTeam(state, rules),
+    ranking,
+    teams,
+    withinTeamRanking: rules.withinTeamRanking ?? "ordered",
+    rankTieBreak: "team-elimination,hp,energy,seed",
+  });
+}
+
+export function rankTeams(
+  state: State,
+  rules: Ruleset,
+  eliminationRounds: EliminationRoundsMap = {},
+): readonly string[] {
+  return rankFixedTeams(state, rules, eliminationRounds).ranking;
 }

@@ -1,4 +1,10 @@
-import type { Ruleset, RulesetInput } from "./types.ts";
+import type {
+  FriendlyFirePolicy,
+  GameMode,
+  Ruleset,
+  RulesetInput,
+  WithinTeamRanking,
+} from "./types.ts";
 
 const DEFAULT_RULES_VERSION = "ai-arena-rules/0.2-first-slice";
 const DEFAULT_DAMAGE_TABLE: readonly number[] = [40, 35, 30, 25, 20, 15];
@@ -6,6 +12,9 @@ const DEFAULT_DAMAGE_TABLE: readonly number[] = [40, 35, 30, 25, 20, 15];
 const TOP_LEVEL_KEYS = [
   "rulesVersion",
   "boardSize",
+  "gameMode",
+  "friendlyFirePolicy",
+  "withinTeamRanking",
   "map",
   "players",
   "hp",
@@ -91,7 +100,11 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     "minSpawnDistance",
     "maxLayoutAttempts",
   ]);
-  const players = readSection(rawPatch.players, "players", ["min", "max"]);
+  const players = readSection(rawPatch.players, "players", [
+    "min",
+    "max",
+    "teams",
+  ]);
   const hp = readSection(rawPatch.hp, "hp", ["starting", "max"]);
   const energy = readSection(rawPatch.energy, "energy", [
     "starting",
@@ -135,6 +148,36 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     3,
     101,
   );
+
+  let gameMode: GameMode | undefined;
+  if (rawPatch.gameMode !== undefined) {
+    if (rawPatch.gameMode !== "ffa" && rawPatch.gameMode !== "fixed-teams") {
+      throw new Error('gameMode must be "ffa" or "fixed-teams"');
+    }
+    gameMode = rawPatch.gameMode;
+  }
+
+  let friendlyFirePolicy: FriendlyFirePolicy | undefined;
+  if (rawPatch.friendlyFirePolicy !== undefined) {
+    if (
+      rawPatch.friendlyFirePolicy !== "illegal" &&
+      rawPatch.friendlyFirePolicy !== "allow"
+    ) {
+      throw new Error('friendlyFirePolicy must be "illegal" or "allow"');
+    }
+    friendlyFirePolicy = rawPatch.friendlyFirePolicy;
+  }
+
+  let withinTeamRanking: WithinTeamRanking | undefined;
+  if (rawPatch.withinTeamRanking !== undefined) {
+    if (
+      rawPatch.withinTeamRanking !== "ordered" &&
+      rawPatch.withinTeamRanking !== "draw"
+    ) {
+      throw new Error('withinTeamRanking must be "ordered" or "draw"');
+    }
+    withinTeamRanking = rawPatch.withinTeamRanking;
+  }
 
   const densityBpsInput =
     map.obstacleDensityBps === undefined
@@ -186,6 +229,41 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
   const maxPlayers = readInteger(players.max ?? 4, "players.max", 2, 4);
   if (minPlayers > maxPlayers) {
     throw new Error("players.min must not exceed players.max");
+  }
+
+  let teams: readonly string[] | undefined;
+  if (players.teams !== undefined) {
+    if (
+      !Array.isArray(players.teams) ||
+      players.teams.length < 2 ||
+      players.teams.length > 4
+    ) {
+      throw new Error("players.teams must be an array of 2 to 4 team names");
+    }
+    const normalizedTeams = players.teams.map((entry, index) => {
+      if (typeof entry !== "string" || entry.length === 0) {
+        throw new Error(
+          `players.teams[${index}] must be a non-empty string`,
+        );
+      }
+      return entry;
+    });
+    teams = Object.freeze(normalizedTeams);
+  }
+
+  if (gameMode === "fixed-teams") {
+    if (teams === undefined) {
+      throw new Error("gameMode fixed-teams requires players.teams");
+    }
+    if (new Set(teams).size < 2) {
+      throw new Error("fixed-teams requires at least two teams");
+    }
+    if (friendlyFirePolicy === undefined) {
+      friendlyFirePolicy = "illegal";
+    }
+    if (withinTeamRanking === undefined) {
+      withinTeamRanking = "ordered";
+    }
   }
 
   const hpMax = readInteger(hp.max ?? 100, "hp.max", 1);
@@ -290,15 +368,23 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     1,
   );
 
+  const playersResult: Ruleset["players"] = Object.freeze(
+    teams === undefined
+      ? { min: minPlayers, max: maxPlayers }
+      : { min: minPlayers, max: maxPlayers, teams },
+  );
   const result: Ruleset = {
     rulesVersion,
     boardSize,
+    ...(gameMode === undefined ? {} : { gameMode }),
+    ...(friendlyFirePolicy === undefined ? {} : { friendlyFirePolicy }),
+    ...(withinTeamRanking === undefined ? {} : { withinTeamRanking }),
     map: Object.freeze({
       obstacleDensityBps,
       minSpawnDistance,
       maxLayoutAttempts,
     }),
-    players: Object.freeze({ min: minPlayers, max: maxPlayers }),
+    players: playersResult,
     hp: Object.freeze({ starting: hpStarting, max: hpMax }),
     energy: Object.freeze({
       starting: energyStarting,

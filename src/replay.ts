@@ -1,6 +1,6 @@
 import { createInitialState } from "./board.ts";
 import { canonicalJson, canonicalJsonLines, hashCanonicalState } from "./canonical-json.ts";
-import { resolveRound } from "./engine.ts";
+import { isMatchTerminal, resolveRound } from "./engine.ts";
 import {
   GAME_LOG_ENGINE,
   GAME_LOG_SCHEMA,
@@ -245,8 +245,7 @@ function parseLoggedDecision(
 }
 
 function terminal(state: State, rules: Ruleset): boolean {
-  const alive = state.players.filter((player) => player.alive).length;
-  return alive <= 1 || state.round >= rules.maxRounds;
+  return isMatchTerminal(state, rules);
 }
 
 function aliveCount(state: State): number {

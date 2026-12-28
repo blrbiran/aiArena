@@ -413,7 +413,7 @@ export function foldStateUpdates(
       if (existing === undefined) {
         throw new Error(`${label} setPlayer references unknown actor ${actorId}`);
       }
-      const updated: PlayerState = Object.freeze({
+      const updatedBase = {
         id: existing.id,
         slot: existing.slot,
         position: expectCoord(update.position, `${itemLabel}.position`),
@@ -430,7 +430,12 @@ export function foldStateUpdates(
           `${itemLabel}.shotsSinceReload`,
         ),
         alive: expectBoolean(update.alive, `${itemLabel}.alive`),
-      });
+      };
+      const updated: PlayerState = Object.freeze(
+        existing.team === undefined
+          ? updatedBase
+          : { ...updatedBase, team: existing.team },
+      );
       byId.set(actorId, updated);
       updatedActors.add(actorId);
       continue;

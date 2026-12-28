@@ -175,6 +175,15 @@ export function createInitialState(
       `playerCount must be between ${rules.players.min} and ${rules.players.max}, got ${playerCount}`,
     );
   }
+  const teams = rules.players.teams;
+  if (rules.gameMode === "fixed-teams" && teams === undefined) {
+    throw new Error("fixed-teams mode requires players.teams");
+  }
+  if (teams !== undefined && teams.length !== playerCount) {
+    throw new Error(
+      `players.teams length ${teams.length} must equal playerCount ${playerCount}`,
+    );
+  }
 
   let layout: { grid: Cell[][]; spawns: Coord[] } | null = null;
   for (let attempt = 0; attempt < rules.map.maxLayoutAttempts; attempt += 1) {
@@ -202,8 +211,8 @@ export function createInitialState(
 
   const startingAmmo = rules.ammo.starting;
   const startsReloading = startingAmmo === 0;
-  const players: PlayerState[] = layout.spawns.map((spawn, slot) =>
-    Object.freeze({
+  const players: PlayerState[] = layout.spawns.map((spawn, slot) => {
+    const base = {
       id: `p${slot + 1}`,
       slot,
       position: Object.freeze({ row: spawn.row, col: spawn.col }),
@@ -214,8 +223,12 @@ export function createInitialState(
       reloadRemaining: startsReloading ? rules.ammo.reloadRounds : 0,
       shotsSinceReload: 0,
       alive: true,
-    }),
-  );
+    };
+    const team = teams?.[slot];
+    return Object.freeze(
+      team === undefined ? base : { ...base, team },
+    ) as PlayerState;
+  });
   const sortedPlayers = Object.freeze(
     [...players].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
   );
