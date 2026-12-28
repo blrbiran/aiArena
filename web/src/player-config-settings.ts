@@ -50,9 +50,9 @@ const EN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
   startLocalNote:
     "Start on the Play page still runs only the built-in local script simulation; it does not run this draft, teams, or models.",
   fixedTeamNote:
-    "Fixed-team drafts can be edited and validated, but the current release cannot run fixed-team matches yet.",
+    "Export a fixed-team draft to run it with the offline fake CLI. The Play page still runs the local free-for-all demo.",
   privacyNote:
-    "Secrets are never entered here: provider setup accepts only an environment variable NAME. Provider endpoints, env-var names and player config are never written into match logs.",
+    "Do not enter secrets here. Provider setup accepts only an environment variable name. Match logs record team assignments for replay, not provider endpoints, environment variable names, or model credentials.",
   jsonLegend: "JSON paste / import / export",
   jsonLabel: "Paste player config JSON",
   jsonPlaceholder:
@@ -80,9 +80,9 @@ const ZH_CN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
   startLocalNote:
     "对局页的「开始」仍只运行内置的本地脚本模拟；不会运行此草稿、队伍或模型。",
   fixedTeamNote:
-    "固定队伍草稿可以编辑并通过校验，但当前版本尚不能运行固定队伍对局。",
+    "导出固定队伍草稿后，可用离线假 CLI 跑对局。网页对局页仍只运行本地混战演示。",
   privacyNote:
-    "这里绝不填写密钥：提供商设置只接受环境变量名称。提供商端点、环境变量名称和玩家配置都不会写入对局日志。",
+    "请勿在这里填写密钥：提供商设置只接受环境变量名称。对局日志会保留回放所需的队伍分组，不记录提供商端点、环境变量名称或模型凭证。",
   jsonLegend: "JSON 粘贴 / 导入 / 导出",
   jsonLabel: "粘贴玩家配置 JSON",
   jsonPlaceholder:

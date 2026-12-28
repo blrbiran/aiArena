@@ -97,6 +97,13 @@ function smallRules(maxRounds: number) {
   });
 }
 
+function parseLog(raw: string): Record<string, unknown>[] {
+  return raw
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
 function runCli(args: readonly string[], env?: NodeJS.ProcessEnv) {
   return spawnSync(process.execPath, [CLI_PATH, ...args], {
     cwd: REPO_ROOT,
@@ -340,28 +347,268 @@ test("timeout and abstain are stored as static abstain records without raw text 
   assert.equal(replay.finalStateHash, result.finalStateHash);
 });
 
-test("fixed team mode is rejected clearly by the configured runner", async () => {
+test("fixed-team config maps normalized teamMode and team IDs into the single engine ruleset and terminates team-aware", async () => {
   const fixedConfig = validConfig({
     teamMode: "fixed",
     players: [
-      { alias: "Red", team: "Red", driver: "script" },
-      { alias: "Blue", team: "Blue", driver: "script" },
+      {
+        alias: "Red1",
+        team: "Red",
+        driver: "openai",
+        model: "fixed-red-1",
+        providerId: "fixture-provider",
+      },
+      {
+        alias: "Red2",
+        team: "Red",
+        driver: "openai",
+        model: "fixed-red-2",
+        providerId: "fixture-provider",
+      },
+      { alias: "Blue1", team: "Blue", driver: "script" },
+      { alias: "Blue2", team: "Blue", driver: "script" },
+    ],
+    providers: [
+      {
+        id: "fixture-provider",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKeyEnv: "FIXED_UNIT_KEY_ENV",
+      },
+    ],
+  });
+  const requests: ConfiguredDecisionRequest[] = [];
+  const provider: ConfiguredDecisionProvider = (request) => {
+    requests.push(request);
+    const self = request.observation.self;
+    if (self.reloading) {
+      return { type: "reload", reason: "fixed fixture: reload" };
+    }
+    const enemies = request.observation.players.filter(
+      (player) => player.alive && player.team !== self.team,
+    );
+    const target = enemies[0];
+    if (self.team === "Red" && target !== undefined) {
+      return {
+        type: "fire",
+        target: { row: target.position.row, col: target.position.col },
+        reason: "fixed fixture: focus enemy team",
+      };
+    }
+    return { type: "wait", reason: "fixed fixture: hold" };
+  };
+  const rules = smallRules(10);
+  const result = await runConfiguredMatch({
+    config: fixedConfig,
+    seed: 42,
+    rules,
+    deadlineMs: 100,
+    provider,
+  });
+  assert.equal(result.rules.gameMode, "fixed-teams");
+  assert.deepEqual(result.rules.players.teams, ["Red", "Red", "Blue", "Blue"]);
+  assert.equal(result.rules.friendlyFirePolicy, "illegal");
+  assert.equal(result.rules.withinTeamRanking, "ordered");
+  assert.equal(result.log.header.rules.gameMode, "fixed-teams");
+  assert.deepEqual(result.log.header.rules.players.teams, [
+    "Red",
+    "Red",
+    "Blue",
+    "Blue",
+  ]);
+  assert.deepEqual(
+    result.initialState.players.map((player) => player.team),
+    ["Red", "Red", "Blue", "Blue"],
+  );
+  assert.ok(result.rounds.length < rules.maxRounds, "ended when one team remained");
+  assert.equal(result.finalState.players.filter((p) => p.alive).length, 2);
+  assert.deepEqual(
+    result.finalState.players.filter((p) => p.alive).map((p) => p.team),
+    ["Red", "Red"],
+  );
+  assert.deepEqual(result.teamRanking, ["Red", "Blue"]);
+  assert.equal(result.log.header.schema, GAME_LOG_SCHEMA_V2);
+  const replay = replayGameLog(result.logBytes);
+  assert.equal(replay.finalStateHash, result.finalStateHash);
+  assert.deepEqual(replay.ranking, result.ranking);
+  assert.ok(result.ranking.every((actorId) => ["p1", "p2"].includes(actorId)) || result.ranking.slice(0, 2).every((actorId) => ["p1", "p2"].includes(actorId)));
+  assert.ok(requests.length > 0);
+});
+
+test("CLI run --driver fake runs a 4-player/2-team fixed fixture with exact result, v2 replay and team-ID tamper rejection", async () => {
+  await withTempDir((dir) => {
+    const configPath = path.join(dir, "fixed.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        teamMode: "fixed",
+        players: [
+          { alias: "Red1", team: "Red", driver: "script" },
+          {
+            alias: "Red2",
+            team: "Red",
+            driver: "openai",
+            model: "fixture-red",
+            providerId: "fixture-provider",
+          },
+          { alias: "Blue1", team: "Blue", driver: "script" },
+          {
+            alias: "Blue2",
+            team: "Blue",
+            driver: "openai",
+            model: "fixture-blue",
+            providerId: "fixture-provider",
+          },
+        ],
+        providers: [
+          {
+            id: "fixture-provider",
+            baseUrl: "http://127.0.0.1:9/v1",
+            apiKeyEnv: "FIXED_FIXTURE_API_KEY_ENV",
+          },
+        ],
+      }),
+    );
+    const outA = path.join(dir, "fixed-a.jsonl");
+    const outB = path.join(dir, "fixed-b.jsonl");
+    const env = {
+      ...process.env,
+      FIXED_FIXTURE_API_KEY_ENV: "NEVER_READ_OR_LOGGED_FIXED",
+    };
+    const args = [
+      "run",
+      "--config",
+      configPath,
+      "--driver",
+      "fake",
+      "--seed",
+      "42",
+      "--max-rounds",
+      "2",
+      "--timeout-ms",
+      "200",
+    ];
+    const first = runCli([...args, "--out", outA], env);
+    assert.equal(first.status, 0, first.stderr);
+    assert.match(
+      first.stdout,
+      /run ok: wrote .* \(2 round\(s\), teamRanking Red,Blue, \d+ byte\(s\)\)/,
+    );
+    const second = runCli([...args, "--out", outB], env);
+    assert.equal(second.status, 0, second.stderr);
+    const bytesA = readFileSync(outA);
+    const bytesB = readFileSync(outB);
+    assert.deepEqual(bytesB, bytesA);
+    const raw = bytesA.toString("utf8");
+    assert.equal(raw.includes("NEVER_READ_OR_LOGGED_FIXED"), false);
+    assert.equal(raw.includes("FIXED_FIXTURE_API_KEY_ENV"), false);
+    assert.equal(raw.includes("127.0.0.1:9"), false);
+    const records = parseLog(raw);
+    assert.equal(records.length, 3);
+    const header = records[0];
+    assert.equal(header.schema, GAME_LOG_SCHEMA_V2);
+    const rules = header.rules as Record<string, unknown>;
+    assert.equal(rules.gameMode, "fixed-teams");
+    assert.equal(rules.friendlyFirePolicy, "illegal");
+    assert.equal(rules.withinTeamRanking, "ordered");
+    assert.deepEqual((rules.players as Record<string, unknown>).teams, [
+      "Red",
+      "Red",
+      "Blue",
+      "Blue",
+    ]);
+    const initialState = header.initialState as {
+      players: Array<{ id: string; team: string; position: { row: number; col: number } }>;
+    };
+    assert.deepEqual(
+      initialState.players.map((player) => [player.id, player.team]),
+      [
+        ["p1", "Red"],
+        ["p2", "Red"],
+        ["p3", "Blue"],
+        ["p4", "Blue"],
+      ],
+    );
+    assert.deepEqual(
+      initialState.players.map((player) => player.position),
+      [
+        { row: 10, col: 8 },
+        { row: 17, col: 8 },
+        { row: 6, col: 17 },
+        { row: 13, col: 11 },
+      ],
+    );
+    for (const round of records.slice(1)) {
+      const events = round.events as Array<Record<string, unknown>>;
+      assert.ok(events.every((event) => event.type === "wait" || event.type === "roundEnd"));
+      assert.equal(events.filter((event) => event.type === "roundEnd").length, 1);
+    }
+    const replay = runCli(["replay", outA], env);
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.match(replay.stdout, /replay ok: 2 round\(s\), final state [0-9a-f]{64}, ranking p2,p3,p1,p4/);
+    assert.equal(replayGameLog(raw).ranking.join(","), "p2,p3,p1,p4");
+
+    const parsed = records.map((record) => structuredClone(record));
+    const tamperedRules = structuredClone(parsed);
+    const headerRules = tamperedRules[0].rules as {
+      players: { teams: string[] };
+    };
+    headerRules.players.teams[0] = "Other";
+    const badRulesPath = path.join(dir, "bad-rules.jsonl");
+    writeFileSync(
+      badRulesPath,
+      tamperedRules.map((record) => JSON.stringify(record)).join("\n") + "\n",
+    );
+    assert.throws(() => replayGameLog(readFileSync(badRulesPath, "utf8")));
+    const badRulesReplay = runCli(["replay", badRulesPath]);
+    assert.equal(badRulesReplay.status, 1);
+
+    const tamperedState = structuredClone(parsed);
+    const statePlayers = (tamperedState[0].initialState as {
+      players: Array<{ team: string }>;
+    }).players;
+    statePlayers[0].team = "Other";
+    const badStatePath = path.join(dir, "bad-state.jsonl");
+    writeFileSync(
+      badStatePath,
+      tamperedState.map((record) => JSON.stringify(record)).join("\n") + "\n",
+    );
+    assert.throws(() => replayGameLog(readFileSync(badStatePath, "utf8")));
+    assert.equal(runCli(["replay", badStatePath]).status, 1);
+  });
+});
+
+test("legacy FFA configured run keeps the default FFA ruleset shape and replay behavior", async () => {
+  const ffaConfig = validConfig({
+    teamMode: "ffa",
+    players: [
+      { alias: "Alpha", team: "Red", driver: "script" },
+      { alias: "Beta", team: "Red", driver: "script" },
     ],
     providers: [],
   });
-  await assert.rejects(
-    runConfiguredMatch({
-      config: fixedConfig,
-      seed: 42,
-      rules: smallRules(1),
-      deadlineMs: 100,
-      provider: createFakeDecisionProvider(),
-    }),
-    /fixed.*not supported|not supported.*fixed/i,
-  );
+  const rules = smallRules(2);
+  const result = await runConfiguredMatch({
+    config: ffaConfig,
+    seed: 42,
+    rules,
+    deadlineMs: 100,
+    provider: createFakeDecisionProvider(),
+  });
+  assert.equal(result.rules.gameMode, undefined);
+  assert.equal("gameMode" in result.rules, false);
+  assert.equal("teams" in result.rules.players, false);
+  assert.equal("team" in result.initialState.players[0], false);
+  assert.equal(result.teamRanking, null);
+  const header = result.log.header;
+  assert.equal(header.rules.gameMode, undefined);
+  assert.equal("teams" in header.rules.players, false);
+  assert.equal("team" in header.initialState.players[0], false);
+  const replay = replayGameLog(result.logBytes);
+  assert.equal(replay.finalStateHash, result.finalStateHash);
+  assert.deepEqual(replay.ranking, result.ranking);
 });
 
-test("CLI run --driver fake is deterministic, replayable, refuses overwrite and fixed mode", async () => {
+test("CLI run --driver fake is deterministic, replayable and refuses overwrite", async () => {
   await withTempDir((dir) => {
     const configPath = path.join(dir, "config.json");
     const configRaw = {
@@ -437,37 +684,6 @@ test("CLI run --driver fake is deterministic, replayable, refuses overwrite and 
     assert.match(refused.stderr, /exist|overwrite|refus/i);
     assert.deepEqual(readFileSync(sentinelPath), sentinel);
 
-    // Fixed team mode is rejected clearly without writing an output file.
-    const fixedPath = path.join(dir, "fixed.json");
-    writeFileSync(
-      fixedPath,
-      JSON.stringify({
-        teamMode: "fixed",
-        players: [
-          { alias: "Red1", team: "Red", driver: "script" },
-          { alias: "Red2", team: "Red", driver: "script" },
-          { alias: "Blue1", team: "Blue", driver: "script" },
-        ],
-        providers: [],
-      }),
-    );
-    const fixedOut = path.join(dir, "fixed.jsonl");
-    const fixedRun = runCli([
-      "run",
-      "--config",
-      fixedPath,
-      "--driver",
-      "fake",
-      "--seed",
-      "42",
-      "--max-rounds",
-      "1",
-      "--out",
-      fixedOut,
-    ]);
-    assert.equal(fixedRun.status, 1);
-    assert.match(fixedRun.stderr, /fixed/i);
-    assert.equal(existsSync(fixedOut), false);
 
     // Only the fake driver is accepted by this offline CLI.
     const unsupportedDriver = runCli([

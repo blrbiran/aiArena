@@ -1,6 +1,7 @@
+import { ray } from "./geometry.ts";
 import { CELL_OBSTACLE } from "./types.ts";
 import type { Action, Coord, Ruleset, State } from "./types.ts";
-import type { Observation } from "./observation.ts";
+import type { Observation, SelfObservation } from "./observation.ts";
 
 export type IllegalReason =
   | "friendly_fire"
@@ -141,6 +142,44 @@ function inBounds(cell: Coord, boardSize: number): boolean {
   );
 }
 
+function visibleShotHitsTeammateFirst(
+  actorObservation: Observation,
+  self: SelfObservation,
+  target: Coord,
+): boolean {
+  if (self.team === undefined) {
+    return false;
+  }
+  const groups = ray(self.position, target);
+  for (let index = 1; index < groups.length; index += 1) {
+    const group = groups[index];
+    for (const cell of group.cells) {
+      if (
+        actorObservation.grid[cell.row][cell.col] === CELL_OBSTACLE
+      ) {
+        return false;
+      }
+    }
+    const characters = actorObservation.players.filter(
+      (player) =>
+        player.alive &&
+        player.id !== self.id &&
+        group.cells.some(
+          (cell) =>
+            cell.row === player.position.row &&
+            cell.col === player.position.col,
+        ),
+    );
+    if (characters.length > 0) {
+      return characters.every(
+        (player) =>
+          player.team !== undefined && player.team === self.team,
+      );
+    }
+  }
+  return false;
+}
+
 /**
  * The single classification entry point for actions.
  *
@@ -265,6 +304,17 @@ export function validateAction(
     return Object.freeze({
       status: "illegal",
       reason: "out_of_range",
+      action: parsedAction,
+    });
+  }
+  if (
+    rules.gameMode === "fixed-teams" &&
+    rules.friendlyFirePolicy === "illegal" &&
+    visibleShotHitsTeammateFirst(actorObservation, self, target)
+  ) {
+    return Object.freeze({
+      status: "illegal",
+      reason: "friendly_fire",
       action: parsedAction,
     });
   }

@@ -165,8 +165,8 @@ test("labels and static field-level errors localize in EN and zh-CN", () => {
   assert.match(zh.fakeCliOnlyNote, /假 CLI/);
   assert.match(en.startLocalNote, /local script/i);
   assert.match(zh.startLocalNote, /本地脚本/);
-  assert.match(en.fixedTeamNote, /cannot run fixed-team/i);
-  assert.match(zh.fixedTeamNote, /尚不能运行固定队伍/);
+  assert.match(en.fixedTeamNote, /fixed-team draft.*offline fake CLI/i);
+  assert.match(zh.fixedTeamNote, /固定队伍草稿.*离线假 CLI/);
   assert.match(en.privacyNote, /environment variable NAME/i);
   assert.match(zh.privacyNote, /环境变量名称/);
 
@@ -324,7 +324,7 @@ test("invalid JSON/schema input reports static field errors without modifying th
   assert.equal(initial.players.every((player) => player.driver === "script"), true);
 });
 
-test("fixed-team drafts remain editable/validated and are labelled not runnable yet", () => {
+test("fixed-team drafts remain editable/validated and point to offline fake CLI execution", () => {
   const parsed = parsePlayerConfigJson(
     JSON.stringify({
       teamMode: "fixed",
@@ -343,8 +343,8 @@ test("fixed-team drafts remain editable/validated and are labelled not runnable 
   const markup = renderSection("en", {
     draft: parsed.ok ? parsed.config : exampleConfig(),
   });
-  assert.match(markup, /Fixed-team drafts can be edited and validated/);
-  assert.match(markup, /cannot run fixed-team matches yet/);
+  assert.match(markup, /Export a fixed-team draft.*offline fake CLI/i);
+  assert.match(markup, /Play page still runs the local free-for-all demo/i);
 });
 
 test("integration section renders both locales, field errors, exported JSON and no secret controls", () => {

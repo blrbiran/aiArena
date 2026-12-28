@@ -27,11 +27,11 @@ Bounds:
   --timeout-ms   caller-controlled per-round deadline in ms, integer 1..${SIGNED_TIMEOUT_MS} (default ${SIGNED_TIMEOUT_MS})
   --out          must not already exist; existing files are never overwritten
   run --driver   only "fake" is available offline; no real provider/network calls
-  run --config   validated player config; teamMode "fixed" is rejected until its gate integrates
+  run --config   validated player config; teamMode "ffa" or "fixed"
 
 Exit codes:
   0  success
-  1  refused output file, invalid config, unsupported fixed mode, unreadable/corrupt log, or first diverging replay round
+  1  refused output file, invalid config, unreadable/corrupt log, or first diverging replay round
   2  invalid CLI usage`;
 
 class UsageError extends Error {
@@ -286,6 +286,7 @@ async function runConfigured(args: readonly string[]): Promise<number> {
   let bytes: string;
   let rounds: number;
   let ranking: readonly string[];
+  let teamRanking: readonly string[] | null;
   try {
     const rules = normalizeRuleset({ maxRounds: parsed.maxRounds });
     const result = await runConfiguredMatch({
@@ -298,6 +299,7 @@ async function runConfigured(args: readonly string[]): Promise<number> {
     bytes = result.logBytes;
     rounds = result.rounds.length;
     ranking = result.ranking;
+    teamRanking = result.teamRanking;
   } catch (error) {
     process.stderr.write(
       `run failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -319,8 +321,12 @@ async function runConfigured(args: readonly string[]): Promise<number> {
     }
     return 1;
   }
+  const reportLegend =
+    teamRanking === null
+      ? `ranking ${ranking.join(",")}`
+      : `teamRanking ${teamRanking.join(",")}`;
   process.stdout.write(
-    `run ok: wrote ${parsed.out} (${rounds} round(s), ranking ${ranking.join(",")}, ${Buffer.byteLength(bytes, "utf8")} byte(s))\n`,
+    `run ok: wrote ${parsed.out} (${rounds} round(s), ${reportLegend}, ${Buffer.byteLength(bytes, "utf8")} byte(s))\n`,
   );
   return 0;
 }

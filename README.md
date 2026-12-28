@@ -95,8 +95,11 @@ Expected: `run ok: wrote ... (3 round(s), ranking p2,p1, ... byte(s))` and
 `--out` path is exclusive-create and refuses pre-existing files (exit 1). Run
 bounds: `--seed` unsigned 32-bit, `--max-rounds` `1..1000`, `--timeout-ms`
 `1..600000` (default `600000`). Invalid player configs exit 1 without writing
-output; `teamMode: "fixed"` configs are rejected until that gate integrates;
-unknown/unsupported drivers exit 2.
+output; unknown/unsupported drivers exit 2. To run a fixed-team fixture, export
+or prepare a config with `teamMode: "fixed"` and assign every player to one of
+two distinct teams. Use the same `run --driver fake` command with that config;
+its `teamRanking` is a team result, not a personal win or a model evaluation.
+The Web Play button still runs the offline FFA demo.
 
 One-command offline verification (also available as the project
 `verify-aiarena` skill in `.pi/skills/verify-aiarena/SKILL.md`):
@@ -242,12 +245,15 @@ verify the log reached elimination or the `maxRounds` cap.
   `run --driver fake` exists; no real provider/endpoint requests, credentials,
   API-key reads, network calls, paid fallback or real model matches. Model
   providers and the real endpoint are not wired into this CLI.
-- **Fixed teams** (gated): `teamMode: "fixed"` configs are rejected; no
-  fixed-team rules or team draw rules; also no shrinking electrical ring,
-  airdrops, `rules.yml` file loading, or real player directories.
-- **Multi-match ranking** (gated): no ratings/Elo/Bradley–Terry, leaderboard,
-  batch calibration or model comparison; the Web UI only shows the current
-  match's **本局名次** once it is verifiably complete.
+- **Fixed teams in Web Play** (gated): edit and export their config in
+  Settings and run it via the offline fake CLI; Web Play is still FFA. No
+  shrinking electrical ring, airdrops, `rules.yml` file loading, or real player
+  directories yet.
+- **Model leaderboards** (gated): the offline `scripts/run-script-batch.ts`
+  benchmark compares the two built-in scripts with seed and slot rotation and
+  can report `insufficient_evidence`. No real-model ranking or Elo/
+  Bradley–Terry product leaderboard; the Web shows the current match's
+  **本局名次** once settled.
 - **Full fog** and hidden-observation slices (`showAllState`, observation
   encoding fixtures, prompt/history R15 integration, previous-round feedback
   rendering, dev feedback/reply helper wired into the CLI) are not shipped.

@@ -6,16 +6,27 @@ export type Cell = typeof CELL_OPEN | typeof CELL_OBSTACLE;
 
 export type Grid = readonly (readonly Cell[])[];
 
+export type GameMode = "ffa" | "fixed-teams";
+export type FriendlyFirePolicy = "illegal" | "allow";
+export type WithinTeamRanking = "ordered" | "draw";
+
 export interface RulesetInput {
   readonly rulesVersion?: string;
   readonly boardSize?: number;
+  readonly gameMode?: GameMode;
+  readonly friendlyFirePolicy?: FriendlyFirePolicy;
+  readonly withinTeamRanking?: WithinTeamRanking;
   readonly map?: Readonly<{
     obstacleRatio?: number;
     obstacleDensityBps?: number;
     minSpawnDistance?: number;
     maxLayoutAttempts?: number;
   }>;
-  readonly players?: Readonly<{ min?: number; max?: number }>;
+  readonly players?: Readonly<{
+    min?: number;
+    max?: number;
+    teams?: readonly string[];
+  }>;
   readonly hp?: Readonly<{ starting?: number; max?: number }>;
   readonly energy?: Readonly<{
     starting?: number;
@@ -44,12 +55,19 @@ export interface RulesetInput {
 export interface Ruleset {
   readonly rulesVersion: string;
   readonly boardSize: number;
+  readonly gameMode?: GameMode;
+  readonly friendlyFirePolicy?: FriendlyFirePolicy;
+  readonly withinTeamRanking?: WithinTeamRanking;
   readonly map: Readonly<{
     obstacleDensityBps: number;
     minSpawnDistance: number;
     maxLayoutAttempts: number;
   }>;
-  readonly players: Readonly<{ min: number; max: number }>;
+  readonly players: Readonly<{
+    min: number;
+    max: number;
+    teams?: readonly string[];
+  }>;
   readonly hp: Readonly<{ starting: number; max: number }>;
   readonly energy: Readonly<{
     starting: number;
@@ -81,6 +99,7 @@ export interface PlayerState {
   readonly reloadRemaining: number;
   readonly shotsSinceReload: number;
   readonly alive: boolean;
+  readonly team?: string;
 }
 
 export type Action =
