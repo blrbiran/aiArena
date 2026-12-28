@@ -1006,11 +1006,19 @@ function summarizeRun(
       );
     }
 
-    const aliveAtEnd = report.finalState.players.filter(
-      (player) => player.alive,
-    ).length;
-    if (report.finalState.round >= facts.maxRounds && aliveAtEnd > 1) {
-      cappedMatches += 1;
+    if (report.finalState.round >= facts.maxRounds) {
+      const capped =
+        condition.teamMode === "fixed"
+          ? new Set(
+              report.finalState.players
+                .filter((player) => player.alive)
+                .map((player) => player.team ?? `__missing_team_${player.id}`),
+            ).size > 1
+          : report.finalState.players.filter((player) => player.alive).length >
+            1;
+      if (capped) {
+        cappedMatches += 1;
+      }
     }
     const pairingKey = `${match.seed}:${match.pairingId}`;
     const pairingTrajectory = trajectoryByPairing.get(pairingKey) ?? {

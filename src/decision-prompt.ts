@@ -5,6 +5,8 @@ import { CELL_OBSTACLE, CELL_OPEN } from "./types.ts";
 import type { Coord, Ruleset } from "./types.ts";
 
 export const DECISION_PROMPT_VERSION = "ai-arena-decision-prompt/2";
+export const FIXED_TEAM_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/fixed-teams/2";
 
 export interface DecisionPromptInput {
   readonly observation: Observation;
@@ -97,18 +99,21 @@ function renderBoard(observation: Observation): readonly string[] {
 
 function renderSelf(observation: Observation): readonly string[] {
   const self = observation.self;
+  const teamSuffix = self.team === undefined ? "" : ` team=${self.team}`;
   return [
     `ROUND: ${observation.round}`,
     `ACTOR: ${observation.actorId} slot=${self.slot}`,
-    `SELF: pos=${coordText(self.position)} alive=${self.alive ? "yes" : "no"} hp=${self.hp} energy=${self.energy} ammo=${self.ammo} reloading=${self.reloading ? "yes" : "no"} reloadRemaining=${self.reloadRemaining} shotsSinceReload=${self.shotsSinceReload}`,
+    `SELF: pos=${coordText(self.position)} alive=${self.alive ? "yes" : "no"} hp=${self.hp} energy=${self.energy} ammo=${self.ammo} reloading=${self.reloading ? "yes" : "no"} reloadRemaining=${self.reloadRemaining} shotsSinceReload=${self.shotsSinceReload}${teamSuffix}`,
   ];
 }
 
 function renderVisiblePlayers(observation: Observation): readonly string[] {
   const lines = ["VISIBLE PLAYERS:"];
   for (const player of observation.players) {
+    const teamSuffix =
+      player.team === undefined ? "" : ` team=${player.team}`;
     lines.push(
-      `- ${player.id} slot=${player.slot} pos=${coordText(player.position)} alive=${player.alive ? "yes" : "no"}`,
+      `- ${player.id} slot=${player.slot} pos=${coordText(player.position)} alive=${player.alive ? "yes" : "no"}${teamSuffix}`,
     );
   }
   return lines;
@@ -116,7 +121,11 @@ function renderVisiblePlayers(observation: Observation): readonly string[] {
 
 function renderRules(rules: Ruleset): readonly string[] {
   const damageTable = JSON.stringify(rules.damage.table);
-  return [
+  const fixedTeams = rules.gameMode === "fixed-teams";
+  const roundCapLine = fixedTeams
+    ? `- round cap: the match runs at most maxRounds=${rules.maxRounds} rounds and also ends when at most one team remains alive (last team standing).`
+    : `- round cap: the match runs at most maxRounds=${rules.maxRounds} rounds and also ends when at most one player remains alive.`;
+  const lines = [
     `RULES (rulesVersion=${rules.rulesVersion} boardSize=${rules.boardSize} maxRounds=${rules.maxRounds} players=${rules.players.min}-${rules.players.max}):`,
     `- hp: starting=${rules.hp.starting} max=${rules.hp.max}`,
     `- energy: starting=${rules.energy.starting} max=${rules.energy.max} fireCost=${rules.energy.fireCost} waitCharge=${rules.energy.waitCharge} roundSurvived=${rules.energy.roundSurvived}`,
@@ -130,9 +139,24 @@ function renderRules(rules: Ruleset): readonly string[] {
     `- reload: you may reload only while reloading; any other action while reloading is illegal. Reloading lasts reloadRounds=${rules.ammo.reloadRounds} rounds and starts when ammo reaches 0 or after reloadEvery=${rules.ammo.reloadEvery} shots.`,
     `- energy: fire costs fireCost=${rules.energy.fireCost}, wait grants waitCharge=${rules.energy.waitCharge}, and surviving a round grants roundSurvived=${rules.energy.roundSurvived}.`,
     `- illegal: an illegal action has no action effect and takes penaltyHp=${rules.illegal.penaltyHp} damage, never reducing HP below minHp=${rules.illegal.minHp}.`,
-    `- round cap: the match runs at most maxRounds=${rules.maxRounds} rounds and also ends when at most one player remains alive.`,
+    roundCapLine,
     "- visibility: use only information in this prompt; `?` marks cells unknown to this observation.",
   ];
+  if (!fixedTeams) {
+    return lines;
+  }
+  const friendlyFirePolicy = rules.friendlyFirePolicy ?? "illegal";
+  const withinTeamRanking = rules.withinTeamRanking ?? "ordered";
+  lines.push(
+    `- fixed teams: gameMode=fixed-teams friendlyFirePolicy=${friendlyFirePolicy} withinTeamRanking=${withinTeamRanking}; team labels appear only on SELF and authorized VISIBLE PLAYERS below.`,
+    "- fixed-team termination: last team standing wins; the match ends when at most one team remains alive (or at maxRounds).",
+    "- fixed-team ranking: chronological reverse elimination, then the best-ranked member of each tied team by elimination layer, HP, energy, seed; never sum team HP. Within a team, teammates follow withinTeamRanking (ordered HP/energy/seed or draw).",
+    friendlyFirePolicy === "illegal"
+      ? "- friendly fire (illegal): firing when a visible teammate is the first interceptor is illegal (friendly_fire) and spends no ammo/energy; a hidden or uncertain teammate interceptor consumes the legal shot but does not hurt the teammate, does not pass through the interceptor, applies no penalty and does not reveal friendly_fire."
+      : "- friendly fire (allow): teammate shots resolve as normal damage.",
+    "- energy: damage to a teammate never grants attack energy.",
+  );
+  return lines;
 }
 
 function renderContract(): readonly string[] {
@@ -243,8 +267,12 @@ export function buildDecisionPrompt(input: DecisionPromptInput): string {
     }
   }
 
+  const promptVersion =
+    rules.gameMode === "fixed-teams"
+      ? FIXED_TEAM_DECISION_PROMPT_VERSION
+      : DECISION_PROMPT_VERSION;
   const lines: string[] = [
-    `PROMPT_VERSION: ${DECISION_PROMPT_VERSION}`,
+    `PROMPT_VERSION: ${promptVersion}`,
     "",
     ...renderRules(rules),
     "",

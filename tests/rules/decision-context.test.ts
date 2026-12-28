@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createInitialState } from "../../src/board.ts";
 import test from "node:test";
 
 import {
@@ -453,4 +454,33 @@ test("wrong round or viewer pairing and unsettled prior rounds are rejected", ()
       }),
     /settled/i,
   );
+});
+
+test("fixed-team decision context exposes team rules and authorized team labels in the prompt", () => {
+  const fixedRules = normalizeRuleset({
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 2 },
+    gameMode: "fixed-teams",
+    players: { teams: ["Red", "Blue"] },
+  });
+  const initial = createInitialState(42, 2, fixedRules);
+  const context = buildDecisionContext({
+    state: initial,
+    actorId: initial.players[0].id,
+  });
+  assert.equal(context.observation.self.team, "Red");
+  assert.match(context.prompt, /gameMode=fixed-teams/);
+  assert.match(context.prompt, /friendlyFirePolicy=illegal/);
+  assert.match(context.prompt, /withinTeamRanking=ordered/);
+  assert.match(
+    context.prompt,
+    /PROMPT_VERSION: ai-arena-decision-prompt\/fixed-teams\/2\n/,
+  );
+  assert.ok(
+    context.prompt
+      .split("\n")
+      .find((line) => line.startsWith("SELF: "))!
+      .includes("team=Red"),
+  );
+  assert.match(context.prompt, /- p2 slot=1 .*team=Blue/);
 });
