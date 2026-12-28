@@ -1,15 +1,23 @@
-# AI Arena CLI walking skeleton (v0.2 first slice)
+# AI Arena offline prototype (v0.2 first slice)
 
-Offline CLI prototype for the signed v0.2 rules. It replays a deterministic
-whole-match log without a browser, model, network or credentials. The first
+Offline CLI and local Web prototype for the signed v0.2 rules. Deterministic
+matches use the real `simulate` runner with the built-in `aggressive`/`cautious`
+scripts, or the accepted configured-runner CLI with the explicit offline
+`--driver fake` path. **The real HTTP/model endpoint path is INACTIVE**: no
+real model providers, network, credentials or paid fallback are used. The first
 slice is **not** full v0.2 and must not be used for official ratings.
 
-Requires Node >= 24 (native TypeScript type stripping; no build step) and no
-runtime dependencies. Install the cached dev dependencies offline if needed:
+Requires Node >= 24 (native TypeScript type stripping; no build step for the
+CLI) and no CLI runtime dependencies. Install the cached root dev dependencies
+offline:
 
 ```sh
 npm install --offline --ignore-scripts --no-package-lock
 ```
+
+The Web shell has its own `web/package.json` / `web/package-lock.json` and
+installs only cached React/Vite/TypeScript packages offline with
+`npm --prefix web ci --offline --ignore-scripts` (see below).
 
 ## Commands
 
@@ -57,14 +65,126 @@ CLI argument bounds (invalid usage exits 2):
 exit 1, and round-level divergences report the first diverging round (for
 example `replay failed at round 2: ...`).
 
-## Log format (`ai-arena-game-log/1`)
+## Fake configured-runner CLI (offline; real endpoint INACTIVE)
+
+The accepted configured-runner CLI is exposed through `run --driver fake`. It
+validates a player config JSON (aliases, model labels and placeholder provider
+metadata) and runs deterministic fake decisions (`wait`/`reload`) through the
+accepted model-round seam, then writes a canonical `ai-arena-game-log/2` log
+that replays through the same `replay` command.
+
+**Real HTTP/model endpoint path is INACTIVE in this CLI.** Only `--driver fake`
+is accepted; `--driver http` (or any other driver) is rejected with exit 2. It
+makes no real endpoint/provider/network call, reads no API key, and has no
+paid fallback. Provider fields in config are validated metadata only.
+
+A generic fake-only example fixture lives at
+`examples/fake-configured-runner.json` (printable demo aliases/model labels,
+placeholder provider id/baseUrl and an `apiKeyEnv` environment variable NAME
+only — never a secret, and not an actual model configuration). Run the exact
+offline demo from the repo root with a fresh output path:
+
+```sh
+mkdir -p scratch
+node src/cli.ts run --config examples/fake-configured-runner.json --driver fake --seed 42 --max-rounds 3 --timeout-ms 200 --out scratch/run-a.jsonl
+node src/cli.ts replay scratch/run-a.jsonl
+```
+
+Expected: `run ok: wrote ... (3 round(s), ranking p2,p1, ... byte(s))` and
+`replay ok: 3 round(s), final state <sha256>, ranking p2,p1`, both exit 0. The
+`--out` path is exclusive-create and refuses pre-existing files (exit 1). Run
+bounds: `--seed` unsigned 32-bit, `--max-rounds` `1..1000`, `--timeout-ms`
+`1..600000` (default `600000`). Invalid player configs exit 1 without writing
+output; `teamMode: "fixed"` configs are rejected until that gate integrates;
+unknown/unsupported drivers exit 2.
+
+One-command offline verification (also available as the project
+`verify-aiarena` skill in `.pi/skills/verify-aiarena/SKILL.md`):
+
+```sh
+node scripts/verify-aiarena.ts <new-worktree-local-evidence-dir>
+```
+
+The target directory must not already exist. The script runs `simulate` twice
+with seed 42, byte-compares the logs, replays offline, verifies a tampered
+round-2 checkpoint is rejected, verifies pre-existing output refusal, writes
+`report.md` / `report.json` plus evidence into that directory, and exits 0 on
+success (1 on failed check, 2 on bad usage). Remove the scratch evidence
+directory when finished.
+
+## Offline Web FFA demo
+
+The Web shell is a local, board-dominant replay viewer for the current offline
+FFA demo. It runs the real accepted pure `simulate` with the fake deterministic
+strategies in the browser; there are no provider/model/network calls.
+
+- **Board/rules**: default 19×19 FFA board with **4% default obstacle density**
+  from the effective normalized rules; 2–4 players, seeded layout, full
+  canonical settled events and `replay.ranking` from the accepted engine.
+- **Square Canvas**: the CSS box is square (`aspect-ratio: 1 / 1`) and backing
+  pixels are derived from the CSS layout side × uniform device pixel ratio
+  (`round(min(CSS width, CSS height) × DPR)`), so cells stay square on phones
+  and desktop. Redraws on frame, element-size and DPR changes; the backing store
+  is only resized when integer pixel dimensions change.
+- **Languages**: English by default and 简体中文, with a footer switch. First
+  visit is always English unless an explicit prior choice is stored; the switch
+  sets `html lang` and never restarts the match or moves the replay cursor.
+  Agent reasons, IDs and event data are shown untranslated.
+- **Round sidebar/details**: only the current round is expanded by default and
+  auto-scrolls inside the details panel during playback/step/seek; other rounds
+  stay collapsed. Manual disclosure can open an older round without moving the
+  replay cursor; round 0 has no expanded detail. Desktop shows the details in a
+  right column beside the board; narrow viewports (375px) put them below the
+  board with internal scrolling (no page scroll jumps or clipping).
+- **本局名次 / current-match final results**: shown in the side shell only at
+  the terminal cursor of a verifiably complete match (elimination or round-cap
+  settlement), derived from `replay.ranking` and settled elimination records.
+  Before the end it shows an honest "Not finished" / 「尚未结束」 state and never
+  guesses order from remaining HP. This is the single current match only, not a
+  multi-match ranking or LLM score.
+
+### Build and serve the local Web preview
+
+Verified offline with the committed Web lockfile; builds into a fresh directory
+and serves only loopback (`127.0.0.1:4790` by default):
+
+```sh
+# 1. Install cached Web dependencies from the committed lockfile (offline)
+npm --prefix web ci --offline --ignore-scripts
+
+# 2. Build into a fresh directory (scratch/ is gitignored)
+rm -rf scratch/web-preview-dist
+npm --prefix web run build -- --outDir ../scratch/web-preview-dist
+
+# 3. Serve the built directory on fixed loopback port 4790; --commit is the
+#    SHA you built (for this tree, git rev-parse HEAD at build time)
+node src/web-preview.ts --dist scratch/web-preview-dist --commit "$(git rev-parse HEAD)"
+
+# 4. Verify the running preview from another terminal
+curl -fsS http://127.0.0.1:4790/api/health
+```
+
+Expected health output is JSON containing `{"ok":true,"commit":"<built SHA>"}`
+(adding `--version <label>` includes a `version` field). `src/web-preview.ts`
+binds `127.0.0.1` only, defaults to port `4790`, serves `GET`/`HEAD` static
+files plus `/api/health`, rejects cross-origin `/api` requests, and stops on
+Ctrl-C/SIGTERM. To verify without occupying port 4790, pass `--port 0` for an
+ephemeral loopback port and use the printed
+`listening on http://127.0.0.1:<port>/` URL for `/api/health`; stop only your
+own server. Use a fresh `--outDir` for each build.
+
+## Log format (`ai-arena-game-log/1`; `run` emits `ai-arena-game-log/2`)
 
 Canonical JSONL: one canonical JSON object per line, keys sorted recursively,
 integers only, UTF-8, trailing newline. No timestamps, latency, process ids,
 UUIDs, nonces or other volatile metadata are stored. Every record is built from
 an explicit allowlisted field set.
 
-1. **Header** (`type: "header"`): `schema` (`ai-arena-game-log/1`), `engine`
+Existing `simulate` logs use `ai-arena-game-log/1`; configured-runner `run`
+logs use `ai-arena-game-log/2`. `replay` validates both schemas and keeps
+legacy v1 replay support.
+
+1. **Header** (`type: "header"`): `schema` (`ai-arena-game-log/1` or `/2`), `engine`
    (`ai-arena-engine/0.2-first-slice`), `seed`, `playerCount`, normalized
    effective `rules`, `rulesetHash` (standard SHA-256 of canonical normalized
    effective rules, including `rulesVersion`, independent of seed), `initialState`
@@ -98,24 +218,46 @@ verify the log reached elimination or the `maxRounds` cap.
 
 ## Supported in this slice
 
-- Default 19×19 FFA board seeded layout with obstacle density and spawn
-  constraints from the accepted engine.
+- Default 19×19 FFA board seeded layout with **4% default obstacle density** and
+  spawn constraints from the accepted engine.
 - 2–4 players, `move`, `fire`, `reload`, `wait`, script `abstain`, basic
   movement collisions, line-of-sight/shot blocking, damage falloff, ammo/reload
   flow, illegal penalties, elimination and max-round cap, full ranking.
 - Deterministic offline `simulate` and `replay` commands with fresh-output and
-  canonical-log checks.
+  canonical-log checks, plus `scripts/verify-aiarena.ts` (`verify-aiarena`
+  skill) for one-command offline verification.
+- Accepted fake configured-runner CLI (`run --config <json> --driver fake
+  --seed ... --max-rounds ... [--timeout-ms ...] --out <fresh>`), validated
+  player configs, deterministic fake decisions, v2 logs and v1/v2 `replay`
+  support; real endpoint/provider calls are inactive.
+- Local offline Web FFA replay demo: square Canvas backing scaled from CSS/Dpr,
+  persistent turret headings from settled shot events, bilingual EN/简体中文 UI,
+  current-round sidebar details, and terminal current-match **本局名次** results;
+  local loopback preview server via `src/web-preview.ts` (default `4790`) with
+  `/api/health`.
 
-## Not covered (explicitly unsupported)
+## Not covered (explicitly unsupported / gated)
 
-- Web UI, live spectating, POV rendering, ballistics visualization or browser
-  tooling. No `play`, `run`, `web` or `ratings` CLI commands yet.
-- War fog, `showAllState`, observation encoding fixtures, prompt/history (R15)
-  integration, previous-round feedback rendering, or the dev feedback/reply
-  helper wired into this CLI (script strategies only; no LLM/provider calls).
-- `shield`, `ultimate`, energy/shield/ultimate cooldowns (beyond basic energy
-  bookkeeping in the engine), fixed-team mode, team draw rules, shrinking
-  electrical ring, airdrops, `rules.yml` file loading, real player directories,
-  credentials/provider URLs, ratings/Elo/Bradley–Terry or calibration.
-- Retry network/parse flows and latency/timestamp sidecar logging; the CLI
-  records only stable game records and does not re-run models during replay.
+- **Real model runs / HTTP endpoint path** (INACTIVE / gated): only
+  `run --driver fake` exists; no real provider/endpoint requests, credentials,
+  API-key reads, network calls, paid fallback or real model matches. Model
+  providers and the real endpoint are not wired into this CLI.
+- **Fixed teams** (gated): `teamMode: "fixed"` configs are rejected; no
+  fixed-team rules or team draw rules; also no shrinking electrical ring,
+  airdrops, `rules.yml` file loading, or real player directories.
+- **Multi-match ranking** (gated): no ratings/Elo/Bradley–Terry, leaderboard,
+  batch calibration or model comparison; the Web UI only shows the current
+  match's **本局名次** once it is verifiably complete.
+- **Full fog** and hidden-observation slices (`showAllState`, observation
+  encoding fixtures, prompt/history R15 integration, previous-round feedback
+  rendering, dev feedback/reply helper wired into the CLI) are not shipped.
+- **Terrain destructible rules** are not shipped; accepted procedural cover
+  artwork (timber crates, rocks, steel barricades) is indestructible cover
+  only — do not promise destructible terrain.
+- `shield`, `ultimate`, energy/shield/ultimate cooldowns beyond basic energy
+  bookkeeping, live spectating, POV rendering, and `play`/`web`/`ratings` CLI
+  subcommands are not shipped (`run` is the configured-runner CLI; local preview
+  uses `src/web-preview.ts`).
+- Retry network/parse flows and latency/timestamp sidecar logging are not
+  shipped; the CLI records only stable game records and does not re-run models
+  during replay.

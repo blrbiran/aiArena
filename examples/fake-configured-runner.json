@@ -1,0 +1,26 @@
+{
+  "teamMode": "ffa",
+  "players": [
+    {
+      "alias": "Demo Alpha",
+      "team": null,
+      "driver": "openai",
+      "model": "example-model-alpha",
+      "providerId": "example-placeholder-provider"
+    },
+    {
+      "alias": "Demo Beta",
+      "team": null,
+      "driver": "openai",
+      "model": "example-model-beta",
+      "providerId": "example-placeholder-provider"
+    }
+  ],
+  "providers": [
+    {
+      "id": "example-placeholder-provider",
+      "baseUrl": "http://127.0.0.1:9/v1",
+      "apiKeyEnv": "EXAMPLE_PROVIDER_API_KEY"
+    }
+  ]
+}
