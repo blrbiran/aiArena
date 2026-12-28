@@ -1,9 +1,11 @@
 # AI Arena offline prototype (v0.2 first slice)
 
-Offline CLI and local Web prototype for the signed v0.2 rules. Matches use the
-real deterministic `simulate` runner with the built-in `aggressive` and
-`cautious` script strategies — no model providers, network or credentials. The
-first slice is **not** full v0.2 and must not be used for official ratings.
+Offline CLI and local Web prototype for the signed v0.2 rules. Deterministic
+matches use the real `simulate` runner with the built-in `aggressive`/`cautious`
+scripts, or the accepted configured-runner CLI with the explicit offline
+`--driver fake` path. **The real HTTP/model endpoint path is INACTIVE**: no
+real model providers, network, credentials or paid fallback are used. The first
+slice is **not** full v0.2 and must not be used for official ratings.
 
 Requires Node >= 24 (native TypeScript type stripping; no build step for the
 CLI) and no CLI runtime dependencies. Install the cached root dev dependencies
@@ -62,6 +64,39 @@ CLI argument bounds (invalid usage exits 2):
 `replay <filename>` takes exactly one argument. Missing/unreadable/corrupt logs
 exit 1, and round-level divergences report the first diverging round (for
 example `replay failed at round 2: ...`).
+
+## Fake configured-runner CLI (offline; real endpoint INACTIVE)
+
+The accepted configured-runner CLI is exposed through `run --driver fake`. It
+validates a player config JSON (aliases, model labels and placeholder provider
+metadata) and runs deterministic fake decisions (`wait`/`reload`) through the
+accepted model-round seam, then writes a canonical `ai-arena-game-log/2` log
+that replays through the same `replay` command.
+
+**Real HTTP/model endpoint path is INACTIVE in this CLI.** Only `--driver fake`
+is accepted; `--driver http` (or any other driver) is rejected with exit 2. It
+makes no real endpoint/provider/network call, reads no API key, and has no
+paid fallback. Provider fields in config are validated metadata only.
+
+A generic fake-only example fixture lives at
+`examples/fake-configured-runner.json` (printable demo aliases/model labels,
+placeholder provider id/baseUrl and an `apiKeyEnv` environment variable NAME
+only — never a secret, and not an actual model configuration). Run the exact
+offline demo from the repo root with a fresh output path:
+
+```sh
+mkdir -p scratch
+node src/cli.ts run --config examples/fake-configured-runner.json --driver fake --seed 42 --max-rounds 3 --timeout-ms 200 --out scratch/run-a.jsonl
+node src/cli.ts replay scratch/run-a.jsonl
+```
+
+Expected: `run ok: wrote ... (3 round(s), ranking p2,p1, ... byte(s))` and
+`replay ok: 3 round(s), final state <sha256>, ranking p2,p1`, both exit 0. The
+`--out` path is exclusive-create and refuses pre-existing files (exit 1). Run
+bounds: `--seed` unsigned 32-bit, `--max-rounds` `1..1000`, `--timeout-ms`
+`1..600000` (default `600000`). Invalid player configs exit 1 without writing
+output; `teamMode: "fixed"` configs are rejected until that gate integrates;
+unknown/unsupported drivers exit 2.
 
 One-command offline verification (also available as the project
 `verify-aiarena` skill in `.pi/skills/verify-aiarena/SKILL.md`):
@@ -138,14 +173,18 @@ ephemeral loopback port and use the printed
 `listening on http://127.0.0.1:<port>/` URL for `/api/health`; stop only your
 own server. Use a fresh `--outDir` for each build.
 
-## Log format (`ai-arena-game-log/1`)
+## Log format (`ai-arena-game-log/1`; `run` emits `ai-arena-game-log/2`)
 
 Canonical JSONL: one canonical JSON object per line, keys sorted recursively,
 integers only, UTF-8, trailing newline. No timestamps, latency, process ids,
 UUIDs, nonces or other volatile metadata are stored. Every record is built from
 an explicit allowlisted field set.
 
-1. **Header** (`type: "header"`): `schema` (`ai-arena-game-log/1`), `engine`
+Existing `simulate` logs use `ai-arena-game-log/1`; configured-runner `run`
+logs use `ai-arena-game-log/2`. `replay` validates both schemas and keeps
+legacy v1 replay support.
+
+1. **Header** (`type: "header"`): `schema` (`ai-arena-game-log/1` or `/2`), `engine`
    (`ai-arena-engine/0.2-first-slice`), `seed`, `playerCount`, normalized
    effective `rules`, `rulesetHash` (standard SHA-256 of canonical normalized
    effective rules, including `rulesVersion`, independent of seed), `initialState`
@@ -187,6 +226,10 @@ verify the log reached elimination or the `maxRounds` cap.
 - Deterministic offline `simulate` and `replay` commands with fresh-output and
   canonical-log checks, plus `scripts/verify-aiarena.ts` (`verify-aiarena`
   skill) for one-command offline verification.
+- Accepted fake configured-runner CLI (`run --config <json> --driver fake
+  --seed ... --max-rounds ... [--timeout-ms ...] --out <fresh>`), validated
+  player configs, deterministic fake decisions, v2 logs and v1/v2 `replay`
+  support; real endpoint/provider calls are inactive.
 - Local offline Web FFA replay demo: square Canvas backing scaled from CSS/Dpr,
   persistent turret headings from settled shot events, bilingual EN/简体中文 UI,
   current-round sidebar details, and terminal current-match **本局名次** results;
@@ -195,24 +238,26 @@ verify the log reached elimination or the `maxRounds` cap.
 
 ## Not covered (explicitly unsupported / gated)
 
-- **Model providers / configured CLI** (gated): no LLM calls, provider URLs,
-  credentials or configured CLI/provider flow in this slice; only built-in
-  offline `aggressive`/`cautious` script strategies run.
-- **Fixed teams** (gated): no fixed-team mode or team draw rules; also no
-  shrinking electrical ring, airdrops, `rules.yml` file loading, or real player
-  directories.
+- **Real model runs / HTTP endpoint path** (INACTIVE / gated): only
+  `run --driver fake` exists; no real provider/endpoint requests, credentials,
+  API-key reads, network calls, paid fallback or real model matches. Model
+  providers and the real endpoint are not wired into this CLI.
+- **Fixed teams** (gated): `teamMode: "fixed"` configs are rejected; no
+  fixed-team rules or team draw rules; also no shrinking electrical ring,
+  airdrops, `rules.yml` file loading, or real player directories.
 - **Multi-match ranking** (gated): no ratings/Elo/Bradley–Terry, leaderboard,
   batch calibration or model comparison; the Web UI only shows the current
   match's **本局名次** once it is verifiably complete.
 - **Full fog** and hidden-observation slices (`showAllState`, observation
   encoding fixtures, prompt/history R15 integration, previous-round feedback
   rendering, dev feedback/reply helper wired into the CLI) are not shipped.
-- **Terrain artwork / destructible terrain** is not yet accepted or shipped;
-  do not promise terrain artwork in this slice.
+- **Terrain destructible rules** are not shipped; accepted procedural cover
+  artwork (timber crates, rocks, steel barricades) is indestructible cover
+  only — do not promise destructible terrain.
 - `shield`, `ultimate`, energy/shield/ultimate cooldowns beyond basic energy
-  bookkeeping, live spectating, POV rendering, and `play`/`run`/`web`/`ratings`
-  CLI subcommands are not shipped (`src/web-preview.ts` is the local preview
-  server entry point).
+  bookkeeping, live spectating, POV rendering, and `play`/`web`/`ratings` CLI
+  subcommands are not shipped (`run` is the configured-runner CLI; local preview
+  uses `src/web-preview.ts`).
 - Retry network/parse flows and latency/timestamp sidecar logging are not
   shipped; the CLI records only stable game records and does not re-run models
   during replay.
