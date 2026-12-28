@@ -1,10 +1,10 @@
+import { MAX_REASON_CODE_POINTS } from "./decision-reply.ts";
 import type { Observation } from "./observation.ts";
 import type { FeedbackEntry, LastRoundFeedback } from "./round-feedback.ts";
 import { CELL_OBSTACLE, CELL_OPEN } from "./types.ts";
 import type { Coord, Ruleset } from "./types.ts";
 
-export const DECISION_PROMPT_VERSION = "ai-arena-decision-prompt/1";
-export const MAX_PUBLIC_REASON_CODE_POINTS = 160;
+export const DECISION_PROMPT_VERSION = "ai-arena-decision-prompt/2";
 
 export interface DecisionPromptInput {
   readonly observation: Observation;
@@ -59,9 +59,18 @@ function renderBoard(observation: Observation): readonly string[] {
     }
   }
 
-  const lines: string[] = [];
-  const columnLabels = Array.from({ length: size }, (_, col) => `c${col}`);
-  lines.push(`     ${columnLabels.join(" ")}`);
+  // Fixed-width slots: row/column labels pad to the widest r/c label (>=2)
+  // and each cell occupies one slot wide enough for the widest column label.
+  const labelWidth = 1 + String(Math.max(0, size - 1)).length;
+  const slotWidth = Math.max(labelWidth, 3);
+  const prefix = " ".repeat(labelWidth) + " | ";
+  const columnHeader =
+    prefix +
+    Array.from({ length: size }, (_, col) =>
+      `c${col}`.padEnd(slotWidth),
+    ).join("");
+
+  const lines: string[] = [columnHeader];
   for (let row = 0; row < size; row += 1) {
     const cells: string[] = [];
     for (let col = 0; col < size; col += 1) {
@@ -73,7 +82,12 @@ function renderBoard(observation: Observation): readonly string[] {
         cells.push(cellChar(gridRow === undefined ? undefined : gridRow[col]));
       }
     }
-    lines.push(`r${row} | ${cells.join(" ")}`);
+    const rowLabel = `r${row}`.padEnd(labelWidth);
+    lines.push(
+      rowLabel +
+        " | " +
+        cells.map((cell) => cell.padEnd(slotWidth)).join(""),
+    );
   }
   lines.push(
     "Legend: `.` open  `#` obstacle  `?` unknown  `@` you  `1`-`9` visible living opponents by slot+1",
@@ -101,14 +115,22 @@ function renderVisiblePlayers(observation: Observation): readonly string[] {
 }
 
 function renderRules(rules: Ruleset): readonly string[] {
+  const damageTable = JSON.stringify(rules.damage.table);
   return [
     `RULES (rulesVersion=${rules.rulesVersion} boardSize=${rules.boardSize} maxRounds=${rules.maxRounds} players=${rules.players.min}-${rules.players.max}):`,
     `- hp: starting=${rules.hp.starting} max=${rules.hp.max}`,
     `- energy: starting=${rules.energy.starting} max=${rules.energy.max} fireCost=${rules.energy.fireCost} waitCharge=${rules.energy.waitCharge} roundSurvived=${rules.energy.roundSurvived}`,
     `- ammo: starting=${rules.ammo.starting} max=${rules.ammo.max} reloadEvery=${rules.ammo.reloadEvery} reloadRounds=${rules.ammo.reloadRounds}`,
-    `- damage: range=${rules.damage.range} table=${JSON.stringify(rules.damage.table)} collisionDamageHp=${rules.movement.collisionDamageHp}`,
+    `- damage: range=${rules.damage.range} table=${damageTable} collisionDamageHp=${rules.movement.collisionDamageHp}`,
     `- illegal: penaltyHp=${rules.illegal.penaltyHp} minHp=${rules.illegal.minHp}`,
     `- map: obstacleDensityBps=${rules.map.obstacleDensityBps} minSpawnDistance=${rules.map.minSpawnDistance}`,
+    "- turn resolution: synchronous snapshot; all actions resolve from the round-start state, so decision order never matters.",
+    `- movement: move to a 4-neighbour (orthogonally adjacent) in-bounds open cell; when movers collide into the same cell, each colliding mover takes collisionDamageHp=${rules.movement.collisionDamageHp} damage.`,
+    `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance; obstacles and living actors block the shared supercover ray, including non-45-degree rays.`,
+    `- reload: you may reload only while reloading; any other action while reloading is illegal. Reloading lasts reloadRounds=${rules.ammo.reloadRounds} rounds and starts when ammo reaches 0 or after reloadEvery=${rules.ammo.reloadEvery} shots.`,
+    `- energy: fire costs fireCost=${rules.energy.fireCost}, wait grants waitCharge=${rules.energy.waitCharge}, and surviving a round grants roundSurvived=${rules.energy.roundSurvived}.`,
+    `- illegal: an illegal action has no action effect and takes penaltyHp=${rules.illegal.penaltyHp} damage, never reducing HP below minHp=${rules.illegal.minHp}.`,
+    `- round cap: the match runs at most maxRounds=${rules.maxRounds} rounds and also ends when at most one player remains alive.`,
     "- visibility: use only information in this prompt; `?` marks cells unknown to this observation.",
   ];
 }
@@ -118,17 +140,16 @@ function renderContract(): readonly string[] {
     "ACTION CONTRACT (strict JSON):",
     "Reply with exactly one flat JSON object and nothing else (no prose, no code fences).",
     "Only the keys shown for the chosen type are accepted; unknown extra fields are rejected.",
+    'Supported action types in this version: "move", "fire", "reload", "wait".',
     "Supported action shapes (transport):",
     '1. {"type":"move","to":{"row":R,"col":C},"reason":"..."}',
     '2. {"type":"fire","target":{"row":R,"col":C},"reason":"..."}',
-    '3. {"type":"shield","reason":"..."}',
-    '4. {"type":"ultimate","target":{"row":R,"col":C},"reason":"..."}',
-    '5. {"type":"reload","reason":"..."}',
-    '6. {"type":"wait","reason":"..."}',
-    `Every reply needs "reason": a short public single-line string of 1-${MAX_PUBLIC_REASON_CODE_POINTS} Unicode code points suitable for a public match log.`,
+    '3. {"type":"reload","reason":"..."}',
+    '4. {"type":"wait","reason":"..."}',
+    `Every reply needs "reason": a short public single-line string of 1-${MAX_REASON_CODE_POINTS} Unicode code points suitable for a public match log.`,
     "Do not include hidden reasoning, private analysis, or chain-of-thought; only that short public reason.",
     'The action "abstain" is not submittable; use {"type":"wait","reason":"..."} to pass.',
-    "Unsupported action types, unsupported action shapes, missing required fields, malformed coordinates, or extra fields are rejected as malformed and never become a legal action.",
+    'Unsupported action types (including "shield" and "ultimate" in this version), unsupported action shapes, missing required fields, malformed coordinates, or extra fields are rejected as malformed and never become a legal action.',
   ];
 }
 
@@ -209,10 +230,17 @@ function renderFeedback(feedback: LastRoundFeedback | null): readonly string[] {
  */
 export function buildDecisionPrompt(input: DecisionPromptInput): string {
   const { observation, rules, feedback } = input;
-  if (feedback !== null && feedback.viewerId !== observation.actorId) {
-    throw new Error(
-      `Feedback viewer ${feedback.viewerId} does not match actor ${observation.actorId}`,
-    );
+  if (feedback !== null) {
+    if (feedback.viewerId !== observation.actorId) {
+      throw new Error(
+        `Feedback viewer ${feedback.viewerId} does not match actor ${observation.actorId}`,
+      );
+    }
+    if (feedback.round !== observation.round) {
+      throw new Error(
+        `Feedback round ${feedback.round} does not match observation round ${observation.round}`,
+      );
+    }
   }
 
   const lines: string[] = [
