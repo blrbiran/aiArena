@@ -1,5 +1,6 @@
 import { ILLEGAL_PRECEDENCE } from "./actions.ts";
 import type { IllegalReason } from "./actions.ts";
+import { ray } from "./geometry.ts";
 import type { Coord, GameEvent } from "./types.ts";
 
 export interface PublicActorView {
@@ -135,8 +136,24 @@ function pushEntry(entries: FeedbackEntry[], entry: FeedbackEntry): void {
   entries.push(Object.freeze(entry));
 }
 
+function rayFullyVisible(
+  from: Coord,
+  to: Coord,
+  visibleCellKeys: ReadonlySet<string>,
+): boolean {
+  for (const group of ray(from, to)) {
+    for (const cell of group.cells) {
+      if (!visibleCellKeys.has(coordKey(cell))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function ownShotEntry(
   event: GameEvent,
+  viewerPosition: Coord | null,
   visibleCellKeys: ReadonlySet<string>,
   publicActorIds: ReadonlySet<string>,
 ): FeedbackEntry | null {
@@ -144,7 +161,13 @@ function ownShotEntry(
   if (target === null) {
     return null;
   }
-  if (!visibleCellKeys.has(coordKey(target))) {
+  // Visibility is decided by the shared ray over all traversed/tie cells
+  // from the trusted round-start viewer position, never by the truncated
+  // actual event path and never by the hidden real outcome.
+  if (
+    viewerPosition === null ||
+    !rayFullyVisible(viewerPosition, target, visibleCellKeys)
+  ) {
     return Object.freeze({
       kind: "ownAction",
       action: "fire",
@@ -270,8 +293,18 @@ export function projectLastRoundFeedback(
     visibleCellKeys.add(coordKey(visibleCell));
   }
   const publicActorIds = new Set<string>();
+  let viewerPosition: Coord | null = null;
   for (const publicActor of input.before.visibleActors) {
     publicActorIds.add(publicActor.id);
+    if (publicActor.id === viewerId && viewerPosition === null) {
+      viewerPosition = readCoord(publicActor.position);
+    }
+  }
+  const afterDeadActorIds = new Set<string>();
+  for (const publicActor of input.after.visibleActors) {
+    if (publicActor.alive === false) {
+      afterDeadActorIds.add(publicActor.id);
+    }
   }
 
   const entries: FeedbackEntry[] = [];
@@ -320,6 +353,7 @@ export function projectLastRoundFeedback(
       } else if (event.type === "shot") {
         const entry = ownShotEntry(
           event,
+          viewerPosition,
           visibleCellKeys,
           publicActorIds,
         );
@@ -349,7 +383,15 @@ export function projectLastRoundFeedback(
       continue;
     }
 
-    if (actorId === null || !publicActorIds.has(actorId)) {
+    const isPublicBefore =
+      actorId !== null && publicActorIds.has(actorId);
+    const isPubliclyDeadAfter =
+      actorId !== null && afterDeadActorIds.has(actorId);
+    if (
+      actorId === null ||
+      (!isPublicBefore &&
+        !(event.type === "elimination" && isPubliclyDeadAfter))
+    ) {
       continue;
     }
     if (event.type === "move") {
@@ -379,28 +421,16 @@ export function projectLastRoundFeedback(
         action: "fire",
         target,
       });
-    } else if (
-      event.type === "reload" ||
-      event.type === "wait" ||
-      event.type === "abstain"
-    ) {
+    } else if (event.type === "reload") {
       pushEntry(entries, {
         kind: "otherAction",
         actorId,
-        action: event.type,
+        action: "reload",
       });
-    } else if (event.type === "illegal") {
-      const reason = readIllegalReason(event.reason);
-      if (reason !== null) {
-        pushEntry(entries, {
-          kind: "otherAction",
-          actorId,
-          action: "illegal",
-          reason,
-        });
-      }
     } else if (event.type === "elimination") {
-      pushEntry(entries, { kind: "otherEliminated", actorId });
+      if (isPubliclyDeadAfter) {
+        pushEntry(entries, { kind: "otherEliminated", actorId });
+      }
     }
   }
 

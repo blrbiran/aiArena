@@ -730,3 +730,309 @@ test("round-feedback helper is pure and freezes its projection", () => {
   assert.ok(Object.isFrozen(first.entries));
   assert.ok(first.entries.every((entry) => Object.isFrozen(entry)));
 });
+
+test("R15 privacy: hidden traversed/tie cells force own shot unknown regardless of hidden outcome", () => {
+  const rayCells = [cell(4, 4), cell(4, 6)];
+  const before = makeView({
+    cells: rayCells,
+    actors: [actor("A", 4, 4)],
+  });
+  const after = makeView({
+    cells: rayCells,
+    actors: [actor("A", 4, 4)],
+  });
+
+  const worlds: Array<{ name: string; events: GameEvent[] }> = [
+    {
+      name: "hidden-blocked",
+      events: [
+        {
+          type: "shot",
+          round: 2,
+          actorId: "A",
+          from: cell(4, 4),
+          target: cell(4, 6),
+          outcome: "blocked",
+          stopCell: cell(4, 5),
+          path: [cell(4, 4), cell(4, 5)],
+          rawDamage: 0,
+        },
+        roundEnd(2),
+      ],
+    },
+    {
+      name: "hidden-miss",
+      events: [
+        {
+          type: "shot",
+          round: 2,
+          actorId: "A",
+          from: cell(4, 4),
+          target: cell(4, 6),
+          outcome: "miss",
+          stopCell: cell(4, 6),
+          path: [cell(4, 4), cell(4, 6)],
+          rawDamage: 0,
+        },
+        roundEnd(2),
+      ],
+    },
+    {
+      name: "hidden-hit",
+      events: [
+        {
+          type: "shot",
+          round: 2,
+          actorId: "A",
+          from: cell(4, 4),
+          target: cell(4, 6),
+          outcome: "hit",
+          hitPlayerId: "C",
+          stopCell: cell(4, 5),
+          path: [cell(4, 4), cell(4, 5)],
+          rawDamage: 40,
+        },
+        {
+          type: "damage",
+          round: 2,
+          sourceId: "A",
+          targetId: "C",
+          rawDamage: 40,
+          amount: 40,
+          hpBefore: 100,
+          hpAfter: 60,
+        },
+        roundEnd(2),
+      ],
+    },
+  ];
+
+  const expected = [
+    {
+      kind: "ownAction",
+      action: "fire",
+      target: { row: 4, col: 6 },
+      outcome: "unknown",
+    },
+  ];
+  const renderings: string[] = [];
+  for (const world of worlds) {
+    const feedback = project({
+      viewerId: "A",
+      events: world.events,
+      before,
+      after,
+    });
+    assert.deepEqual(
+      feedback.entries,
+      expected,
+      `${world.name} must not reveal the hidden intermediary`,
+    );
+    renderings.push(renderLastRoundFeedback(feedback));
+  }
+  assert.equal(renderings[0], renderings[1]);
+  assert.equal(renderings[1], renderings[2]);
+  for (const secret of ["C", "60", "hitPlayerId", "blockedAt", "rawDamage", "path"]) {
+    assert.ok(!renderings[0].includes(secret));
+  }
+
+  // Even when the diagonal target cell is visible, a hidden tie cell makes
+  // the whole supercover ray unknown.
+  const diagonalBefore = makeView({
+    cells: [cell(4, 4), cell(5, 5), cell(6, 6)],
+    actors: [actor("A", 4, 4)],
+  });
+  const diagonal = project({
+    viewerId: "A",
+    events: [
+      {
+        type: "shot",
+        round: 2,
+        actorId: "A",
+        from: cell(4, 4),
+        target: cell(6, 6),
+        outcome: "miss",
+        stopCell: cell(6, 6),
+        path: [cell(4, 4), cell(5, 5), cell(6, 6)],
+        rawDamage: 0,
+      },
+      roundEnd(2),
+    ],
+    before: diagonalBefore,
+    after: diagonalBefore,
+  });
+  assert.deepEqual(diagonal.entries, [
+    {
+      kind: "ownAction",
+      action: "fire",
+      target: { row: 6, col: 6 },
+      outcome: "unknown",
+    },
+  ]);
+});
+
+test("R15 privacy: visible other actor's hidden illegal/wait/abstain are not announced", () => {
+  const before = makeView({
+    actors: [actor("A", 4, 4), actor("B", 4, 6)],
+  });
+  const after = makeView({
+    actors: [actor("A", 4, 4), actor("B", 4, 6)],
+  });
+  const commonOwnMove: GameEvent = {
+    type: "move",
+    round: 2,
+    actorId: "A",
+    from: cell(4, 4),
+    attempted: cell(4, 5),
+    to: cell(4, 5),
+    outcome: "moved",
+  };
+  const worlds: GameEvent[][] = [
+    [
+      commonOwnMove,
+      {
+        type: "illegal",
+        round: 2,
+        actorId: "B",
+        reason: "no_energy",
+        penalty: 0,
+        hpBefore: 100,
+        hpAfter: 100,
+      },
+      roundEnd(2),
+    ],
+    [
+      commonOwnMove,
+      { type: "wait", round: 2, actorId: "B", charge: 0 },
+      roundEnd(2),
+    ],
+    [commonOwnMove, { type: "abstain", round: 2, actorId: "B" }, roundEnd(2)],
+  ];
+  const expected = [
+    {
+      kind: "ownAction",
+      action: "move",
+      outcome: "moved",
+      to: { row: 4, col: 5 },
+    },
+  ];
+  const renderings: string[] = [];
+  for (const events of worlds) {
+    const feedback = project({
+      viewerId: "A",
+      events,
+      before,
+      after,
+    });
+    assert.deepEqual(feedback.entries, expected);
+    renderings.push(renderLastRoundFeedback(feedback));
+  }
+  assert.equal(renderings[0], renderings[1]);
+  assert.equal(renderings[1], renderings[2]);
+  for (const secret of ["B", "no_energy", "illegal", "wait", "abstain"]) {
+    assert.ok(!renderings[0].includes(secret));
+  }
+
+  const reloadWorld = project({
+    viewerId: "A",
+    events: [
+      commonOwnMove,
+      {
+        type: "reload",
+        round: 2,
+        actorId: "B",
+        ammoBefore: 1,
+        ammoAfter: 2,
+        reloadingBefore: true,
+        reloadingAfter: false,
+        reloadRemainingBefore: 1,
+        reloadRemainingAfter: 0,
+        completed: true,
+      },
+      roundEnd(2),
+    ],
+    before,
+    after,
+  });
+  assert.deepEqual(reloadWorld.entries, [
+    {
+      kind: "ownAction",
+      action: "move",
+      outcome: "moved",
+      to: { row: 4, col: 5 },
+    },
+    { kind: "otherAction", actorId: "B", action: "reload" },
+  ]);
+});
+
+test("R15 privacy: another actor's elimination is announced only when publicly observable", () => {
+  const before = makeView({
+    actors: [actor("A", 4, 4), actor("B", 4, 6)],
+  });
+  const afterAlive = makeView({
+    actors: [actor("A", 4, 4), actor("B", 4, 6, true)],
+  });
+  const afterDead = makeView({
+    actors: [actor("A", 4, 4), actor("B", 4, 6, false)],
+  });
+  const afterHidden = makeView({ actors: [actor("A", 4, 4)] });
+  const ownWait: GameEvent = {
+    type: "wait",
+    round: 2,
+    actorId: "A",
+    charge: 0,
+  };
+  const rawElimination: GameEvent = {
+    type: "elimination",
+    round: 2,
+    actorId: "B",
+    cause: "shot",
+    hp: 0,
+  };
+  const expectedOwnWait = [
+    { kind: "ownAction", action: "wait", charge: 0 },
+  ];
+
+  // Same observable after-view: raw hidden elimination must not change bytes.
+  const noEvent = project({
+    viewerId: "A",
+    events: [ownWait, roundEnd(2)],
+    before,
+    after: afterAlive,
+  });
+  const rawWhileAlive = project({
+    viewerId: "A",
+    events: [ownWait, rawElimination, roundEnd(2)],
+    before,
+    after: afterAlive,
+  });
+  assert.deepEqual(noEvent.entries, expectedOwnWait);
+  assert.deepEqual(rawWhileAlive.entries, expectedOwnWait);
+  assert.equal(
+    renderLastRoundFeedback(rawWhileAlive),
+    renderLastRoundFeedback(noEvent),
+  );
+
+  const rawWhileHidden = project({
+    viewerId: "A",
+    events: [ownWait, rawElimination, roundEnd(2)],
+    before,
+    after: afterHidden,
+  });
+  assert.deepEqual(rawWhileHidden.entries, expectedOwnWait);
+
+  const observable = project({
+    viewerId: "A",
+    events: [ownWait, rawElimination, roundEnd(2)],
+    before,
+    after: afterDead,
+  });
+  assert.deepEqual(observable.entries, [
+    ...expectedOwnWait,
+    { kind: "otherEliminated", actorId: "B" },
+  ]);
+  const bytes = renderLastRoundFeedback(observable);
+  assert.ok(!bytes.includes("cause"));
+  assert.ok(!bytes.includes("shot"));
+  assert.ok(!bytes.includes("hp"));
+});
