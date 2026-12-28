@@ -4,7 +4,9 @@ import { createInitialState } from "../../src/board.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
   buildReplay,
+  deriveHeadingAnimationMs,
   deriveRoundDetails,
+  frameHasHeadingChange,
   type ArenaFrame,
   type ReplayModel,
   type ReplayRound,
@@ -60,19 +62,47 @@ function makePreviewFrame(): ArenaFrame {
   };
 }
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
 function ArenaCanvas({
   frame,
   label,
+  animateHeadings,
+  rotationDurationMs,
 }: {
   readonly frame: ArenaFrame;
   readonly label: string;
+  readonly animateHeadings: boolean;
+  readonly rotationDurationMs: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const frameRef = useRef(frame);
-  frameRef.current = frame;
-  const drawRef = useRef<() => void>(() => {});
+  const displayFrameRef = useRef<ArenaFrame>(frame);
+  const rotationDurationRef = useRef(rotationDurationMs);
+  rotationDurationRef.current = rotationDurationMs;
+  const rafRef = useRef<number | null>(null);
 
-  drawRef.current = () => {
+  const paintRef = useRef<(nextFrame: ArenaFrame) => void>(() => {});
+  paintRef.current = (nextFrame: ArenaFrame) => {
+    const canvas = canvasRef.current;
+    if (canvas === null) {
+      return;
+    }
+    displayFrameRef.current = nextFrame;
+    drawArena(canvas, nextFrame);
+  };
+
+  const syncAndPaintRef = useRef<() => void>(() => {});
+  syncAndPaintRef.current = () => {
     const canvas = canvasRef.current;
     if (canvas === null) {
       return;
@@ -82,7 +112,7 @@ function ArenaCanvas({
     const cssHeight = rect.height > 0 ? rect.height : canvas.clientHeight;
     const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio;
     syncCanvasBackingStore(canvas, cssWidth, cssHeight, dpr);
-    drawArena(canvas, frameRef.current);
+    paintRef.current(displayFrameRef.current);
   };
 
   useEffect(() => {
@@ -90,7 +120,7 @@ function ArenaCanvas({
     if (canvas === null) {
       return;
     }
-    const render = () => drawRef.current();
+    const render = () => syncAndPaintRef.current();
     let disposed = false;
     let mediaQuery: MediaQueryList | null = null;
 
@@ -122,12 +152,73 @@ function ArenaCanvas({
       observer?.disconnect();
       window.removeEventListener("resize", render);
       mediaQuery?.removeEventListener("change", handleDprChange);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
     };
   }, []);
 
   useEffect(() => {
-    drawRef.current();
-  }, [frame]);
+    const canvas = canvasRef.current;
+    if (canvas === null) {
+      return;
+    }
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const duration = rotationDurationRef.current;
+    const shouldAnimate =
+      animateHeadings &&
+      duration > 0 &&
+      !prefersReducedMotion() &&
+      frameHasHeadingChange(frame);
+    if (!shouldAnimate) {
+      displayFrameRef.current = frame;
+      syncAndPaintRef.current();
+      return;
+    }
+
+    // Size the backing store once before the rotation; animation frames only
+    // repaint with drawArena and never resize/reset the canvas.
+    const rect = canvas.getBoundingClientRect();
+    const cssWidth = rect.width > 0 ? rect.width : canvas.clientWidth;
+    const cssHeight = rect.height > 0 ? rect.height : canvas.clientHeight;
+    const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio;
+    syncCanvasBackingStore(canvas, cssWidth, cssHeight, dpr);
+
+    const startTime = performance.now();
+    let disposed = false;
+    paintRef.current({ ...frame, rotationProgress: 0 });
+
+    const step = (now: number) => {
+      if (disposed) {
+        return;
+      }
+      const elapsed = Math.max(0, now - startTime);
+      const raw = duration <= 0 ? 1 : Math.min(1, elapsed / duration);
+      if (raw >= 1) {
+        rafRef.current = null;
+        paintRef.current(frame);
+        return;
+      }
+      paintRef.current({
+        ...frame,
+        rotationProgress: easeOutCubic(raw),
+      });
+      rafRef.current = window.requestAnimationFrame(step);
+    };
+    rafRef.current = window.requestAnimationFrame(step);
+
+    return () => {
+      disposed = true;
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [frame, animateHeadings]);
 
   return (
     <div className="canvas-bezel">
@@ -679,6 +770,7 @@ export function App() {
     : tr("boardAriaReady", {
         players: currentFrame.state.players.length,
       });
+  const rotationDurationMs = deriveHeadingAnimationMs(900 / speed);
 
   return (
     <div className="app-shell">
@@ -750,7 +842,12 @@ export function App() {
               </div>
             </div>
 
-            <ArenaCanvas frame={currentFrame} label={boardLabel} />
+            <ArenaCanvas
+              frame={currentFrame}
+              label={boardLabel}
+              animateHeadings={playing && page === "play"}
+              rotationDurationMs={rotationDurationMs}
+            />
 
             {isReplay ? (
               <div
