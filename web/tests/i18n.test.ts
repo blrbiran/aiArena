@@ -14,13 +14,13 @@ import {
   t,
 } from "../src/i18n.ts";
 
-test("language defaults to English without preference and follows stored/browser preference", () => {
+test("language always defaults to English unless an explicit stored choice exists", () => {
   assert.equal(resolveInitialLanguage(), "en");
   assert.equal(resolveInitialLanguage({}), "en");
   assert.equal(resolveInitialLanguage({ browserLanguage: "en-US" }), "en");
   assert.equal(resolveInitialLanguage({ browserLanguage: undefined }), "en");
-  assert.equal(resolveInitialLanguage({ browserLanguage: "zh-CN" }), "zh-CN");
-  assert.equal(resolveInitialLanguage({ browserLanguage: "zh-Hans" }), "zh-CN");
+  assert.equal(resolveInitialLanguage({ browserLanguage: "zh-CN" }), "en");
+  assert.equal(resolveInitialLanguage({ browserLanguage: "zh-Hans" }), "en");
   assert.equal(
     resolveInitialLanguage({ stored: "en", browserLanguage: "zh-CN" }),
     "en",
@@ -30,7 +30,11 @@ test("language defaults to English without preference and follows stored/browser
     "zh-CN",
   );
   assert.equal(
-    resolveInitialLanguage({ stored: "fr", browserLanguage: "en-US" }),
+    resolveInitialLanguage({ stored: "zh-CN", browserLanguage: "zh-CN" }),
+    "zh-CN",
+  );
+  assert.equal(
+    resolveInitialLanguage({ stored: "fr", browserLanguage: "zh-CN" }),
     "en",
   );
   assert.equal(otherLanguage("en"), "zh-CN");

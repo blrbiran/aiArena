@@ -582,8 +582,6 @@ export function App() {
   const [language, setLanguage] = useState<Language>(() =>
     resolveInitialLanguage({
       stored: readStoredLanguage(getBrowserStorage()),
-      browserLanguage:
-        typeof navigator === "undefined" ? undefined : navigator.language,
     }),
   );
   const tr = translator(language);

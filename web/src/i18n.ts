@@ -355,17 +355,11 @@ function isLanguage(value: unknown): value is Language {
 
 export function resolveInitialLanguage(options?: {
   readonly stored?: unknown;
+  // Browser language is intentionally ignored: first visit is always English.
   readonly browserLanguage?: string | null;
 }): Language {
   const stored = options?.stored;
-  if (isLanguage(stored)) {
-    return stored;
-  }
-  const browser = options?.browserLanguage;
-  if (typeof browser === "string" && browser.toLowerCase().startsWith("zh")) {
-    return "zh-CN";
-  }
-  return "en";
+  return isLanguage(stored) ? stored : "en";
 }
 
 interface StorageReader {
