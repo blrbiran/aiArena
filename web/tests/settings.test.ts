@@ -11,6 +11,51 @@ import {
   updateSettings,
 } from "../src/settings.ts";
 
+test("web defaults mirror one normalizeRuleset default object", () => {
+  const effective = normalizeRuleset();
+  assert.equal(DEFAULT_WEB_SETTINGS.seed, 42);
+  assert.equal(DEFAULT_WEB_SETTINGS.playerCount, 4);
+  assert.equal(DEFAULT_WEB_SETTINGS.boardSize, 19);
+  assert.equal(DEFAULT_WEB_SETTINGS.minSpawnDistance, 6);
+  assert.equal(DEFAULT_WEB_SETTINGS.maxRounds, 60);
+
+  assert.equal(DEFAULT_WEB_SETTINGS.boardSize, effective.boardSize);
+  assert.equal(
+    DEFAULT_WEB_SETTINGS.obstacleDensityPercent,
+    effective.map.obstacleDensityBps / 100,
+  );
+  assert.equal(
+    DEFAULT_WEB_SETTINGS.minSpawnDistance,
+    effective.map.minSpawnDistance,
+  );
+  assert.equal(DEFAULT_WEB_SETTINGS.maxRounds, effective.maxRounds);
+  assert.equal(DEFAULT_WEB_SETTINGS.hpMax, effective.hp.max);
+  assert.equal(DEFAULT_WEB_SETTINGS.hpStarting, effective.hp.starting);
+  assert.equal(DEFAULT_WEB_SETTINGS.energyMax, effective.energy.max);
+  assert.equal(DEFAULT_WEB_SETTINGS.energyStarting, effective.energy.starting);
+  assert.equal(DEFAULT_WEB_SETTINGS.fireCost, effective.energy.fireCost);
+  assert.equal(DEFAULT_WEB_SETTINGS.waitCharge, effective.energy.waitCharge);
+  assert.equal(DEFAULT_WEB_SETTINGS.ammoMax, effective.ammo.max);
+  assert.equal(DEFAULT_WEB_SETTINGS.ammoStarting, effective.ammo.starting);
+  assert.equal(DEFAULT_WEB_SETTINGS.reloadEvery, effective.ammo.reloadEvery);
+  assert.equal(DEFAULT_WEB_SETTINGS.reloadRounds, effective.ammo.reloadRounds);
+  assert.equal(DEFAULT_WEB_SETTINGS.damageRange, effective.damage.range);
+  assert.equal(
+    DEFAULT_WEB_SETTINGS.collisionDamageHp,
+    effective.movement.collisionDamageHp,
+  );
+  assert.equal(
+    DEFAULT_WEB_SETTINGS.illegalPenaltyHp,
+    effective.illegal.penaltyHp,
+  );
+  assert.equal(DEFAULT_WEB_SETTINGS.illegalMinHp, effective.illegal.minHp);
+
+  assert.deepEqual(
+    normalizeRuleset(settingsToRulesInput(DEFAULT_WEB_SETTINGS)),
+    effective,
+  );
+});
+
 test("default web settings build a valid deterministic game config", () => {
   const config = buildGameConfig(DEFAULT_WEB_SETTINGS);
   assert.equal(config.seed, DEFAULT_WEB_SETTINGS.seed);

@@ -52,30 +52,32 @@ export const NOT_AVAILABLE_KNOBS: readonly NotAvailableKnob[] = [
   },
 ];
 
+export const EFFECTIVE_DEFAULT_RULES = normalizeRuleset();
+
 export const EFFECTIVE_DEFAULT_OBSTACLE_DENSITY_PERCENT =
-  normalizeRuleset().map.obstacleDensityBps / 100;
+  EFFECTIVE_DEFAULT_RULES.map.obstacleDensityBps / 100;
 
 export const DEFAULT_WEB_SETTINGS: Readonly<WebGameSettings> = Object.freeze({
   seed: 42,
   playerCount: 4,
-  boardSize: 9,
+  boardSize: EFFECTIVE_DEFAULT_RULES.boardSize,
   obstacleDensityPercent: EFFECTIVE_DEFAULT_OBSTACLE_DENSITY_PERCENT,
-  minSpawnDistance: 2,
-  maxRounds: 24,
-  hpMax: 100,
-  hpStarting: 100,
-  energyMax: 2,
-  energyStarting: 2,
-  fireCost: 0,
-  waitCharge: 0,
-  ammoMax: 2,
-  ammoStarting: 2,
-  reloadEvery: 2,
-  reloadRounds: 1,
-  damageRange: 6,
-  collisionDamageHp: 5,
-  illegalPenaltyHp: 5,
-  illegalMinHp: 1,
+  minSpawnDistance: EFFECTIVE_DEFAULT_RULES.map.minSpawnDistance,
+  maxRounds: EFFECTIVE_DEFAULT_RULES.maxRounds,
+  hpMax: EFFECTIVE_DEFAULT_RULES.hp.max,
+  hpStarting: EFFECTIVE_DEFAULT_RULES.hp.starting,
+  energyMax: EFFECTIVE_DEFAULT_RULES.energy.max,
+  energyStarting: EFFECTIVE_DEFAULT_RULES.energy.starting,
+  fireCost: EFFECTIVE_DEFAULT_RULES.energy.fireCost,
+  waitCharge: EFFECTIVE_DEFAULT_RULES.energy.waitCharge,
+  ammoMax: EFFECTIVE_DEFAULT_RULES.ammo.max,
+  ammoStarting: EFFECTIVE_DEFAULT_RULES.ammo.starting,
+  reloadEvery: EFFECTIVE_DEFAULT_RULES.ammo.reloadEvery,
+  reloadRounds: EFFECTIVE_DEFAULT_RULES.ammo.reloadRounds,
+  damageRange: EFFECTIVE_DEFAULT_RULES.damage.range,
+  collisionDamageHp: EFFECTIVE_DEFAULT_RULES.movement.collisionDamageHp,
+  illegalPenaltyHp: EFFECTIVE_DEFAULT_RULES.illegal.penaltyHp,
+  illegalMinHp: EFFECTIVE_DEFAULT_RULES.illegal.minHp,
 });
 
 export function updateSettings(
