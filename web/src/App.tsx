@@ -8,7 +8,7 @@ import {
   type ReplayModel,
   type ReplayRound,
 } from "./arena-frame.ts";
-import { drawArena, hasRealArenaRenderer } from "./arena-renderer.ts";
+import { drawArena } from "./arena-canvas.ts";
 import {
   DEFAULT_WEB_SETTINGS,
   NOT_AVAILABLE_KNOBS,
@@ -724,11 +724,7 @@ export function App() {
       )}
 
       <footer className="site-foot">
-        <span>
-          {hasRealArenaRenderer
-            ? "Canvas renderer active"
-            : "Built-in canvas preview"}
-        </span>
+        <span>Q-style canvas renderer</span>
         <span>Deterministic local simulate · no provider or network calls</span>
       </footer>
     </div>
