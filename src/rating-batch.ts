@@ -18,7 +18,14 @@ const LOG_LIMITATIONS = Object.freeze([
   "ai-arena-game-log/1 records parsed actions only, so parse failures are not separately available (reported as null).",
   "Timeout and missing-response fallbacks are not separately encoded; abstain events are reported raw and timeouts are null.",
   "Ratings are transparent win-rate and mean-place summaries; no Elo or Bradley-Terry ranking is forced.",
+  "ai-arena-game-log/1 does not record whether top candidates required a tie-break; tie-break counts are marked unavailable.",
 ]);
+
+export const MIN_INDEPENDENT_SEED_BLOCKS = 5;
+export const TRAJECTORY_FINGERPRINT_METHOD =
+  "complete-observable-action-trajectory-ignoring-public-reasons/v1";
+export const TIE_BREAK_UNAVAILABLE_REASON =
+  "ai-arena-game-log/1 does not record whether top candidates required a tie-break; replay ranking is a deterministic total order without a tie marker.";
 
 export interface ParticipantIdentity {
   readonly kind: "script" | "model";
@@ -131,16 +138,59 @@ export interface ParticipantSummary {
   readonly uncertainty: Readonly<{
     readonly winRate: ConfidenceInterval;
     readonly meanPlace: ConfidenceInterval;
+    readonly degenerate: boolean;
   }>;
 }
+
+export interface SeedBlockTrajectoryMatch {
+  readonly matchId: string;
+  readonly trajectoryHash: string;
+}
+
+export interface SeedBlockTrajectoryDiagnostic {
+  readonly seed: number;
+  readonly matchesPlayed: number;
+  readonly comparable: boolean;
+  readonly distinctTrajectories: number;
+  readonly trajectoryDifferentiating: boolean;
+  readonly matches: readonly SeedBlockTrajectoryMatch[];
+}
+
+export interface SwapTrajectoryDiagnostics {
+  readonly method: typeof TRAJECTORY_FINGERPRINT_METHOD;
+  readonly minIndependentSeedBlocks: number;
+  readonly independentSeedBlocks: number;
+  readonly comparableSeedBlocks: number;
+  readonly trajectoryDifferentiatingSeedBlocks: number;
+  readonly blocks: readonly SeedBlockTrajectoryDiagnostic[];
+}
+
+export interface RoundCapDiagnostic {
+  readonly status: "available";
+  readonly matches: number;
+  readonly cappedMatches: number;
+  readonly rate: number;
+}
+
+export interface TieBreakDiagnostic {
+  readonly status: "unavailable";
+  readonly count: null;
+  readonly reason: string;
+}
+
+export type EvidenceStatus = "insufficient_evidence" | "sufficient_evidence";
 
 export interface ConditionSummary {
   readonly conditionId: string;
   readonly condition: BatchCondition;
   readonly evidenceKind: "script" | "real-model";
   readonly ratingMethod: typeof RATING_METHOD_TRANSPARENT;
+  readonly status: EvidenceStatus;
+  readonly undecided: boolean;
+  readonly caveat: string | null;
   readonly games: number;
   readonly seedBlocks: number;
+  readonly roundCapRate: number;
   readonly participants: readonly ParticipantSummary[];
   readonly totals: Readonly<{
     readonly illegalActions: number;
@@ -148,11 +198,17 @@ export interface ConditionSummary {
     readonly parseFailures: null;
     readonly timeouts: null;
   }>;
+  readonly diagnostics: Readonly<{
+    readonly swapTrajectory: SwapTrajectoryDiagnostics;
+    readonly roundCap: RoundCapDiagnostic;
+    readonly ties: TieBreakDiagnostic;
+  }>;
   readonly uncertainty: Readonly<{
     readonly method: "seed-block-bootstrap";
     readonly confidenceLevel: 0.95;
     readonly resamples: number;
     readonly seed: number;
+    readonly degenerateIntervals: boolean;
   }>;
   readonly logLimitations: readonly string[];
 }
@@ -605,6 +661,8 @@ interface LogFacts {
   readonly playerCount: number;
   readonly rulesetHash: string;
   readonly engine: string;
+  readonly maxRounds: number;
+  readonly trajectoryHash: string;
   readonly illegalByActor: ReadonlyMap<string, number>;
   readonly abstainsByActor: ReadonlyMap<string, number>;
 }
@@ -612,14 +670,42 @@ interface LogFacts {
 function parseVerifiedLogFacts(rawLog: string): LogFacts {
   const lines = rawLog.slice(0, -1).split("\n");
   const header = JSON.parse(lines[0]) as Record<string, unknown>;
+  const rules = header.rules;
+  const maxRounds =
+    isRecord(rules) && typeof rules.maxRounds === "number"
+      ? rules.maxRounds
+      : null;
+  if (maxRounds === null) {
+    throw new Error("verified log header is missing rules.maxRounds");
+  }
   const illegalByActor = new Map<string, number>();
   const abstainsByActor = new Map<string, number>();
+  const trajectoryRounds: unknown[] = [];
   for (let index = 1; index < lines.length; index += 1) {
     const round = JSON.parse(lines[index]) as Record<string, unknown>;
     const events = round.events;
     if (!Array.isArray(events)) {
       throw new Error("verified log round is missing events");
     }
+    const decisions = Array.isArray(round.decisions) ? round.decisions : [];
+    const projectedDecisions = decisions
+      .map((decision) => {
+        const record = isRecord(decision) ? decision : {};
+        return {
+          actorId: record.actorId,
+          action: record.action,
+        };
+      })
+      .sort((a, b) => {
+        const left = String(a.actorId);
+        const right = String(b.actorId);
+        return left < right ? -1 : left > right ? 1 : 0;
+      });
+    trajectoryRounds.push({
+      round: round.round,
+      decisions: projectedDecisions,
+      events,
+    });
     for (const event of events) {
       if (!isRecord(event)) {
         continue;
@@ -646,6 +732,8 @@ function parseVerifiedLogFacts(rawLog: string): LogFacts {
     playerCount: header.playerCount as number,
     rulesetHash: header.rulesetHash as string,
     engine: header.engine as string,
+    maxRounds,
+    trajectoryHash: hashCanonicalState(trajectoryRounds),
     illegalByActor,
     abstainsByActor,
   };
@@ -819,6 +907,8 @@ function summarizeRun(
   for (const participant of run.manifest.participants) {
     accumulator.statsByParticipant.set(participant.participantKey, newStats());
   }
+  const trajectoryBySeed = new Map<number, SeedBlockTrajectoryMatch[]>();
+  let cappedMatches = 0;
 
   const seenMatchIds = new Set<string>();
   for (const entry of run.logs) {
@@ -859,6 +949,21 @@ function summarizeRun(
         `log header for match ${entry.matchId} does not match condition ${conditionId}`,
       );
     }
+    const aliveAtEnd = report.finalState.players.filter(
+      (player) => player.alive,
+    ).length;
+    if (report.finalState.round >= facts.maxRounds && aliveAtEnd > 1) {
+      cappedMatches += 1;
+    }
+    const seedTrajectories =
+      trajectoryBySeed.get(match.seed) ?? [];
+    seedTrajectories.push(
+      Object.freeze({
+        matchId: entry.matchId,
+        trajectoryHash: facts.trajectoryHash,
+      }),
+    );
+    trajectoryBySeed.set(match.seed, seedTrajectories);
 
     const actorToSlot = new Map<string, PlannedSlot>();
     for (const slot of match.slots) {
@@ -969,6 +1074,7 @@ function summarizeRun(
 
   let totalIllegal = 0;
   let totalAbstains = 0;
+  let degenerateIntervals = false;
   const totalGames = matchesById.size;
   const participantSummaries: ParticipantSummary[] = [];
   for (const participant of run.manifest.participants) {
@@ -980,6 +1086,20 @@ function summarizeRun(
     }
     totalIllegal += stats.illegalActions;
     totalAbstains += stats.abstains;
+    const winRateInterval = interval(
+      winRateSamples.get(participant.participantKey) ?? [],
+    );
+    const meanPlaceInterval = interval(
+      meanPlaceSamples.get(participant.participantKey) ?? [],
+    );
+    const degenerate =
+      winRateInterval.low !== null &&
+      winRateInterval.low === winRateInterval.high &&
+      meanPlaceInterval.low !== null &&
+      meanPlaceInterval.low === meanPlaceInterval.high;
+    if (degenerate) {
+      degenerateIntervals = true;
+    }
     participantSummaries.push(
       Object.freeze({
         participantKey: participant.participantKey,
@@ -994,24 +1114,90 @@ function summarizeRun(
         parseFailures: null,
         timeouts: null,
         uncertainty: Object.freeze({
-          winRate: interval(
-            winRateSamples.get(participant.participantKey) ?? [],
-          ),
-          meanPlace: interval(
-            meanPlaceSamples.get(participant.participantKey) ?? [],
-          ),
+          winRate: winRateInterval,
+          meanPlace: meanPlaceInterval,
+          degenerate,
         }),
       }),
     );
   }
+
+  const swapBlocks: SeedBlockTrajectoryDiagnostic[] = condition.seedList.map(
+    (seed) => {
+      const matches = Object.freeze([
+        ...(trajectoryBySeed.get(seed) ?? []),
+      ]);
+      const distinctTrajectories = new Set(
+        matches.map((entry) => entry.trajectoryHash),
+      ).size;
+      const matchesPlayed = matches.length;
+      return Object.freeze({
+        seed,
+        matchesPlayed,
+        comparable: matchesPlayed >= 2,
+        distinctTrajectories,
+        trajectoryDifferentiating:
+          matchesPlayed >= 2 && distinctTrajectories > 1,
+        matches,
+      });
+    },
+  );
+  const comparableSeedBlocks = swapBlocks.filter(
+    (block) => block.comparable,
+  ).length;
+  const differentiatingSeedBlocks = swapBlocks.filter(
+    (block) => block.trajectoryDifferentiating,
+  ).length;
+  const independentSeedBlocks = swapBlocks.length;
+  const enoughIndependentBlocks =
+    independentSeedBlocks >= MIN_INDEPENDENT_SEED_BLOCKS;
+  const status: EvidenceStatus =
+    differentiatingSeedBlocks > 0 && enoughIndependentBlocks
+      ? "sufficient_evidence"
+      : "insufficient_evidence";
+  const caveatReasons: string[] = [];
+  if (status === "insufficient_evidence") {
+    if (differentiatingSeedBlocks === 0) {
+      caveatReasons.push(
+        `no seed block showed an observable action-trajectory difference after public reasons were removed (${comparableSeedBlocks} comparable block(s) checked)`,
+      );
+    } else {
+      caveatReasons.push(
+        `${differentiatingSeedBlocks} of ${independentSeedBlocks} seed blocks showed an observable trajectory difference`,
+      );
+    }
+    if (!enoughIndependentBlocks) {
+      caveatReasons.push(
+        `only ${independentSeedBlocks} independent seed block(s) were played (minimum ${MIN_INDEPENDENT_SEED_BLOCKS})`,
+      );
+    }
+    if (degenerateIntervals) {
+      caveatReasons.push("bootstrap intervals are degenerate in this sample");
+    }
+  } else if (degenerateIntervals) {
+    caveatReasons.push(
+      `observable trajectories differed in ${differentiatingSeedBlocks}/${independentSeedBlocks} seed blocks, but bootstrap intervals are degenerate in this sample and must not be read as certainty`,
+    );
+  }
+  const caveat =
+    caveatReasons.length === 0
+      ? null
+      : status === "insufficient_evidence"
+        ? `Insufficient evidence: ${caveatReasons.join("; ")}; intervals are descriptive only and do not force a ranking claim.`
+        : `${caveatReasons.join("; ")}; intervals are descriptive only.`;
+  const roundCapRate = totalGames === 0 ? 0 : cappedMatches / totalGames;
 
   return Object.freeze({
     conditionId,
     condition,
     evidenceKind: run.manifest.evidenceKind,
     ratingMethod: RATING_METHOD_TRANSPARENT,
+    status,
+    undecided: status === "insufficient_evidence",
+    caveat,
     games: totalGames,
     seedBlocks: blocks.length,
+    roundCapRate,
     participants: Object.freeze(participantSummaries),
     totals: Object.freeze({
       illegalActions: totalIllegal,
@@ -1019,11 +1205,33 @@ function summarizeRun(
       parseFailures: null,
       timeouts: null,
     }),
+    diagnostics: Object.freeze({
+      swapTrajectory: Object.freeze({
+        method: TRAJECTORY_FINGERPRINT_METHOD,
+        minIndependentSeedBlocks: MIN_INDEPENDENT_SEED_BLOCKS,
+        independentSeedBlocks,
+        comparableSeedBlocks,
+        trajectoryDifferentiatingSeedBlocks: differentiatingSeedBlocks,
+        blocks: Object.freeze(swapBlocks),
+      }),
+      roundCap: Object.freeze({
+        status: "available",
+        matches: totalGames,
+        cappedMatches,
+        rate: roundCapRate,
+      }),
+      ties: Object.freeze({
+        status: "unavailable",
+        count: null,
+        reason: TIE_BREAK_UNAVAILABLE_REASON,
+      }),
+    }),
     uncertainty: Object.freeze({
       method: "seed-block-bootstrap",
       confidenceLevel: 0.95,
       resamples: bootstrap.resamples,
       seed: bootstrap.seed,
+      degenerateIntervals,
     }),
     logLimitations: LOG_LIMITATIONS,
   });

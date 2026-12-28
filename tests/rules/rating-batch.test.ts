@@ -513,6 +513,9 @@ test("summary computes win rate, mean place, counts, and seed-block uncertainty 
   assert.equal(conditionSummary.totals.abstains, 0);
   assert.equal(conditionSummary.totals.parseFailures, null);
   assert.equal(conditionSummary.totals.timeouts, null);
+  assert.equal(conditionSummary.roundCapRate, 0);
+  assert.equal(conditionSummary.diagnostics.roundCap.cappedMatches, 0);
+  assert.equal(conditionSummary.diagnostics.ties.status, "unavailable");
 
   const alpha = conditionSummary.participants.find(
     (participant) => participant.participantKey === alphaKey,
@@ -571,6 +574,9 @@ test("abstain counts come from verified log events and unverified logs are rejec
   assert.equal(entry.games, 2);
   assert.equal(entry.totals.illegalActions, 0);
   assert.equal(entry.totals.abstains, 10);
+  assert.equal(entry.roundCapRate, 1);
+  assert.equal(entry.diagnostics.roundCap.cappedMatches, 2);
+  assert.equal(entry.status, "insufficient_evidence");
   for (const participant of entry.participants) {
     assert.equal(participant.games, 2);
     assert.equal(participant.abstains, 5);

@@ -15,6 +15,7 @@ import {
   summarizeRatingBatch,
   type BatchCondition,
   type BootstrapOptions,
+  type ConditionSummary,
   type ParticipantIdentity,
   type RatingBatchLogEntry,
   type RatingBatchManifest,
@@ -267,6 +268,11 @@ export interface ScriptBatchOutputDocument {
   readonly conditionId: string;
   readonly evidenceKind: "script";
   readonly ratingMethod: typeof RATING_METHOD_TRANSPARENT;
+  readonly status: ConditionSummary["status"];
+  readonly undecided: boolean;
+  readonly caveat: string | null;
+  readonly roundCapRate: number;
+  readonly diagnostics: ConditionSummary["diagnostics"];
   readonly bounds: Readonly<{
     readonly maxSeeds: number;
     readonly maxParticipants: number;
@@ -391,6 +397,11 @@ export function runScriptBatch(
     conditionId: plan.manifest.conditionId,
     evidenceKind: "script",
     ratingMethod: RATING_METHOD_TRANSPARENT,
+    status: conditionSummary.status,
+    undecided: conditionSummary.undecided,
+    caveat: conditionSummary.caveat,
+    roundCapRate: conditionSummary.roundCapRate,
+    diagnostics: conditionSummary.diagnostics,
     bounds: Object.freeze({
       maxSeeds: BATCH_LIMITS.maxSeeds,
       maxParticipants: BATCH_LIMITS.maxParticipants,
