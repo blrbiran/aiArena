@@ -124,18 +124,21 @@ function tryGenerateLayout(
   }
 
   const selected: Coord[] = [];
+  const acceptedDistanceMaps: number[][][] = [];
   for (const candidate of candidates) {
     if (selected.length === playerCount) {
       break;
     }
     if (selected.length === 0) {
       selected.push(candidate);
+      if (selected.length < playerCount) {
+        acceptedDistanceMaps.push(bfsDistances(grid, candidate));
+      }
       continue;
     }
-    const distances = bfsDistances(grid, candidate);
     let valid = true;
-    for (const existing of selected) {
-      const distance = distances[existing.row][existing.col];
+    for (const distances of acceptedDistanceMaps) {
+      const distance = distances[candidate.row][candidate.col];
       if (distance === -1 || distance < minSpawnDistance) {
         valid = false;
         break;
@@ -143,6 +146,9 @@ function tryGenerateLayout(
     }
     if (valid) {
       selected.push(candidate);
+      if (selected.length < playerCount) {
+        acceptedDistanceMaps.push(bfsDistances(grid, candidate));
+      }
     }
   }
   if (selected.length < playerCount) {

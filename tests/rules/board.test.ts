@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { createInitialState } from "../../src/board.ts";
@@ -304,4 +305,132 @@ test("map: player count and seed are validated", () => {
   assert.throws(() => createInitialState(42, 5, rules), /playerCount/);
   assert.throws(() => createInitialState(42, 2.5, rules), /playerCount/);
   assert.throws(() => createInitialState(1.5, 2, rules), /seed/);
+});
+
+test("map: spawn-selection fixtures and 1,800-case digest match the pre-optimization output", { timeout: 10000 }, () => {
+  const fixtures: ReadonlyArray<{
+    readonly label: string;
+    readonly rules: ReturnType<typeof normalizeRuleset>;
+    readonly seed: number;
+    readonly playerCount: number;
+    readonly positions: readonly Coord[];
+    readonly stateSha256: string;
+  }> = [
+    {
+      label: "default seed100 players2",
+      rules: normalizeRuleset(),
+      seed: 100,
+      playerCount: 2,
+      positions: [
+        { row: 17, col: 11 },
+        { row: 6, col: 6 },
+      ],
+      stateSha256:
+        "9a377c962da21f17e147915e4c88692f8ac6a095044728576dfa4cfca9fa1ff4",
+    },
+    {
+      label: "default seed399 players4",
+      rules: normalizeRuleset(),
+      seed: 399,
+      playerCount: 4,
+      positions: [
+        { row: 12, col: 15 },
+        { row: 9, col: 6 },
+        { row: 10, col: 1 },
+        { row: 5, col: 14 },
+      ],
+      stateSha256:
+        "705d878c0f45c2e5e2e3a8638d97101b8e81c578905e3835eb3fd08c4d3dc45c",
+    },
+    {
+      label: "dense seed100 players2",
+      rules: normalizeRuleset({
+        map: {
+          obstacleRatio: 0.39,
+          minSpawnDistance: 12,
+          maxLayoutAttempts: 32,
+        },
+      }),
+      seed: 100,
+      playerCount: 2,
+      positions: [
+        { row: 2, col: 1 },
+        { row: 16, col: 18 },
+      ],
+      stateSha256:
+        "83ef6ab09f73106ba66c04d2d0cd77fc8af8d052fec2820af913054c0dce8cda",
+    },
+    {
+      label: "dense seed399 players4",
+      rules: normalizeRuleset({
+        map: {
+          obstacleRatio: 0.39,
+          minSpawnDistance: 12,
+          maxLayoutAttempts: 32,
+        },
+      }),
+      seed: 399,
+      playerCount: 4,
+      positions: [
+        { row: 13, col: 5 },
+        { row: 9, col: 5 },
+        { row: 12, col: 8 },
+        { row: 8, col: 14 },
+      ],
+      stateSha256:
+        "60f2d2e279ff779dfe2746c1e805aae4971cfe3b068fe3f9337d41c32f2f3a7f",
+    },
+  ];
+
+  for (const fixture of fixtures) {
+    const state = createInitialState(
+      fixture.seed,
+      fixture.playerCount,
+      fixture.rules,
+    );
+    assert.deepEqual(
+      state.players.map((player) => player.position),
+      fixture.positions,
+      fixture.label,
+    );
+    assert.equal(
+      createHash("sha256").update(JSON.stringify(state)).digest("hex"),
+      fixture.stateSha256,
+      fixture.label,
+    );
+  }
+
+  const configs: ReadonlyArray<
+    readonly [string, ReturnType<typeof normalizeRuleset>]
+  > = [
+    ["default", normalizeRuleset()],
+    [
+      "dense",
+      normalizeRuleset({
+        map: {
+          obstacleRatio: 0.39,
+          minSpawnDistance: 12,
+          maxLayoutAttempts: 32,
+        },
+      }),
+    ],
+  ];
+  const digest = createHash("sha256");
+  let cases = 0;
+  for (const [name, rules] of configs) {
+    for (let seed = 100; seed <= 399; seed += 1) {
+      for (let playerCount = 2; playerCount <= 4; playerCount += 1) {
+        const state = createInitialState(seed, playerCount, rules);
+        digest.update(
+          `${name}:${seed}:${playerCount}:${JSON.stringify(state)}\n`,
+        );
+        cases += 1;
+      }
+    }
+  }
+  assert.equal(cases, 1800);
+  assert.equal(
+    digest.digest("hex"),
+    "5a211982396101aea92b25d275a506245b9372a11564b32a1061f0bb1ac82bf9",
+  );
 });
