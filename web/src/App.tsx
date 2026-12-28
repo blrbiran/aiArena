@@ -13,6 +13,7 @@ import {
 } from "./arena-frame.ts";
 import { drawArena } from "./arena-canvas.ts";
 import { syncCanvasBackingStore } from "./canvas-sizing.ts";
+import { buildMatchResults } from "./match-results.ts";
 import {
   computeInternalScrollTop,
   defaultOpenRounds,
@@ -370,6 +371,89 @@ function RoundCard({
   );
 }
 
+function MatchResultsPanel({
+  replay,
+  cursor,
+  language,
+}: {
+  readonly replay: ReplayModel | null;
+  readonly cursor: number;
+  readonly language: Language;
+}) {
+  const tr = translator(language);
+  const results = buildMatchResults(replay, cursor);
+  const totalRounds = replay === null ? 0 : replay.rounds.length;
+  const detail = results.complete
+    ? tr("resultsSourceNote")
+    : replay === null
+      ? tr("resultsNotStartedDetail")
+      : cursor >= totalRounds && totalRounds > 0
+        ? tr("resultsPendingDetail")
+        : tr("resultsInProgressDetail", {
+            round: cursor,
+            total: totalRounds,
+          });
+  const endLabel =
+    results.endReason === "elimination"
+      ? tr("resultsEndElimination")
+      : results.endReason === "round-cap"
+        ? tr("resultsEndRoundCap")
+        : null;
+
+  return (
+    <section className="results-block" aria-label={tr("resultsAria")}>
+      <div className="results-head">
+        <div>
+          <p className="eyebrow">{tr("resultsEyebrow")}</p>
+          <h2>{tr("resultsTitle")}</h2>
+        </div>
+        <span
+          className={`results-status ${
+            results.complete ? "is-complete" : "is-pending"
+          }`}
+        >
+          {results.complete
+            ? tr("resultsStatusComplete")
+            : tr("resultsStatusPending")}
+        </span>
+      </div>
+      {results.complete ? (
+        <>
+          {endLabel === null ? null : (
+            <p className="results-end">{endLabel}</p>
+          )}
+          <ol className="results-list">
+            {results.rows.map((row) => {
+              const outcome =
+                row.outcome === "eliminated"
+                  ? row.eliminationRound === null
+                    ? tr("resultsEliminated")
+                    : tr("resultsEliminatedRound", {
+                        round: row.eliminationRound,
+                      })
+                  : row.outcome === "alive-at-cap"
+                    ? tr("resultsAliveAtCap")
+                    : tr("resultsSurvivor");
+              return (
+                <li key={row.actorId} className="results-row">
+                  <span className="results-rank">
+                    {tr("resultsRankLabel", { rank: row.rank })}
+                  </span>
+                  <strong className="results-actor">{row.actorId}</strong>
+                  <span className="results-outcome">{outcome}</span>
+                </li>
+              );
+            })}
+          </ol>
+          <p className="results-note">{detail}</p>
+        </>
+      ) : (
+        <p className="results-note">{detail}</p>
+      )}
+    </section>
+  );
+}
+
 function RoundDetailsPanel({
   replay,
   cursor,
@@ -449,6 +533,7 @@ function RoundDetailsPanel({
   if (replay === null) {
     return (
       <section className="details-panel" aria-label={tr("detailsAria")}>
+        <MatchResultsPanel replay={null} cursor={cursor} language={language} />
         <div className="section-head">
           <div>
             <p className="eyebrow">{tr("detailsEyebrow")}</p>
@@ -462,6 +547,11 @@ function RoundDetailsPanel({
 
   return (
     <section className="details-panel" aria-label={tr("detailsAria")}>
+      <MatchResultsPanel
+        replay={replay}
+        cursor={cursor}
+        language={language}
+      />
       <div className="section-head">
         <div>
           <p className="eyebrow">{tr("detailsEyebrow")}</p>
