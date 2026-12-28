@@ -9,6 +9,7 @@ import {
   type ReplayRound,
 } from "./arena-frame.ts";
 import { drawArena } from "./arena-canvas.ts";
+import { syncCanvasBackingStore } from "./canvas-sizing.ts";
 import {
   DEFAULT_WEB_SETTINGS,
   NOT_AVAILABLE_KNOBS,
@@ -38,21 +39,65 @@ function ArenaCanvas({
   readonly label: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frameRef = useRef(frame);
+  frameRef.current = frame;
+  const drawRef = useRef<() => void>(() => {});
+
+  drawRef.current = () => {
+    const canvas = canvasRef.current;
+    if (canvas === null) {
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const cssWidth = rect.width > 0 ? rect.width : canvas.clientWidth;
+    const cssHeight = rect.height > 0 ? rect.height : canvas.clientHeight;
+    const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio;
+    syncCanvasBackingStore(canvas, cssWidth, cssHeight, dpr);
+    drawArena(canvas, frameRef.current);
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (canvas === null) {
       return;
     }
-    const render = () => drawArena(canvas, frame);
-    render();
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", render);
-      return () => window.removeEventListener("resize", render);
+    const render = () => drawRef.current();
+    let disposed = false;
+    let mediaQuery: MediaQueryList | null = null;
+
+    function handleDprChange() {
+      mediaQuery?.removeEventListener("change", handleDprChange);
+      watchDpr();
+      render();
     }
-    const observer = new ResizeObserver(() => render());
-    observer.observe(canvas);
-    return () => observer.disconnect();
+
+    function watchDpr() {
+      if (disposed || typeof window.matchMedia !== "function") {
+        return;
+      }
+      const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+      mediaQuery = window.matchMedia(`(resolution: ${dpr}dppx)`);
+      mediaQuery.addEventListener("change", handleDprChange);
+    }
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(render);
+      observer.observe(canvas);
+    }
+    window.addEventListener("resize", render);
+    watchDpr();
+
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      window.removeEventListener("resize", render);
+      mediaQuery?.removeEventListener("change", handleDprChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    drawRef.current();
   }, [frame]);
 
   return (
