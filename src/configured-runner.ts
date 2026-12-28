@@ -17,6 +17,7 @@ import type {
   LoggedDecision,
   StateUpdate,
 } from "./events.ts";
+import { isMatchTerminal, rankFixedTeams } from "./engine.ts";
 import { resolveModelRound } from "./model-round.ts";
 import type {
   ModelDecisionRecord,
@@ -25,6 +26,7 @@ import type {
 } from "./model-round.ts";
 import type { Observation } from "./observation.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
+import { normalizeRuleset } from "./rules.ts";
 import { replayGameLog } from "./replay.ts";
 import type { LastRoundFeedback } from "./round-feedback.ts";
 import type {
@@ -36,6 +38,7 @@ import type {
   GameEvent,
   Grid,
   Ruleset,
+  RulesetInput,
   State,
 } from "./types.ts";
 
@@ -86,6 +89,7 @@ export interface ConfiguredMatchResult {
   readonly finalState: State;
   readonly finalStateHash: string;
   readonly ranking: readonly string[];
+  readonly teamRanking: readonly string[] | null;
   readonly log: GameLog;
   readonly logBytes: string;
 }
@@ -247,13 +251,93 @@ function buildConfiguredLog(options: {
   return { log, bytes: canonicalJsonLines([header, ...rounds]) };
 }
 
+function rulesetInputFromNormalized(baseRules: Ruleset): RulesetInput {
+  return {
+    rulesVersion: baseRules.rulesVersion,
+    boardSize: baseRules.boardSize,
+    map: {
+      obstacleDensityBps: baseRules.map.obstacleDensityBps,
+      minSpawnDistance: baseRules.map.minSpawnDistance,
+      maxLayoutAttempts: baseRules.map.maxLayoutAttempts,
+    },
+    players: {
+      min: baseRules.players.min,
+      max: baseRules.players.max,
+    },
+    hp: baseRules.hp,
+    energy: baseRules.energy,
+    ammo: baseRules.ammo,
+    damage: {
+      range: baseRules.damage.range,
+      table: baseRules.damage.table,
+    },
+    movement: baseRules.movement,
+    illegal: baseRules.illegal,
+    maxRounds: baseRules.maxRounds,
+  };
+}
+
+/**
+ * Map a normalized player config into the single effective engine ruleset.
+ * FFA keeps the legacy ruleset shape/default untouched; fixed-team mode writes
+ * gameMode and player team IDs directly into engine rules so state creation,
+ * validation, settlement, logging and replay all share one source of truth.
+ */
+export function deriveConfiguredRuleset(
+  config: PlayerConfig,
+  baseRules: Ruleset,
+): Ruleset {
+  const normalized = normalize(config);
+  if (!normalized.ok) {
+    throw new Error(
+      `invalid player config: ${normalized.issues
+        .map((issue) => `${issue.path}:${issue.code}`)
+        .join(", ")}`,
+    );
+  }
+  const normalizedConfig = normalized.config;
+  if (normalizedConfig.teamMode === "ffa") {
+    if (baseRules.gameMode === "fixed-teams") {
+      throw new Error(
+        "base rules are fixed-teams but player config teamMode is ffa",
+      );
+    }
+    return baseRules;
+  }
+  const teams = normalizedConfig.players.map((player) => {
+    if (player.team === null) {
+      throw new Error(
+        `fixed team mode requires a team for player ${player.alias}`,
+      );
+    }
+    return player.team;
+  });
+  const baseInput = rulesetInputFromNormalized(baseRules);
+  return normalizeRuleset({
+    ...baseInput,
+    gameMode: "fixed-teams",
+    ...(baseRules.friendlyFirePolicy === undefined
+      ? {}
+      : { friendlyFirePolicy: baseRules.friendlyFirePolicy }),
+    ...(baseRules.withinTeamRanking === undefined
+      ? {}
+      : { withinTeamRanking: baseRules.withinTeamRanking }),
+    players: {
+      min: baseRules.players.min,
+      max: baseRules.players.max,
+      teams,
+    },
+  });
+}
+
 /**
  * Narrow offline configured match runner.
  *
- * Validates the shared player config, rejects fixed team mode until that gate
- * integrates, runs real rounds through `resolveModelRound` with only the
- * caller's deadline (no competing default), logs abstains as static v2 abstain
- * records, and verifies the resulting canonical log through replay.
+ * Validates the shared player config, maps fixed teams/team IDs into the single
+ * effective engine ruleset, runs real rounds through `resolveModelRound` with
+ * only the caller's deadline (no competing default), terminates/ranks with the
+ * team-aware referee, logs abstains as static v2 abstain records, and verifies
+ * the resulting canonical log through replay.
  */
 export async function runConfiguredMatch(
   options: RunConfiguredMatchOptions,
@@ -267,11 +351,6 @@ export async function runConfiguredMatch(
     );
   }
   const config = normalized.config;
-  if (config.teamMode === "fixed") {
-    throw new Error(
-      'configured runner: teamMode "fixed" is not supported by this CLI slice yet',
-    );
-  }
   if (
     typeof options.seed !== "number" ||
     !Number.isSafeInteger(options.seed) ||
@@ -290,14 +369,15 @@ export async function runConfiguredMatch(
       `deadlineMs must be an integer between ${MIN_DEADLINE_MS} and ${MAX_DEADLINE_MS}`,
     );
   }
-  const rules = options.rules;
+  const baseRules = options.rules;
   if (
-    rules === undefined ||
-    !Number.isSafeInteger(rules.maxRounds) ||
-    rules.maxRounds < 1
+    baseRules === undefined ||
+    !Number.isSafeInteger(baseRules.maxRounds) ||
+    baseRules.maxRounds < 1
   ) {
     throw new Error("rules must be a normalized ruleset with positive maxRounds");
   }
+  const rules = deriveConfiguredRuleset(config, baseRules);
   if (typeof options.provider !== "function") {
     throw new Error("provider must be an injected function");
   }
@@ -340,10 +420,7 @@ export async function runConfiguredMatch(
   const rounds: ConfiguredRoundResult[] = [];
   let state = initialState;
   let priorRoundByActor: Record<string, PriorSettledRoundInput> | undefined;
-  while (
-    state.round < rules.maxRounds &&
-    state.players.filter((player) => player.alive).length > 1
-  ) {
+  while (!isMatchTerminal(state, rules)) {
     const startState = state;
     const modelRound = await resolveModelRound({
       state: startState,
@@ -360,10 +437,7 @@ export async function runConfiguredMatch(
       events: modelRound.events,
     });
     rounds.push(roundResult);
-    if (
-      endState.round < rules.maxRounds &&
-      endState.players.filter((player) => player.alive).length > 1
-    ) {
+    if (!isMatchTerminal(endState, rules)) {
       priorRoundByActor = buildPriorRoundByActor({
         previousStart: startState,
         previousEnd: endState,
@@ -385,6 +459,35 @@ export async function runConfiguredMatch(
   if (replay.finalStateHash !== hashCanonicalState(state)) {
     throw new Error("internal replay verification failed for configured match");
   }
+  let teamRanking: readonly string[] | null = null;
+  if (rules.gameMode === "fixed-teams") {
+    const eliminationRounds: Record<string, number | null> = {};
+    for (const player of initialState.players) {
+      eliminationRounds[player.id] = null;
+    }
+    for (const round of rounds) {
+      for (const event of round.events) {
+        if (event.type === "elimination" && typeof event.actorId === "string") {
+          const eventRound =
+            typeof event.round === "number" ? event.round : round.round;
+          const previous = eliminationRounds[event.actorId];
+          if (previous === undefined || previous === null || eventRound > previous) {
+            eliminationRounds[event.actorId] = eventRound;
+          }
+        }
+      }
+      for (const player of round.endState.players) {
+        if (!player.alive && eliminationRounds[player.id] === null) {
+          eliminationRounds[player.id] = round.round;
+        }
+      }
+    }
+    teamRanking = rankFixedTeams(
+      replay.finalState,
+      replay.finalState.rules,
+      eliminationRounds,
+    ).ranking;
+  }
 
   return Object.freeze({
     seed: options.seed,
@@ -396,6 +499,7 @@ export async function runConfiguredMatch(
     finalState: replay.finalState,
     finalStateHash: replay.finalStateHash,
     ranking: replay.ranking,
+    teamRanking,
     log,
     logBytes: bytes,
   });

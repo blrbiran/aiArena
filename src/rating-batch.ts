@@ -1,4 +1,5 @@
 import { canonicalJson, hashCanonicalState } from "./canonical-json.ts";
+import { rankFixedTeams } from "./engine.ts";
 import { replayGameLog } from "./replay.ts";
 
 export const ROTATION_SCHEME_ALL_SLOTS_CYCLIC = "all-slots-cyclic/1";
@@ -605,17 +606,25 @@ interface LogFacts {
   readonly playerCount: number;
   readonly rulesetHash: string;
   readonly engine: string;
+  readonly teamMode: "ffa" | "fixed";
   readonly illegalByActor: ReadonlyMap<string, number>;
   readonly abstainsByActor: ReadonlyMap<string, number>;
+  readonly eliminationRounds: ReadonlyMap<string, number>;
 }
 
 function parseVerifiedLogFacts(rawLog: string): LogFacts {
   const lines = rawLog.slice(0, -1).split("\n");
   const header = JSON.parse(lines[0]) as Record<string, unknown>;
+  const rawRules = isRecord(header.rules) ? header.rules : {};
+  const teamMode: "ffa" | "fixed" =
+    rawRules.gameMode === "fixed-teams" ? "fixed" : "ffa";
   const illegalByActor = new Map<string, number>();
   const abstainsByActor = new Map<string, number>();
+  const eliminationRounds = new Map<string, number>();
   for (let index = 1; index < lines.length; index += 1) {
     const round = JSON.parse(lines[index]) as Record<string, unknown>;
+    const roundNumber =
+      typeof round.round === "number" ? round.round : index;
     const events = round.events;
     if (!Array.isArray(events)) {
       throw new Error("verified log round is missing events");
@@ -638,6 +647,13 @@ function parseVerifiedLogFacts(rawLog: string): LogFacts {
           eventActor,
           (abstainsByActor.get(eventActor) ?? 0) + 1,
         );
+      } else if (event.type === "elimination") {
+        const eventRound =
+          typeof event.round === "number" ? event.round : roundNumber;
+        const previous = eliminationRounds.get(eventActor);
+        if (previous === undefined || eventRound > previous) {
+          eliminationRounds.set(eventActor, eventRound);
+        }
       }
     }
   }
@@ -646,8 +662,10 @@ function parseVerifiedLogFacts(rawLog: string): LogFacts {
     playerCount: header.playerCount as number,
     rulesetHash: header.rulesetHash as string,
     engine: header.engine as string,
+    teamMode,
     illegalByActor,
     abstainsByActor,
+    eliminationRounds,
   };
 }
 
@@ -859,6 +877,45 @@ function summarizeRun(
         `log header for match ${entry.matchId} does not match condition ${conditionId}`,
       );
     }
+    if (condition.teamMode !== "ffa" && condition.teamMode !== "fixed") {
+      throw new Error(
+        `condition.teamMode must be "ffa" or "fixed" for verified summaries`,
+      );
+    }
+    if (facts.teamMode !== condition.teamMode) {
+      throw new Error(
+        `log team mode ${facts.teamMode} does not match condition teamMode ${condition.teamMode}; fixed-team and FFA results must not be mixed`,
+      );
+    }
+
+    let fixedPlaceByTeam: ReadonlyMap<string, number> | null = null;
+    let teamByActor: ReadonlyMap<string, string | undefined> | null = null;
+    if (condition.teamMode === "fixed") {
+      const eliminationRounds: Record<string, number | null> = {};
+      for (const player of report.finalState.players) {
+        eliminationRounds[player.id] =
+          facts.eliminationRounds.get(player.id) ?? null;
+      }
+      for (const player of report.finalState.players) {
+        if (
+          !player.alive &&
+          eliminationRounds[player.id] === null
+        ) {
+          eliminationRounds[player.id] = report.finalState.round;
+        }
+      }
+      const fixedRanking = rankFixedTeams(
+        report.finalState,
+        report.finalState.rules,
+        eliminationRounds,
+      );
+      fixedPlaceByTeam = new Map(
+        fixedRanking.ranking.map((team, index) => [team, index + 1]),
+      );
+      teamByActor = new Map(
+        report.finalState.players.map((player) => [player.id, player.team]),
+      );
+    }
 
     const actorToSlot = new Map<string, PlannedSlot>();
     for (const slot of match.slots) {
@@ -892,11 +949,30 @@ function summarizeRun(
           `match ${entry.matchId} references unknown participant ${slot.participantKey}`,
         );
       }
+      let reportedPlace = place;
+      if (condition.teamMode === "fixed") {
+        const team = teamByActor?.get(actorId);
+        if (team === undefined) {
+          throw new Error(
+            `fixed-team log for match ${entry.matchId} is missing team for actor ${actorId}`,
+          );
+        }
+        const teamPlace = fixedPlaceByTeam?.get(team);
+        if (teamPlace === undefined) {
+          throw new Error(
+            `fixed-team ranking is missing team ${team} in match ${entry.matchId}`,
+          );
+        }
+        reportedPlace = teamPlace;
+      }
+      const winCredit = condition.teamMode === "fixed"
+        ? reportedPlace === 1
+        : place === 1;
       stats.games += 1;
-      if (place === 1) {
+      if (winCredit) {
         stats.wins += 1;
       }
-      stats.placeSum += place;
+      stats.placeSum += reportedPlace;
       stats.illegalActions += facts.illegalByActor.get(actorId) ?? 0;
       stats.abstains += facts.abstainsByActor.get(actorId) ?? 0;
 
@@ -906,15 +982,15 @@ function summarizeRun(
           slot.participantKey,
           Object.freeze({
             games: 1,
-            wins: place === 1 ? 1 : 0,
-            placeSum: place,
+            wins: winCredit ? 1 : 0,
+            placeSum: reportedPlace,
           }),
         );
       } else {
         block.set(slot.participantKey, {
           games: existingBlock.games + 1,
-          wins: existingBlock.wins + (place === 1 ? 1 : 0),
-          placeSum: existingBlock.placeSum + place,
+          wins: existingBlock.wins + (winCredit ? 1 : 0),
+          placeSum: existingBlock.placeSum + reportedPlace,
         });
       }
     }
@@ -1025,7 +1101,13 @@ function summarizeRun(
       resamples: bootstrap.resamples,
       seed: bootstrap.seed,
     }),
-    logLimitations: LOG_LIMITATIONS,
+    logLimitations:
+      condition.teamMode === "fixed"
+        ? Object.freeze([
+            ...LOG_LIMITATIONS,
+            "Fixed-team participant wins and places are credited at team level; individual top-ranked players are not credited independently for a team win.",
+          ])
+        : LOG_LIMITATIONS,
   });
 }
 
