@@ -223,6 +223,12 @@ export function createInitialState(
       reloadRemaining: startsReloading ? rules.ammo.reloadRounds : 0,
       shotsSinceReload: 0,
       alive: true,
+      ...(rules.shield === undefined
+        ? {}
+        : { shieldCooldownRemaining: 0 }),
+      ...(rules.ultimate === undefined
+        ? {}
+        : { ultimateCooldownRemaining: 0 }),
     };
     const team = teams?.[slot];
     return Object.freeze(

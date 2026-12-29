@@ -40,6 +40,9 @@ interface WorkPlayer {
   shotsSinceReload: number;
   energyCost: number;
   energyGain: number;
+  activeShieldPool: number;
+  shieldCooldownRemaining?: number;
+  ultimateCooldownRemaining?: number;
 }
 
 interface ShotResult {
@@ -61,6 +64,29 @@ interface ShotResult {
   actualDamage: number;
   damageHpBefore: number | null;
   damageHpAfter: number | null;
+}
+
+interface UltimateResult {
+  readonly actorId: string;
+  readonly target: Coord;
+  readonly radius: number;
+  readonly damage: number;
+  readonly hitsCaster: boolean;
+  readonly affectedActorIds: readonly string[];
+}
+
+interface DamageInstance {
+  readonly attackerId: string;
+  readonly targetId: string;
+  readonly rawDamage: number;
+  readonly source: "fire" | "ultimate";
+  readonly shot: ShotResult | null;
+  actualDamage: number;
+  shieldAbsorbed: number;
+  damageHpBefore: number;
+  damageHpAfter: number;
+  shieldBrokenTriggered: boolean;
+  shieldPoolAfter: number;
 }
 
 function freezeCoord(row: number, col: number): Coord {
@@ -127,9 +153,16 @@ function buildPlayer(work: WorkPlayer): PlayerState {
     shotsSinceReload: work.shotsSinceReload,
     alive: work.alive,
   };
-  return Object.freeze(
-    work.team === undefined ? base : { ...base, team: work.team },
-  );
+  const withTeam = work.team === undefined ? base : { ...base, team: work.team };
+  return Object.freeze({
+    ...withTeam,
+    ...(work.shieldCooldownRemaining === undefined
+      ? {}
+      : { shieldCooldownRemaining: work.shieldCooldownRemaining }),
+    ...(work.ultimateCooldownRemaining === undefined
+      ? {}
+      : { ultimateCooldownRemaining: work.ultimateCooldownRemaining }),
+  });
 }
 
 function isAbstainDecision(decision: Decision): boolean {
@@ -206,17 +239,26 @@ export function resolveRound(
       shotsSinceReload: player.shotsSinceReload,
       energyCost: 0,
       energyGain: 0,
+      activeShieldPool: 0,
+      ...(rules.shield === undefined
+        ? {}
+        : { shieldCooldownRemaining: player.shieldCooldownRemaining ?? 0 }),
+      ...(rules.ultimate === undefined
+        ? {}
+        : { ultimateCooldownRemaining: player.ultimateCooldownRemaining ?? 0 }),
     });
   }
 
   const events: GameEvent[] = [];
   const moveItems: Array<{ actorId: string; to: Coord }> = [];
   const fireItems: Array<{ actorId: string; target: Coord }> = [];
+  const shieldItems: string[] = [];
+  const ultimateItems: Array<{ actorId: string; target: Coord }> = [];
   const reloadIds: string[] = [];
   const waitIds: string[] = [];
   const eliminatedThisRound = new Map<
     string,
-    "penalty" | "shot" | "collision"
+    "penalty" | "shot" | "collision" | "ultimate"
   >();
 
   // Phase 1: validation, illegal penalties and runner abstain.
@@ -242,6 +284,10 @@ export function resolveRound(
         moveItems.push({ actorId: player.id, to: action.to });
       } else if (action.type === "fire") {
         fireItems.push({ actorId: player.id, target: action.target });
+      } else if (action.type === "shield") {
+        shieldItems.push(player.id);
+      } else if (action.type === "ultimate") {
+        ultimateItems.push({ actorId: player.id, target: action.target });
       } else if (action.type === "reload") {
         reloadIds.push(player.id);
       } else if (action.type === "wait") {
@@ -276,6 +322,26 @@ export function resolveRound(
     // runner passes one through, it follows the retry/abstain path with no
     // illegal penalty.
     events.push({ type: "abstain", round, actorId: player.id });
+  }
+
+  const abilitiesEnabled =
+    rules.shield !== undefined || rules.ultimate !== undefined;
+  const usedShield = new Set<string>();
+  const usedUltimate = new Set<string>();
+
+  // Shield activation phase: before combat, after validation/penalties.
+  for (const actorId of shieldItems) {
+    const work = workById.get(actorId)!;
+    const shieldRules = rules.shield!;
+    work.energyCost += shieldRules.energyCost;
+    work.activeShieldPool = shieldRules.absorptionPool;
+    usedShield.add(actorId);
+    events.push({
+      type: "shield",
+      round,
+      actorId,
+      pool: work.activeShieldPool,
+    });
   }
 
   // Phase 2: simultaneous moves and occupancy/collision grouping from
@@ -429,64 +495,149 @@ export function resolveRound(
     });
   }
 
-  // Phase 3b: apply all shot damage simultaneously. Per target, seed-derived
-  // attacker order allocates remaining HP and damage energy (only actual
-  // deducted enemy HP earns energy; overkill earns none).
-  const hitsByTarget = new Map<string, ShotResult[]>();
+  // Phase 3b: compute ultimate areas from round-start positions, then apply
+  // all shot + ultimate damage simultaneously. Per target, seed-derived
+  // attacker order allocates the shared shield pool, then remaining HP, then
+  // attack energy (only actual deducted enemy HP earns energy).
+  const ultimateResults: UltimateResult[] = [];
+  for (const item of ultimateItems) {
+    const ultimateRules = rules.ultimate!;
+    const target = freezeCoord(item.target.row, item.target.col);
+    const affected = roundStartAlive.filter(
+      (candidate) =>
+        chebyshev(candidate.position, target) <= ultimateRules.radius,
+    );
+    const work = workById.get(item.actorId)!;
+    work.energyCost += ultimateRules.energyCost;
+    usedUltimate.add(item.actorId);
+    ultimateResults.push({
+      actorId: item.actorId,
+      target,
+      radius: ultimateRules.radius,
+      damage: ultimateRules.damage,
+      hitsCaster: affected.some((candidate) => candidate.id === item.actorId),
+      affectedActorIds: Object.freeze(affected.map((candidate) => candidate.id)),
+    });
+  }
+
+  const damageByTarget = new Map<string, DamageInstance[]>();
+  const addDamage = (
+    attackerId: string,
+    targetId: string,
+    rawDamage: number,
+    source: "fire" | "ultimate",
+    shot: ShotResult | null,
+  ): void => {
+    const existing = damageByTarget.get(targetId);
+    const instance: DamageInstance = {
+      attackerId,
+      targetId,
+      rawDamage,
+      source,
+      shot,
+      actualDamage: 0,
+      shieldAbsorbed: 0,
+      damageHpBefore: 0,
+      damageHpAfter: 0,
+      shieldBrokenTriggered: false,
+      shieldPoolAfter: 0,
+    };
+    if (existing === undefined) {
+      damageByTarget.set(targetId, [instance]);
+    } else {
+      existing.push(instance);
+    }
+  };
   for (const shot of shotResults) {
     if (shot.outcome === "hit" && shot.hitPlayerId !== null) {
-      const existing = hitsByTarget.get(shot.hitPlayerId);
-      if (existing === undefined) {
-        hitsByTarget.set(shot.hitPlayerId, [shot]);
-      } else {
-        existing.push(shot);
-      }
+      addDamage(shot.actorId, shot.hitPlayerId, shot.rawDamage, "fire", shot);
     }
   }
+  for (const ultimate of ultimateResults) {
+    for (const targetId of ultimate.affectedActorIds) {
+      addDamage(
+        ultimate.actorId,
+        targetId,
+        ultimate.damage,
+        "ultimate",
+        null,
+      );
+    }
+  }
+
+  const allocatedHits: DamageInstance[] = [];
   for (const targetPlayer of stable) {
-    const hits = hitsByTarget.get(targetPlayer.id);
+    const hits = damageByTarget.get(targetPlayer.id);
     if (hits === undefined) {
       continue;
     }
     const orderedHits = [...hits].sort((a, b) =>
-      compareSeededIds(state.seed, `damage:${round}`, a.actorId, b.actorId),
+      compareSeededIds(state.seed, `damage:${round}`, a.attackerId, b.attackerId),
     );
     const targetWork = workById.get(targetPlayer.id)!;
     for (const hit of orderedHits) {
-      const attackerWork = workById.get(hit.actorId)!;
+      const attackerWork = workById.get(hit.attackerId)!;
       const teammateDamage =
+        hit.attackerId !== targetPlayer.id &&
         rules.gameMode === "fixed-teams" &&
         attackerWork.team !== undefined &&
         targetWork.team !== undefined &&
         attackerWork.team === targetWork.team;
-      if (
-        teammateDamage &&
-        rules.friendlyFirePolicy === "illegal"
-      ) {
-        // Hidden/uncertain friendly intercept: stop the shot at the teammate,
-        // do not hurt them, do not pass through and award no attack energy.
+      if (teammateDamage && rules.friendlyFirePolicy === "illegal") {
         hit.actualDamage = 0;
+        hit.shieldAbsorbed = 0;
         hit.damageHpBefore = targetWork.hp;
         hit.damageHpAfter = targetWork.hp;
+        hit.shieldBrokenTriggered = false;
+        hit.shieldPoolAfter = targetWork.activeShieldPool;
+        if (hit.shot !== null) {
+          hit.shot.actualDamage = 0;
+          hit.shot.damageHpBefore = targetWork.hp;
+          hit.shot.damageHpAfter = targetWork.hp;
+        }
+        allocatedHits.push(hit);
         continue;
       }
       const hpBefore = targetWork.hp;
-      const applied =
-        targetWork.hp > 0 ? Math.min(targetWork.hp, hit.rawDamage) : 0;
+      let absorbed = 0;
+      if (targetWork.activeShieldPool > 0 && hpBefore > 0) {
+        absorbed = Math.min(targetWork.activeShieldPool, hit.rawDamage);
+        targetWork.activeShieldPool -= absorbed;
+        if (targetWork.activeShieldPool === 0 && absorbed > 0) {
+          hit.shieldBrokenTriggered = true;
+        }
+      }
+      const hpDamage = hit.rawDamage - absorbed;
+      const applied = hpBefore > 0 ? Math.min(hpBefore, hpDamage) : 0;
       const hpAfter = hpBefore - applied;
       targetWork.hp = hpAfter;
       hit.actualDamage = applied;
+      hit.shieldAbsorbed = absorbed;
       hit.damageHpBefore = hpBefore;
       hit.damageHpAfter = hpAfter;
-      if (applied >= 1 && !teammateDamage) {
+      hit.shieldPoolAfter = targetWork.activeShieldPool;
+      if (hit.shot !== null) {
+        hit.shot.actualDamage = applied;
+        hit.shot.damageHpBefore = hpBefore;
+        hit.shot.damageHpAfter = hpAfter;
+      }
+      if (
+        applied >= 1 &&
+        !teammateDamage &&
+        hit.attackerId !== targetPlayer.id
+      ) {
         attackerWork.energyGain += 1;
       }
       if (hpAfter <= 0 && targetWork.alive) {
         targetWork.alive = false;
         if (!eliminatedThisRound.has(targetWork.id)) {
-          eliminatedThisRound.set(targetWork.id, "shot");
+          eliminatedThisRound.set(
+            targetWork.id,
+            hit.source === "ultimate" ? "ultimate" : "shot",
+          );
         }
       }
+      allocatedHits.push(hit);
     }
   }
 
@@ -494,43 +645,120 @@ export function resolveRound(
   for (const shot of shotResults) {
     shotByActor.set(shot.actorId, shot);
   }
-  for (const player of stable) {
-    const shot = shotByActor.get(player.id);
-    if (shot === undefined) {
-      continue;
+  if (!abilitiesEnabled) {
+    for (const player of stable) {
+      const shot = shotByActor.get(player.id);
+      if (shot === undefined) {
+        continue;
+      }
+      const shotEvent: Record<string, unknown> = {
+        type: "shot",
+        round,
+        actorId: shot.actorId,
+        from: shot.from,
+        target: shot.actionTarget,
+        distance: shot.distance,
+        impactDistance: shot.impactDistance,
+        path: shot.path,
+        stopCell: shot.stopCell,
+        stopFraction: shot.stopFraction,
+        outcome: shot.outcome,
+        rawDamage: shot.rawDamage,
+        ammoBefore: shot.ammoBefore,
+        ammoAfter: shot.ammoAfter,
+        reloadingAfter: shot.reloadingAfter,
+        reloadRemainingAfter: shot.reloadRemainingAfter,
+      };
+      if (shot.hitPlayerId !== null) {
+        shotEvent.hitPlayerId = shot.hitPlayerId;
+      }
+      events.push(shotEvent as GameEvent);
+      if (shot.outcome === "hit" && shot.hitPlayerId !== null) {
+        events.push({
+          type: "damage",
+          round,
+          sourceId: shot.actorId,
+          targetId: shot.hitPlayerId,
+          rawDamage: shot.rawDamage,
+          amount: shot.actualDamage,
+          hpBefore: shot.damageHpBefore,
+          hpAfter: shot.damageHpAfter,
+        });
+      }
     }
-    const shotEvent: Record<string, unknown> = {
-      type: "shot",
-      round,
-      actorId: shot.actorId,
-      from: shot.from,
-      target: shot.actionTarget,
-      distance: shot.distance,
-      impactDistance: shot.impactDistance,
-      path: shot.path,
-      stopCell: shot.stopCell,
-      stopFraction: shot.stopFraction,
-      outcome: shot.outcome,
-      rawDamage: shot.rawDamage,
-      ammoBefore: shot.ammoBefore,
-      ammoAfter: shot.ammoAfter,
-      reloadingAfter: shot.reloadingAfter,
-      reloadRemainingAfter: shot.reloadRemainingAfter,
-    };
-    if (shot.hitPlayerId !== null) {
-      shotEvent.hitPlayerId = shot.hitPlayerId;
+  } else {
+    const ultimateByActor = new Map<string, UltimateResult>();
+    for (const ultimate of ultimateResults) {
+      ultimateByActor.set(ultimate.actorId, ultimate);
     }
-    events.push(shotEvent as GameEvent);
-    if (shot.outcome === "hit" && shot.hitPlayerId !== null) {
+    for (const player of stable) {
+      const shot = shotByActor.get(player.id);
+      if (shot !== undefined) {
+        const shotEvent: Record<string, unknown> = {
+          type: "shot",
+          round,
+          actorId: shot.actorId,
+          from: shot.from,
+          target: shot.actionTarget,
+          distance: shot.distance,
+          impactDistance: shot.impactDistance,
+          path: shot.path,
+          stopCell: shot.stopCell,
+          stopFraction: shot.stopFraction,
+          outcome: shot.outcome,
+          rawDamage: shot.rawDamage,
+          ammoBefore: shot.ammoBefore,
+          ammoAfter: shot.ammoAfter,
+          reloadingAfter: shot.reloadingAfter,
+          reloadRemainingAfter: shot.reloadRemainingAfter,
+        };
+        if (shot.hitPlayerId !== null) {
+          shotEvent.hitPlayerId = shot.hitPlayerId;
+        }
+        events.push(shotEvent as GameEvent);
+      }
+      const ultimate = ultimateByActor.get(player.id);
+      if (ultimate !== undefined) {
+        events.push({
+          type: "ultimate",
+          round,
+          actorId: ultimate.actorId,
+          target: ultimate.target,
+          radius: ultimate.radius,
+          damage: ultimate.damage,
+          hitsCaster: ultimate.hitsCaster,
+        });
+      }
+    }
+    for (const hit of allocatedHits) {
+      if (hit.shieldAbsorbed > 0) {
+        events.push({
+          type: "shieldAbsorb",
+          round,
+          actorId: hit.targetId,
+          sourceId: hit.attackerId,
+          amount: hit.shieldAbsorbed,
+          remaining: hit.shieldPoolAfter,
+        });
+      }
+      if (hit.shieldBrokenTriggered) {
+        events.push({
+          type: "shieldBroken",
+          round,
+          actorId: hit.targetId,
+          sourceId: hit.attackerId,
+          remaining: 0,
+        });
+      }
       events.push({
         type: "damage",
         round,
-        sourceId: shot.actorId,
-        targetId: shot.hitPlayerId,
-        rawDamage: shot.rawDamage,
-        amount: shot.actualDamage,
-        hpBefore: shot.damageHpBefore,
-        hpAfter: shot.damageHpAfter,
+        sourceId: hit.attackerId,
+        targetId: hit.targetId,
+        rawDamage: hit.rawDamage,
+        amount: hit.actualDamage,
+        hpBefore: hit.damageHpBefore,
+        hpAfter: hit.damageHpAfter,
       });
     }
   }
@@ -620,6 +848,16 @@ export function resolveRound(
 
   for (const player of stable) {
     const work = workById.get(player.id)!;
+    if (rules.shield !== undefined) {
+      work.shieldCooldownRemaining = usedShield.has(player.id)
+        ? rules.shield.cooldownRounds
+        : Math.max(0, (work.shieldCooldownRemaining ?? 0) - 1);
+    }
+    if (rules.ultimate !== undefined) {
+      work.ultimateCooldownRemaining = usedUltimate.has(player.id)
+        ? rules.ultimate.cooldownRounds
+        : Math.max(0, (work.ultimateCooldownRemaining ?? 0) - 1);
+    }
     work.energy = Math.max(
       0,
       Math.min(

@@ -15,6 +15,8 @@ export interface SelfObservation extends ObservedPlayer {
   readonly reloading: boolean;
   readonly reloadRemaining: number;
   readonly shotsSinceReload: number;
+  readonly shieldCooldownRemaining?: number;
+  readonly ultimateCooldownRemaining?: number;
 }
 
 export interface Observation {
@@ -67,6 +69,12 @@ export function observation(
     reloading: actor.reloading,
     reloadRemaining: actor.reloadRemaining,
     shotsSinceReload: actor.shotsSinceReload,
+    ...(actor.shieldCooldownRemaining === undefined
+      ? {}
+      : { shieldCooldownRemaining: actor.shieldCooldownRemaining }),
+    ...(actor.ultimateCooldownRemaining === undefined
+      ? {}
+      : { ultimateCooldownRemaining: actor.ultimateCooldownRemaining }),
   };
   const self: SelfObservation = Object.freeze(
     actor.team === undefined

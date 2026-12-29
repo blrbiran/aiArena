@@ -46,6 +46,17 @@ export interface RulesetInput {
     table?: readonly number[];
     collisionDamageHp?: number;
   }>;
+  readonly shield?: Readonly<{
+    energyCost?: number;
+    cooldownRounds?: number;
+    absorptionPool?: number;
+  }>;
+  readonly ultimate?: Readonly<{
+    energyCost?: number;
+    cooldownRounds?: number;
+    damage?: number;
+    radius?: number;
+  }>;
   readonly damageTable?: readonly number[];
   readonly movement?: Readonly<{ collisionDamageHp?: number }>;
   readonly illegal?: Readonly<{ penaltyHp?: number; minHp?: number }>;
@@ -83,6 +94,17 @@ export interface Ruleset {
     reloadRounds: number;
   }>;
   readonly damage: Readonly<{ range: number; table: readonly number[] }>;
+  readonly shield?: Readonly<{
+    energyCost: number;
+    cooldownRounds: number;
+    absorptionPool: number;
+  }>;
+  readonly ultimate?: Readonly<{
+    energyCost: number;
+    cooldownRounds: number;
+    damage: number;
+    radius: number;
+  }>;
   readonly movement: Readonly<{ collisionDamageHp: number }>;
   readonly illegal: Readonly<{ penaltyHp: number; minHp: number }>;
   readonly maxRounds: number;
@@ -100,6 +122,8 @@ export interface PlayerState {
   readonly shotsSinceReload: number;
   readonly alive: boolean;
   readonly team?: string;
+  readonly shieldCooldownRemaining?: number;
+  readonly ultimateCooldownRemaining?: number;
 }
 
 export type Action =

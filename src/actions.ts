@@ -74,6 +74,8 @@ function parseCoord(
 type SupportedAction =
   | Readonly<{ type: "move"; to: Coord }>
   | Readonly<{ type: "fire"; target: Coord }>
+  | Readonly<{ type: "shield" }>
+  | Readonly<{ type: "ultimate"; target: Coord }>
   | Readonly<{ type: "reload" }>
   | Readonly<{ type: "wait" }>;
 
@@ -120,6 +122,19 @@ function parseAction(input: unknown): ParsedAction {
       action: Object.freeze({ type: "fire", target: parsed.coord }),
     };
   }
+  if (type === "shield") {
+    return { ok: true, action: Object.freeze({ type: "shield" }) };
+  }
+  if (type === "ultimate") {
+    const parsed = parseCoord(candidate.target, "ultimate.target");
+    if (!parsed.ok) {
+      return { ok: false, error: parsed.error };
+    }
+    return {
+      ok: true,
+      action: Object.freeze({ type: "ultimate", target: parsed.coord }),
+    };
+  }
   if (type === "reload" || type === "wait") {
     return { ok: true, action: Object.freeze({ type }) };
   }
@@ -139,6 +154,25 @@ function inBounds(cell: Coord, boardSize: number): boolean {
     cell.row < boardSize &&
     cell.col >= 0 &&
     cell.col < boardSize
+  );
+}
+
+function visibleUltimateHitsTeammate(
+  actorObservation: Observation,
+  self: SelfObservation,
+  target: Coord,
+  radius: number,
+): boolean {
+  if (self.team === undefined) {
+    return false;
+  }
+  return actorObservation.players.some(
+    (player) =>
+      player.alive &&
+      player.id !== self.id &&
+      player.team !== undefined &&
+      player.team === self.team &&
+      chebyshev(player.position, target) <= radius,
   );
 }
 
@@ -198,6 +232,18 @@ export function validateAction(
   }
   const parsedAction = parsed.action;
   const self = actorObservation.self;
+  if (parsedAction.type === "shield" && rules.shield === undefined) {
+    return Object.freeze({
+      status: "malformed",
+      error: "unsupported action type: shield",
+    });
+  }
+  if (parsedAction.type === "ultimate" && rules.ultimate === undefined) {
+    return Object.freeze({
+      status: "malformed",
+      error: "unsupported action type: ultimate",
+    });
+  }
 
   // Reload constraint precedes all action semantics.
   if (self.reloading) {
@@ -261,6 +307,66 @@ export function validateAction(
       return Object.freeze({
         status: "illegal",
         reason: "blocked",
+        action: parsedAction,
+      });
+    }
+    return Object.freeze({ status: "ok", action: parsedAction });
+  }
+
+  if (parsedAction.type === "shield") {
+    if (self.energy < rules.shield!.energyCost) {
+      return Object.freeze({
+        status: "illegal",
+        reason: "no_energy",
+        action: parsedAction,
+      });
+    }
+    if ((self.shieldCooldownRemaining ?? 0) > 0) {
+      return Object.freeze({
+        status: "illegal",
+        reason: "shield_cooldown",
+        action: parsedAction,
+      });
+    }
+    return Object.freeze({ status: "ok", action: parsedAction });
+  }
+
+  if (parsedAction.type === "ultimate") {
+    if (self.energy < rules.ultimate!.energyCost) {
+      return Object.freeze({
+        status: "illegal",
+        reason: "no_energy",
+        action: parsedAction,
+      });
+    }
+    const target = parsedAction.target;
+    if (!inBounds(target, boardSize)) {
+      return Object.freeze({
+        status: "illegal",
+        reason: "out_of_bounds",
+        action: parsedAction,
+      });
+    }
+    if (
+      rules.gameMode === "fixed-teams" &&
+      rules.friendlyFirePolicy === "illegal" &&
+      visibleUltimateHitsTeammate(
+        actorObservation,
+        self,
+        target,
+        rules.ultimate!.radius,
+      )
+    ) {
+      return Object.freeze({
+        status: "illegal",
+        reason: "friendly_fire",
+        action: parsedAction,
+      });
+    }
+    if ((self.ultimateCooldownRemaining ?? 0) > 0) {
+      return Object.freeze({
+        status: "illegal",
+        reason: "ultimate_cooldown",
         action: parsedAction,
       });
     }

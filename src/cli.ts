@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 import { canonicalJsonl, createGameLog } from "./events.ts";
 import {
@@ -7,6 +7,21 @@ import {
   createFakeDecisionProvider,
   runConfiguredMatch,
 } from "./configured-runner.ts";
+import {
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_REQUESTS,
+  DEFAULT_MAX_RESPONSE_BYTES,
+  MAX_ATTEMPTS_BOUND,
+  MAX_MAX_RESPONSE_BYTES_BOUND,
+  MAX_REQUESTS_BOUND,
+  MIN_MAX_RESPONSE_BYTES_BOUND,
+  openAiProviderRequirements,
+  runOpenAiConfiguredMatch,
+} from "./openai-cli.ts";
+import type {
+  OpenAiProviderRequirement,
+  OpenAiRunCounters,
+} from "./openai-cli.ts";
 import { normalize } from "./player-config.ts";
 import { ReplayError, replayGameLog } from "./replay.ts";
 import { normalizeRuleset } from "./rules.ts";
@@ -19,19 +34,24 @@ const USAGE = `Usage:
   npm run cli -- simulate --seed <integer> --players <2..4> --max-rounds <positive integer> --out <fresh filename>
   npm run cli -- replay <filename>
   npm run cli -- run --config <json> --driver fake --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] --out <fresh filename>
+  npm run cli -- run --config <json> --driver openai --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--max-attempts <1..${MAX_ATTEMPTS_BOUND}>] [--max-response-bytes <${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND}>] [--max-requests <1..${MAX_REQUESTS_BOUND}>] --out <fresh filename>
 
 Bounds:
   --seed         unsigned 32-bit integer (0..${MAX_SEED}); wrapping is not allowed
   --players      integer 2..4
   --max-rounds   integer 1..${MAX_ROUNDS_CAP}
   --timeout-ms   caller-controlled per-round deadline in ms, integer 1..${SIGNED_TIMEOUT_MS} (default ${SIGNED_TIMEOUT_MS})
+  --max-attempts bounded attempts per openai decision, integer 1..${MAX_ATTEMPTS_BOUND} (default ${DEFAULT_MAX_ATTEMPTS}; openai only)
+  --max-response-bytes bounded response size for openai, integer ${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND} (default ${DEFAULT_MAX_RESPONSE_BYTES}; openai only)
+  --max-requests per-match total request cap for openai, integer 1..${MAX_REQUESTS_BOUND} (default ${DEFAULT_MAX_REQUESTS}; openai only)
   --out          must not already exist; existing files are never overwritten
-  run --driver   only "fake" is available offline; no real provider/network calls
+  run --driver   "fake" (offline deterministic scripts) or "openai" (requires config openai roles/providers with explicit apiKeyEnv env-var names)
   run --config   validated player config; teamMode "ffa" or "fixed"
+  openai env     credential values are read at the CLI boundary only and never logged; --driver openai stops before calls once --max-requests is exhausted
 
 Exit codes:
   0  success
-  1  refused output file, invalid config, unreadable/corrupt log, or first diverging replay round
+  1  refused output file, invalid config, missing credential env, unreadable/corrupt log, or first diverging replay round
   2  invalid CLI usage`;
 
 class UsageError extends Error {
@@ -192,10 +212,13 @@ function runReplay(args: readonly string[]): number {
 
 interface RunArgs {
   readonly configPath: string;
-  readonly driver: "fake";
+  readonly driver: "fake" | "openai";
   readonly seed: number;
   readonly maxRounds: number;
   readonly timeoutMs: number;
+  readonly maxAttempts: number;
+  readonly maxResponseBytes: number;
+  readonly maxRequests: number;
   readonly out: string;
 }
 
@@ -207,6 +230,9 @@ function parseRunArgs(args: readonly string[]): RunArgs {
     "--seed",
     "--max-rounds",
     "--timeout-ms",
+    "--max-attempts",
+    "--max-response-bytes",
+    "--max-requests",
     "--out",
   ]);
   for (let index = 0; index < args.length; index += 1) {
@@ -233,11 +259,17 @@ function parseRunArgs(args: readonly string[]): RunArgs {
   if (configPath.length === 0) {
     throw new UsageError("--config must be a non-empty path");
   }
-  const driver = values.get("--driver")!;
-  if (driver !== "fake") {
+  const driverText = values.get("--driver")!;
+  if (driverText !== "fake" && driverText !== "openai") {
     throw new UsageError(
-      `--driver must be "fake" in this offline slice, got ${JSON.stringify(driver)}`,
+      `--driver must be "fake" or "openai", got ${JSON.stringify(driverText)}`,
     );
+  }
+  const driver = driverText;
+  for (const flag of ["--max-attempts", "--max-response-bytes", "--max-requests"]) {
+    if (driver !== "openai" && values.has(flag)) {
+      throw new UsageError(`${flag} is only supported with --driver openai`);
+    }
   }
   const seed = parseStrictInteger(values.get("--seed")!, "--seed");
   if (seed < 0 || seed > MAX_SEED) {
@@ -262,11 +294,51 @@ function parseRunArgs(args: readonly string[]): RunArgs {
       `--timeout-ms must be between 1 and ${SIGNED_TIMEOUT_MS}, got ${timeoutMs}`,
     );
   }
+  const maxAttempts = values.has("--max-attempts")
+    ? parseStrictInteger(values.get("--max-attempts")!, "--max-attempts")
+    : DEFAULT_MAX_ATTEMPTS;
+  if (maxAttempts < 1 || maxAttempts > MAX_ATTEMPTS_BOUND) {
+    throw new UsageError(
+      `--max-attempts must be between 1 and ${MAX_ATTEMPTS_BOUND}, got ${maxAttempts}`,
+    );
+  }
+  const maxResponseBytes = values.has("--max-response-bytes")
+    ? parseStrictInteger(
+        values.get("--max-response-bytes")!,
+        "--max-response-bytes",
+      )
+    : DEFAULT_MAX_RESPONSE_BYTES;
+  if (
+    maxResponseBytes < MIN_MAX_RESPONSE_BYTES_BOUND ||
+    maxResponseBytes > MAX_MAX_RESPONSE_BYTES_BOUND
+  ) {
+    throw new UsageError(
+      `--max-response-bytes must be between ${MIN_MAX_RESPONSE_BYTES_BOUND} and ${MAX_MAX_RESPONSE_BYTES_BOUND}, got ${maxResponseBytes}`,
+    );
+  }
+  const maxRequests = values.has("--max-requests")
+    ? parseStrictInteger(values.get("--max-requests")!, "--max-requests")
+    : DEFAULT_MAX_REQUESTS;
+  if (maxRequests < 1 || maxRequests > MAX_REQUESTS_BOUND) {
+    throw new UsageError(
+      `--max-requests must be between 1 and ${MAX_REQUESTS_BOUND}, got ${maxRequests}`,
+    );
+  }
   const out = values.get("--out")!;
   if (out.length === 0) {
     throw new UsageError("--out must be a non-empty path");
   }
-  return { configPath, driver, seed, maxRounds, timeoutMs, out };
+  return {
+    configPath,
+    driver,
+    seed,
+    maxRounds,
+    timeoutMs,
+    maxAttempts,
+    maxResponseBytes,
+    maxRequests,
+    out,
+  };
 }
 
 async function runConfigured(args: readonly string[]): Promise<number> {
@@ -291,19 +363,67 @@ async function runConfigured(args: readonly string[]): Promise<number> {
   let rounds: number;
   let ranking: readonly string[];
   let teamRanking: readonly string[] | null;
+  let preflightRequirements: readonly OpenAiProviderRequirement[] = [];
+  if (parsed.driver === "openai") {
+    try {
+      preflightRequirements = openAiProviderRequirements(normalized.config);
+    } catch (error) {
+      process.stderr.write(
+        `run failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return 1;
+    }
+    for (const requirement of preflightRequirements) {
+      const credential = process.env[requirement.apiKeyEnv];
+      if (typeof credential !== "string" || credential.length === 0) {
+        process.stderr.write(
+          `run failed: missing credential environment variable ${requirement.apiKeyEnv} for provider ${requirement.providerId}\n`,
+        );
+        return 1;
+      }
+    }
+    if (existsSync(parsed.out)) {
+      process.stderr.write(
+        `refusing to overwrite existing output file: ${parsed.out}\n`,
+      );
+      return 1;
+    }
+  }
+  let openAiCounters: OpenAiRunCounters | null = null;
   try {
     const rules = normalizeRuleset({ maxRounds: parsed.maxRounds });
-    const result = await runConfiguredMatch({
-      config: normalized.config,
-      seed: parsed.seed,
-      rules,
-      deadlineMs: parsed.timeoutMs,
-      provider: createFakeDecisionProvider(),
-    });
-    bytes = result.logBytes;
-    rounds = result.rounds.length;
-    ranking = result.ranking;
-    teamRanking = result.teamRanking;
+    if (parsed.driver === "fake") {
+      const result = await runConfiguredMatch({
+        config: normalized.config,
+        seed: parsed.seed,
+        rules,
+        deadlineMs: parsed.timeoutMs,
+        provider: createFakeDecisionProvider(),
+      });
+      bytes = result.logBytes;
+      rounds = result.rounds.length;
+      ranking = result.ranking;
+      teamRanking = result.teamRanking;
+    } else {
+      const result = await runOpenAiConfiguredMatch({
+        config: normalized.config,
+        seed: parsed.seed,
+        rules,
+        deadlineMs: parsed.timeoutMs,
+        maxAttempts: parsed.maxAttempts,
+        maxResponseBytes: parsed.maxResponseBytes,
+        maxRequests: parsed.maxRequests,
+        deps: {
+          fetch: (url, init) => globalThis.fetch(url, init),
+          resolveCredential: (apiKeyEnv) => process.env[apiKeyEnv],
+        },
+      });
+      bytes = result.match.logBytes;
+      rounds = result.match.rounds.length;
+      ranking = result.match.ranking;
+      teamRanking = result.match.teamRanking;
+      openAiCounters = result.counters;
+    }
   } catch (error) {
     process.stderr.write(
       `run failed: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -332,6 +452,9 @@ async function runConfigured(args: readonly string[]): Promise<number> {
   process.stdout.write(
     `run ok: wrote ${parsed.out} (${rounds} round(s), ${reportLegend}, ${Buffer.byteLength(bytes, "utf8")} byte(s))\n`,
   );
+  if (openAiCounters !== null) {
+    process.stdout.write(`openai counters: ${JSON.stringify(openAiCounters)}\n`);
+  }
   return 0;
 }
 
