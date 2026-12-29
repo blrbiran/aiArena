@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -29,6 +31,7 @@ import {
   VIEWER_EXPORT_SCHEMA,
   ViewerExportError,
   exportViewerLog,
+  readViewerExportInputFile,
 } from "../../src/viewer-export.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -43,11 +46,11 @@ function withTempDir(fn: (dir: string) => void): void {
   }
 }
 
-function runCli(args: readonly string[]) {
+function runCli(args: readonly string[], timeout = 15000) {
   return spawnSync(process.execPath, [CLI_PATH, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
-    timeout: 15000,
+    timeout,
   });
 }
 
@@ -126,13 +129,31 @@ async function fakeV2Log(): Promise<string> {
   return result.logBytes;
 }
 
+async function abstainV2Log(): Promise<string> {
+  const rawPayloadMarker = "RAW_PROVIDER_PAYLOAD_MARKER_31415";
+  const result = await runConfiguredMatch({
+    config: openAiConfig(),
+    seed: 42,
+    rules: smallRules(1),
+    deadlineMs: 200,
+    provider: (request) => {
+      if (request.actorId === "p1") {
+        return { type: "wait", reason: "public wait reason" };
+      }
+      return { type: "bogus", reason: rawPayloadMarker };
+    },
+  });
+  assert.equal(result.logBytes.includes(rawPayloadMarker), false);
+  return result.logBytes;
+}
+
 function v1Log(): { readonly log: GameLog; readonly bytes: string } {
   const result = simulate(42, 2, smallRules(3));
   const log = createGameLog(result);
   return { log, bytes: canonicalJsonl(log) };
 }
 
-test("exports a verified v2 log with portable spectator schema and metadata", async () => {
+test("exports a replay-consistent v2 log with portable spectator schema and metadata", async () => {
   const raw = await fakeV2Log();
   const replay = replayGameLog(raw);
   const result = exportViewerLog(raw);
@@ -237,7 +258,7 @@ test("exports a verified v2 log with portable spectator schema and metadata", as
   }
 });
 
-test("verified metadata only distinguishes script/model when caller declares it", async () => {
+test("caller-declared metadata distinguishes script/model without an authenticity claim", async () => {
   const raw = await fakeV2Log();
   const unknown = exportViewerLog(raw).document.metadata;
   assert.equal(unknown.driverKind, "unknown");
@@ -257,7 +278,7 @@ test("verified metadata only distinguishes script/model when caller declares it"
   assert.equal(model.authenticity, "not_claimed");
 });
 
-test("exports a verified v1 log including settled move/shot/reload events", () => {
+test("exports a replay-consistent v1 log including settled move/shot/reload events", () => {
   const { bytes, log } = v1Log();
   const replay = replayGameLog(bytes);
   const result = exportViewerLog(bytes);
@@ -287,7 +308,7 @@ test("exports a verified v1 log including settled move/shot/reload events", () =
   assert.equal(doc.teamRanking, null);
 });
 
-test("exports fixed-team v2 log with final teamRanking and team-labelled states", async () => {
+test("exports replay-consistent fixed-team v2 log with final teamRanking and team-labelled states", async () => {
   const result = await runConfiguredMatch({
     config: fixedTeamConfig(),
     seed: 42,
@@ -316,7 +337,7 @@ test("exports fixed-team v2 log with final teamRanking and team-labelled states"
   assert.deepEqual(doc.rounds[0].endState, replay.finalState);
 });
 
-test("rejects malformed/tampered logs via replayGameLog verification", async () => {
+test("rejects malformed or replay-inconsistent logs via replayGameLog consistency check", async () => {
   const raw = await fakeV2Log();
   const lines = raw.trimEnd().split("\n");
   const tamperedRound = JSON.parse(lines[2]) as Record<string, unknown>;
@@ -375,7 +396,7 @@ test("bounds input, rounds and output before allocation/emission", async () => {
   );
 });
 
-test("CLI export-viewer writes fresh canonical JSON, refuses overwrite and tampering", async () => {
+test("CLI export-viewer writes fresh canonical JSON, refuses overwrite and rejects replay-inconsistent input", async () => {
   const raw = await fakeV2Log();
   withTempDir((dir) => {
     const logPath = path.join(dir, "match.jsonl");
@@ -494,4 +515,162 @@ test("CLI export-viewer writes fresh canonical JSON, refuses overwrite and tampe
       );
     }
   });
+});
+
+test("abstain v2 decisions export static abstain codes without raw payloads", async () => {
+  const raw = await abstainV2Log();
+  const replay = replayGameLog(raw);
+  const imported = exportViewerLog(raw);
+  const doc = imported.document;
+  assert.equal(doc.metadata.sourceLogSchema, "ai-arena-game-log/2");
+  assert.equal(doc.metadata.authenticity, "not_claimed");
+  const round = doc.rounds[0];
+  assert.deepEqual(round.endState, replay.finalState);
+  const abstained = round.decisions.find(
+    (decision) => "abstain" in decision && decision.abstain === true,
+  );
+  if (abstained === undefined || !("abstain" in abstained)) {
+    assert.fail("expected an exported abstain decision");
+  }
+  assert.deepEqual(Object.keys(abstained).sort(), [
+    "abstain",
+    "actorId",
+    "reason",
+  ]);
+  assert.equal(abstained.actorId, "p2");
+  assert.equal(abstained.abstain, true);
+  assert.equal(abstained.reason, "malformed_decision_reply");
+  assert.equal("action" in abstained, false);
+  assert.equal(imported.json.includes("RAW_PROVIDER_PAYLOAD_MARKER"), false);
+  assert.equal(
+    round.events.some(
+      (event) => event.type === "abstain" && event.actorId === "p2",
+    ),
+    true,
+  );
+});
+
+test("bounded input reader rejects non-regular and oversized inputs with stable errors", async () => {
+  const harness = await fakeV2Log();
+  withTempDir((dir) => {
+    const logPath = path.join(dir, "match.jsonl");
+    writeFileSync(logPath, harness, "utf8");
+    assert.equal(readViewerExportInputFile(logPath), harness);
+
+    const smallPath = path.join(dir, "small.jsonl");
+    writeFileSync(smallPath, "0123456789", "utf8");
+    assert.throws(
+      () => readViewerExportInputFile(smallPath, { maxInputBytes: 9 }),
+      (error: unknown) =>
+        error instanceof ViewerExportError &&
+        error.code === "input_too_large" &&
+        error.message === "input log exceeds the bounded input limit of 9 bytes",
+    );
+
+    const oversizedPath = path.join(dir, "oversized-regular.jsonl");
+    writeFileSync(oversizedPath, "", "utf8");
+    truncateSync(oversizedPath, VIEWER_EXPORT_INPUT_LIMIT_BYTES + 1);
+    assert.throws(
+      () => readViewerExportInputFile(oversizedPath),
+      (error: unknown) =>
+        error instanceof ViewerExportError &&
+        error.code === "input_too_large" &&
+        error.message ===
+          `input log exceeds the bounded input limit of ${VIEWER_EXPORT_INPUT_LIMIT_BYTES} bytes`,
+    );
+
+    const missingPath = path.join(dir, "missing.jsonl");
+    assert.throws(
+      () => readViewerExportInputFile(missingPath),
+      (error: unknown) =>
+        error instanceof ViewerExportError &&
+        error.code === "input_unreadable" &&
+        error.message === "input file could not be opened or read",
+    );
+
+    const directoryPath = path.join(dir, "directory");
+    mkdirSync(directoryPath);
+    assert.throws(
+      () => readViewerExportInputFile(directoryPath),
+      (error: unknown) =>
+        error instanceof ViewerExportError &&
+        error.code === "input_not_regular" &&
+        error.message ===
+          "input must be a regular file; symlinks, directories, FIFOs, devices and sockets are rejected",
+    );
+
+    const symlinkPath = path.join(dir, "link.jsonl");
+    symlinkSync(logPath, symlinkPath);
+    assert.throws(
+      () => readViewerExportInputFile(symlinkPath),
+      (error: unknown) =>
+        error instanceof ViewerExportError &&
+        error.code === "input_not_regular" &&
+        error.message ===
+          "input must be a regular file; symlinks, directories, FIFOs, devices and sockets are rejected",
+    );
+
+    if (existsSync("/dev/null")) {
+      assert.throws(
+        () => readViewerExportInputFile("/dev/null"),
+        (error: unknown) =>
+          error instanceof ViewerExportError &&
+          error.code === "input_not_regular",
+      );
+    }
+
+    const fifoPath = path.join(dir, "fifo.jsonl");
+    const mkfifo = spawnSync("mkfifo", [fifoPath], { encoding: "utf8" });
+    if (mkfifo.status === 0) {
+      const fifoOut = path.join(dir, "fifo-view.json");
+      const fifoRun = runCli(
+        ["export-viewer", fifoPath, "--out", fifoOut],
+        2500,
+      );
+      assert.equal(fifoRun.error, undefined);
+      assert.equal(fifoRun.signal, null);
+      assert.equal(fifoRun.status, 1);
+      assert.equal(
+        fifoRun.stderr,
+        "export-viewer failed: input must be a regular file; symlinks, directories, FIFOs, devices and sockets are rejected\n",
+      );
+      assert.equal(existsSync(fifoOut), false);
+    }
+
+    const missingOut = path.join(dir, "missing-view.json");
+    const missingRun = runCli([
+      "export-viewer",
+      missingPath,
+      "--out",
+      missingOut,
+    ]);
+    assert.equal(missingRun.status, 1);
+    assert.equal(
+      missingRun.stderr,
+      "export-viewer failed: input file could not be opened or read\n",
+    );
+    assert.equal(existsSync(missingOut), false);
+  });
+});
+
+test("export-viewer CLI help and README scope the verification and materialized bounds", () => {
+  const usage = runCli([]);
+  assert.equal(usage.status, 2);
+  assert.match(usage.stderr, /export-viewer/);
+  assert.match(usage.stderr, /internal consistency/i);
+  assert.match(usage.stderr, /does not prove origin, producer or upload authenticity/i);
+  assert.match(usage.stderr, /materialized/i);
+  assert.match(usage.stderr, /not streaming/i);
+  assert.match(usage.stderr, /symlinks, directories, FIFOs, devices and sockets rejected/i);
+
+  const readme = readFileSync(
+    path.join(REPO_ROOT, "README.md"),
+    "utf8",
+  );
+  assert.match(readme, /export-viewer/);
+  assert.match(readme, /materialized, not streaming/i);
+  assert.match(readme, /internal consistency with the accepted engine/i);
+  assert.match(readme, /does not\s+prove origin, producer, upload authenticity/i);
+  assert.match(readme, /symlinks, directories, FIFOs, devices and sockets/i);
+  assert.match(readme, /exclusive-create/i);
 });
