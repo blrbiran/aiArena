@@ -12,6 +12,7 @@ import test, { mock } from "node:test";
 
 import {
   MatchStoreError,
+  inspectMatchLock,
   openMatchStore,
   readMatchCheckpoint,
 } from "../../src/match-checkpoints.ts";
@@ -261,7 +262,11 @@ test("real integrated current-round receipt storage failure propagates loudly an
       isConfiguredResumeHookError(caught),
       caught instanceof Error ? caught.stack : String(caught),
     );
-    assert.equal(caught.hook, "requestLedger.recordAttempt");
+    assert.equal(
+      caught.hook,
+      "requestLedger.recordAttempt",
+      caught.stack,
+    );
     assert.ok(
       caught.cause instanceof MatchStoreError,
       caught.cause instanceof Error ? caught.cause.stack : String(caught.cause),
@@ -414,6 +419,250 @@ test("real integrated pause marker written between post-wait shouldPause and att
       "utf8",
     );
     assert.equal(snapshotRaw.includes(pauseSecretMarker), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+async function waitForIntegrationCondition(
+  predicate: () => boolean,
+  label: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    if (predicate()) {
+      return;
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.fail(`timed out waiting for ${label}`);
+}
+
+async function flushIntegrationTasks(): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+test("cross-seat abort gate A: p1 durable recordAttempt failure cancels p2 429 backoff so no peer attempt2 reserve/fetch/write occurs after failure", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ai-arena-recovery-integration-"));
+  mock.timers.enable({
+    apis: ["setTimeout", "setInterval", "Date"],
+    now: 1_700_000_000_000,
+  });
+  try {
+    const store = openMatchStore(path.join(root, "store"), { create: true });
+    const job = createMatchJob(store, {
+      config: integrationConfig(2),
+      rules: normalizeNewMatchRuleset({ maxRounds: 2 }),
+      seed: 42,
+      driverKind: "openai",
+      deadlineMs: 5000,
+      maxAttempts: DURABLE_MAX_ATTEMPTS_MAX,
+      maxResponseBytes: 4096,
+      maxRequests: 6,
+    });
+    const snapshotPath = path.join(store.rootDir, job.id, "snapshot.json");
+    const p1Resolvers: Array<(response: Response) => void> = [];
+    let p2Attempt1Calls = 0;
+    let p2Attempt2Calls = 0;
+    const fetchImpl: typeof globalThis.fetch = (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { readonly model?: string };
+      if (body.model === "integration-model-a") {
+        return new Promise<Response>((resolve) => {
+          p1Resolvers.push(resolve);
+        });
+      }
+      p2Attempt1Calls += 1;
+      if (p2Attempt1Calls === 1) {
+        return Promise.resolve(
+          new Response("RAW_P2_429_BACKOFF", {
+            status: 429,
+            headers: { "content-type": "text/plain" },
+          }),
+        );
+      }
+      p2Attempt2Calls += 1;
+      return Promise.resolve(
+        new Response("RAW_P2_ATTEMPT2_SHOULD_NOT_SEND", {
+          status: 429,
+          headers: { "content-type": "text/plain" },
+        }),
+      );
+    };
+
+    const runPromise = runMatchJob(store, job.id, {
+      fetch: fetchImpl,
+      resolveCredential,
+    });
+    await waitForIntegrationCondition(() => {
+      if (p1Resolvers.length === 0) {
+        return false;
+      }
+      try {
+        const snapshot = readMatchCheckpoint(store, job.id).snapshot;
+        return snapshot.budget.reservations.some(
+          (entry) =>
+            entry.actorId === "p2" &&
+            entry.attempt === 1 &&
+            entry.receipt?.outcome === "http_error" &&
+            entry.receipt.status === 429,
+        );
+      } catch {
+        return false;
+      }
+    }, "p2 confirmed 429 receipt while p1 fetch is pending");
+    const baselineRaw = readFileSync(snapshotPath, "utf8");
+    writeFileSync(snapshotPath, "{broken-for-p1-record-attempt", "utf8");
+    assert.equal(p1Resolvers.length, 1);
+    p1Resolvers[0](waitChatResponse("p1 successful reply that cannot persist"));
+
+    let caught: unknown = null;
+    try {
+      await runPromise;
+    } catch (error) {
+      caught = error;
+    }
+    writeFileSync(snapshotPath, baselineRaw, "utf8");
+    assert.ok(
+      isConfiguredResumeHookError(caught),
+      caught instanceof Error ? caught.stack : String(caught),
+    );
+    assert.equal(
+      caught.hook,
+      "requestLedger.recordAttempt",
+      caught.stack,
+    );
+    assert.ok(caught.cause instanceof MatchStoreError);
+    assert.equal(caught.cause.code, "corrupted_record");
+    assert.equal(inspectMatchLock(store, job.id).active, false);
+    assert.equal(p2Attempt2Calls, 0);
+
+    // Before the fix, p2's still-live mocked backoff timer fires here and
+    // reserves/sends attempt 2 (and writes a receipt) after the lock is gone.
+    mock.timers.tick(250);
+    await flushIntegrationTasks();
+    assert.equal(
+      p2Attempt2Calls,
+      0,
+      "p2 must not issue attempt 2 after p1 fatal failure",
+    );
+    assert.equal(
+      readFileSync(snapshotPath, "utf8"),
+      baselineRaw,
+      "no peer reservation/receipt/decision write may occur after fatal failure",
+    );
+    assert.equal(inspectMatchLock(store, job.id).active, false);
+  } finally {
+    mock.timers.reset();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cross-seat abort gate B: p1 fatal recordAttempt failure aborts in-flight p2 fetch while lock held and late p2 response writes nothing", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ai-arena-recovery-integration-"));
+  try {
+    const store = openMatchStore(path.join(root, "store"), { create: true });
+    const job = createMatchJob(store, {
+      config: integrationConfig(2),
+      rules: normalizeNewMatchRuleset({ maxRounds: 2 }),
+      seed: 42,
+      driverKind: "openai",
+      deadlineMs: 5000,
+      maxAttempts: DURABLE_MAX_ATTEMPTS_MAX,
+      maxResponseBytes: 4096,
+      maxRequests: 6,
+    });
+    const snapshotPath = path.join(store.rootDir, job.id, "snapshot.json");
+    const pendingResolvers = new Map<string, (response: Response) => void>();
+    let fetchCalls = 0;
+    let p2Aborted = false;
+    let p2LockHeldAtAbort = false;
+    const fetchImpl: typeof globalThis.fetch = (_input, init) => {
+      fetchCalls += 1;
+      const body = JSON.parse(String(init?.body)) as { readonly model?: string };
+      const model = body.model ?? "";
+      if (model === "integration-model-a") {
+        return new Promise<Response>((resolve) => {
+          pendingResolvers.set(model, resolve);
+        });
+      }
+      const signal = init?.signal;
+      if (signal !== undefined && signal !== null) {
+        signal.addEventListener("abort", () => {
+          p2Aborted = true;
+          p2LockHeldAtAbort = inspectMatchLock(store, job.id).active;
+        });
+      }
+      return new Promise<Response>((resolve) => {
+        pendingResolvers.set(model, resolve);
+      });
+    };
+
+    const runPromise = runMatchJob(store, job.id, {
+      fetch: fetchImpl,
+      resolveCredential,
+    });
+    await waitForIntegrationCondition(
+      () =>
+        pendingResolvers.has("integration-model-a") &&
+        pendingResolvers.has("integration-model-b") &&
+        fetchCalls === 2,
+      "both p1 and p2 attempt-1 fetches pending",
+    );
+    const baseline = readMatchCheckpoint(store, job.id).snapshot;
+    assert.equal(baseline.budget.reservations.length, 2);
+    const baselineRaw = readFileSync(snapshotPath, "utf8");
+    writeFileSync(snapshotPath, "{broken-for-p1-late-peer", "utf8");
+    const resolveP1 = pendingResolvers.get("integration-model-a");
+    assert.ok(resolveP1 !== undefined);
+    resolveP1(waitChatResponse("p1 reply that cannot persist"));
+
+    let caught: unknown = null;
+    try {
+      await runPromise;
+    } catch (error) {
+      caught = error;
+    }
+    writeFileSync(snapshotPath, baselineRaw, "utf8");
+    assert.ok(
+      isConfiguredResumeHookError(caught),
+      caught instanceof Error ? caught.stack : String(caught),
+    );
+    assert.equal(
+      caught.hook,
+      "requestLedger.recordAttempt",
+      caught.stack,
+    );
+    assert.ok(caught.cause instanceof MatchStoreError);
+    assert.equal(caught.cause.code, "corrupted_record");
+    assert.equal(inspectMatchLock(store, job.id).active, false);
+    assert.equal(
+      p2Aborted,
+      true,
+      "in-flight peer fetch must be aborted by the same-run abort gate",
+    );
+    assert.equal(
+      p2LockHeldAtAbort,
+      true,
+      "peer abort/drain must complete while the store lock is still held",
+    );
+
+    const resolveP2 = pendingResolvers.get("integration-model-b");
+    assert.ok(resolveP2 !== undefined);
+    resolveP2(waitChatResponse("late p2 response after fatal failure"));
+    await flushIntegrationTasks();
+    assert.equal(
+      readFileSync(snapshotPath, "utf8"),
+      baselineRaw,
+      "late peer response must not write receipt/reservation/decision/commit",
+    );
+    assert.equal(fetchCalls, 2, "late peer response must not trigger retry/fetch");
+    const snapshot = readMatchCheckpoint(store, job.id).snapshot;
+    assert.equal(snapshot.committedRounds, 0);
+    for (const reservation of snapshot.budget.reservations) {
+      assert.equal(reservation.receipt, undefined);
+    }
+    assert.deepEqual(snapshot.decisionsByRound, {});
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

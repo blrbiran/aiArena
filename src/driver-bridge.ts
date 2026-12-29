@@ -49,6 +49,8 @@ export interface OpenAiChatDriverBridgeOptions {
   readonly deps: OpenAiChatDriverBridgeDeps;
   readonly maxAttempts: number;
   readonly maxResponseBytes: number;
+  /** Optional same-run abort signal forwarded to each driver attempt. */
+  readonly signal?: AbortSignal;
 }
 
 export type DriverBridgeFailureCode =
@@ -286,6 +288,7 @@ function validateBridgeOptions(
   readonly resolveCredential: CredentialResolver;
   readonly maxAttempts: number;
   readonly maxResponseBytes: number;
+  readonly signal: AbortSignal | undefined;
 } {
   if (typeof options !== "object" || options === null) {
     throw new TypeError("bridge options must be provided");
@@ -334,6 +337,7 @@ function validateBridgeOptions(
     resolveCredential: options.deps.resolveCredential,
     maxAttempts: options.maxAttempts,
     maxResponseBytes: options.maxResponseBytes,
+    signal: options.signal,
   };
 }
 
@@ -418,6 +422,9 @@ export function createOpenAiChatDriverBridge(
           maxAttempts: 1,
           timeoutMs: remainingMs,
           maxResponseBytes: resolved.maxResponseBytes,
+          ...(resolved.signal === undefined
+            ? {}
+            : { signal: resolved.signal }),
         },
         { fetch: resolved.fetchImpl },
       );

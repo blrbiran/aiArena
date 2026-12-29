@@ -6,6 +6,7 @@ import {
   type ConfiguredMatchPausedResult,
   type ConfiguredMatchResult,
   type ConfiguredMatchResume,
+  type ConfiguredMatchRunResult,
 } from "./configured-runner.ts";
 import { MALFORMED_DECISION_REPLY } from "./decision-reply.ts";
 import {
@@ -306,6 +307,7 @@ function readLedgerReserved(ledger: ConfiguredRequestLedger): number {
 }
 
 const RECOVERY_PAUSE_POLL_MS = 25;
+const RUN_ABORT_DRAIN_MS = 1_000;
 
 interface DecisionSlot {
   closed: boolean;
@@ -660,6 +662,35 @@ export async function runOpenAiConfiguredMatch(
 
   let requestsSent = resumeValidation.initialReserved;
   let budgetRefused = 0;
+  const runAbortController = new AbortController();
+  let runAborted = false;
+  let runFatalError: unknown = null;
+  interface TrackedDecisionPromise {
+    readonly promise: Promise<unknown>;
+    readonly slot: DecisionSlot;
+  }
+  const decisionPromises: TrackedDecisionPromise[] = [];
+  const decisionSlots = new Map<string, DecisionSlot>();
+  const decisionSlotKey = (displayRound: number, actorId: string): string =>
+    `${displayRound}:${actorId}`;
+  const abortRun = (error: unknown): void => {
+    if (runAborted) {
+      return;
+    }
+    runAborted = true;
+    runFatalError = error;
+    for (const slot of decisionSlots.values()) {
+      closeDecisionSlot(slot);
+    }
+    runAbortController.abort();
+  };
+  const failSlot = (slot: DecisionSlot, error: unknown): void => {
+    const wasOpen = !slot.closed && !slot.hasFailure;
+    recordSlotFailure(slot, error);
+    if (wasOpen) {
+      abortRun(error);
+    }
+  };
   const guardedFetchForSlot = (
     displayRound: number,
     actorId: string,
@@ -669,6 +700,9 @@ export async function runOpenAiConfiguredMatch(
     slot?: DecisionSlot,
   ): ChatFetch => {
     return async (url, init) => {
+      if (runAborted) {
+        throw new Error("run aborted after fatal local failure");
+      }
       if (requestsSent >= options.maxRequests) {
         budgetRefused += 1;
         throw new Error("openai request budget exhausted");
@@ -709,7 +743,7 @@ export async function runOpenAiConfiguredMatch(
             ) &&
             slot !== undefined
           ) {
-            recordSlotFailure(slot, error);
+            failSlot(slot, error);
           }
           throw error;
         }
@@ -718,6 +752,9 @@ export async function runOpenAiConfiguredMatch(
       }
       onReserved?.();
       const response = await options.deps.fetch(url, init);
+      if (runAborted) {
+        throw new Error("run aborted after fatal local failure");
+      }
       onResponse?.(response);
       return response;
     };
@@ -740,15 +777,7 @@ export async function runOpenAiConfiguredMatch(
     readonly round: number;
     result: DriverBridgeResult | null;
   }
-  interface TrackedDecisionPromise {
-    readonly promise: Promise<unknown>;
-    readonly slot: DecisionSlot;
-  }
   const decisionRecords: DecisionRecord[] = [];
-  const decisionPromises: TrackedDecisionPromise[] = [];
-  const decisionSlots = new Map<string, DecisionSlot>();
-  const decisionSlotKey = (displayRound: number, actorId: string): string =>
-    `${displayRound}:${actorId}`;
   const markDecisionClosed = (displayRound: number, actorId: string): void => {
     const slot = decisionSlots.get(decisionSlotKey(displayRound, actorId));
     if (slot !== undefined) {
@@ -780,7 +809,7 @@ export async function runOpenAiConfiguredMatch(
     try {
       return shouldPauseNow();
     } catch (error) {
-      recordSlotFailure(slot, error);
+      failSlot(slot, error);
       throw error;
     }
   };
@@ -800,6 +829,9 @@ export async function runOpenAiConfiguredMatch(
       }
     | { readonly status: "admission_closed" }
   > => {
+    if (runAborted) {
+      throw new Error("run aborted after fatal local failure");
+    }
     const activeLedger = ledger;
     if (activeLedger === undefined) {
       throw new Error("recovery attempt requires requestLedger");
@@ -817,7 +849,7 @@ export async function runOpenAiConfiguredMatch(
         );
       }
     } catch (error) {
-      recordSlotFailure(slot, error);
+      failSlot(slot, error);
       throw error;
     }
     let reserved = false;
@@ -855,6 +887,7 @@ export async function runOpenAiConfiguredMatch(
       // legacy multi-attempt loop on top of it.
       maxAttempts: 1,
       maxResponseBytes: options.maxResponseBytes,
+      signal: runAbortController.signal,
     });
     const bridgeDeadlineMs =
       attemptBudgetMs > 1 ? attemptBudgetMs - 1 : attemptBudgetMs;
@@ -877,7 +910,7 @@ export async function runOpenAiConfiguredMatch(
       throw error;
     }
     const elapsedMs = elapsedSafeMs(startedAt);
-    if (reserved && !slot.closed) {
+    if (reserved && !slot.closed && !runAborted) {
       // A late result after the model round has already closed/settled must
       // not call a storage hook or rewrite committed state. Leave the receipt
       // absent/unknown instead of failing an already successful game.
@@ -893,7 +926,7 @@ export async function runOpenAiConfiguredMatch(
           ),
         );
       } catch (error) {
-        recordSlotFailure(slot, error);
+        failSlot(slot, error);
         throw error;
       }
     }
@@ -905,6 +938,9 @@ export async function runOpenAiConfiguredMatch(
     displayRound: number,
     actorId: string,
   ): Promise<unknown> => {
+    if (runAborted) {
+      return null;
+    }
     if (ledger === undefined) {
       throw new Error("recovery decision requires requestLedger");
     }
@@ -953,7 +989,12 @@ export async function runOpenAiConfiguredMatch(
           first.result.code === "http_error" &&
           typeof firstStatus === "number" &&
           RECOVERY_RETRYABLE_HTTP_STATUSES.includes(firstStatus);
-        if (retryable && !slot.closed && !shouldPauseForSlot(slot)) {
+        if (
+          retryable &&
+          !slot.closed &&
+          !runAborted &&
+          !shouldPauseForSlot(slot)
+        ) {
           const retryAfterMs = parseRetryAfterMs(first.retryAfter, Date.now());
           const waitMs = Math.max(
             RECOVERY_DEFAULT_BACKOFF_MS,
@@ -978,6 +1019,7 @@ export async function runOpenAiConfiguredMatch(
               if (
                 !cancelledDuringWait &&
                 !slot.closed &&
+                !runAborted &&
                 !shouldPauseForSlot(slot)
               ) {
                 const remainingAfterWaitMs = Math.floor(
@@ -987,6 +1029,8 @@ export async function runOpenAiConfiguredMatch(
                   // No time left for a second attempt within the original round.
                 } else if (slot.closed) {
                   // The round closed before the second reservation/fetch.
+                } else if (runAborted) {
+                  // A fatal local failure closed the whole run.
                 } else if (requestsSent >= options.maxRequests) {
                   budgetRefused += 1;
                 } else {
@@ -1012,7 +1056,7 @@ export async function runOpenAiConfiguredMatch(
         record.result = finalResult;
         return finalResult;
       } catch (error) {
-        recordSlotFailure(slot, error);
+        failSlot(slot, error);
         throw error;
       }
     })();
@@ -1025,6 +1069,9 @@ export async function runOpenAiConfiguredMatch(
   const provider: ConfiguredDecisionProvider = async (
     request: ConfiguredDecisionRequest,
   ) => {
+    if (runAborted) {
+      return null;
+    }
     const displayRound = request.round + 1;
     const actorId = request.actorId;
     if (
@@ -1074,6 +1121,7 @@ export async function runOpenAiConfiguredMatch(
       },
       maxAttempts: options.maxAttempts,
       maxResponseBytes: options.maxResponseBytes,
+      signal: runAbortController.signal,
     });
     const record: DecisionRecord = {
       actorId: request.actorId,
@@ -1087,7 +1135,7 @@ export async function runOpenAiConfiguredMatch(
         record.result = result;
         return result;
       } catch (error) {
-        recordSlotFailure(slot, error);
+        failSlot(slot, error);
         throw error;
       }
     })();
@@ -1098,6 +1146,7 @@ export async function runOpenAiConfiguredMatch(
 
   const baseResumeBase = baseResumeFromOpenAiResume(resume);
   const originalOnDecision = resume?.onDecision;
+  const originalOnRoundCommitted = resume?.onRoundCommitted;
   const baseResume: ConfiguredMatchResume | undefined =
     baseResumeBase === undefined
       ? undefined
@@ -1108,23 +1157,78 @@ export async function runOpenAiConfiguredMatch(
             record: ModelDecisionRecord,
           ): unknown => {
             markDecisionClosed(displayRound, record.actorId);
-            if (originalOnDecision === undefined) {
+            if (runAborted || originalOnDecision === undefined) {
               return undefined;
             }
-            return Reflect.apply(originalOnDecision, resume, [
-              displayRound,
-              record,
-            ]);
+            try {
+              return Reflect.apply(originalOnDecision, resume, [
+                displayRound,
+                record,
+              ]);
+            } catch (error) {
+              abortRun(error);
+              throw error;
+            }
           },
+          ...(originalOnRoundCommitted === undefined
+            ? {}
+            : {
+                onRoundCommitted: (bytes: string): unknown => {
+                  if (runAborted) {
+                    return undefined;
+                  }
+                  try {
+                    return Reflect.apply(originalOnRoundCommitted, resume, [
+                      bytes,
+                    ]);
+                  } catch (error) {
+                    abortRun(error);
+                    throw error;
+                  }
+                },
+              }),
         };
-  const match = await runConfiguredMatch({
-    config,
-    seed: options.seed,
-    rules: options.rules,
-    deadlineMs: options.deadlineMs,
-    provider,
-    ...(baseResume === undefined ? {} : { resume: baseResume }),
-  });
+  const drainDecisionPromisesBounded = async (): Promise<void> => {
+    const entries = decisionPromises.map((entry) => entry.promise);
+    if (entries.length === 0) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(entries).then(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, RUN_ABORT_DRAIN_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  };
+  let match: ConfiguredMatchRunResult;
+  try {
+    match = await runConfiguredMatch({
+      config,
+      seed: options.seed,
+      rules: options.rules,
+      deadlineMs: options.deadlineMs,
+      provider,
+      ...(baseResume === undefined ? {} : { resume: baseResume }),
+    });
+  } catch (error) {
+    abortRun(error);
+    await drainDecisionPromisesBounded();
+    throw runFatalError ?? error;
+  }
+  if (runAborted) {
+    // A fatal local error triggered the run abort gate while the runner was
+    // unwinding; always surface the original fatal error and never return a
+    // false successful result.
+    await drainDecisionPromisesBounded();
+    throw runFatalError ?? new Error("run aborted after fatal local failure");
+  }
 
   // The runner hard deadline may have resolved a decision before the bridge's
   // own timer callback/microtasks finished. Await those bounded bridge

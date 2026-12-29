@@ -42,6 +42,8 @@ export interface OpenAiChatDriverConfig {
    */
   readonly timeoutMs?: number;
   readonly maxResponseBytes?: number;
+  /** Optional same-run abort signal owned by the caller. */
+  readonly signal?: AbortSignal;
 }
 
 export type ChatFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -113,6 +115,7 @@ interface ResolvedConfig {
   readonly maxAttempts: number;
   readonly timeoutMs: number;
   readonly maxResponseBytes: number;
+  readonly signal: AbortSignal | undefined;
 }
 
 type AttemptFailure =
@@ -217,6 +220,7 @@ function resolveConfig(config: OpenAiChatDriverConfig): ResolvedConfig {
       MIN_MAX_RESPONSE_BYTES_BOUND,
       MAX_MAX_RESPONSE_BYTES_BOUND,
     ),
+    signal: config.signal,
   };
 }
 
@@ -393,17 +397,33 @@ async function raceWithTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
   controller: AbortController,
+  externalSignal?: AbortSignal,
 ): Promise<
   | Readonly<{ timedOut: true }>
   | Readonly<{ timedOut: false; value: T }>
 > {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onExternalAbort: (() => void) | undefined;
   const timeoutPromise = new Promise<Readonly<{ timedOut: true }>>(
     (resolve) => {
-      timer = setTimeout(() => {
+      let settled = false;
+      const finishTimeout = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
         controller.abort();
         resolve({ timedOut: true });
-      }, timeoutMs);
+      };
+      timer = setTimeout(finishTimeout, timeoutMs);
+      if (externalSignal !== undefined) {
+        if (externalSignal.aborted) {
+          finishTimeout();
+          return;
+        }
+        onExternalAbort = finishTimeout;
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
     },
   );
   try {
@@ -417,6 +437,9 @@ async function raceWithTimeout<T>(
     if (timer !== undefined) {
       clearTimeout(timer);
     }
+    if (externalSignal !== undefined && onExternalAbort !== undefined) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -425,6 +448,9 @@ async function runAttempt(
   messages: readonly ChatMessage[],
   fetchImpl: ChatFetch,
 ): Promise<AttemptOutcome> {
+  if (config.signal?.aborted === true) {
+    return { kind: "timeout" };
+  }
   const controller = new AbortController();
   const body = JSON.stringify(
     buildChatRequestBody(config.model, messages),
@@ -495,6 +521,7 @@ async function runAttempt(
     attemptPromise,
     config.timeoutMs,
     controller,
+    config.signal,
   );
   if (raced.timedOut) {
     return { kind: "timeout" };
