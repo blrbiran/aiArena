@@ -25,13 +25,15 @@ function legacyRulesInput(
 ): Record<string, unknown> {
   const input = settingsToRulesInput(settings) as unknown as Record<string, unknown>;
   const damage = input.damage as Record<string, unknown>;
-  return {
+  const legacy = {
     ...input,
     damage: {
       range: damage.range,
       collisionDamageHp: damage.collisionDamageHp,
     },
   };
+  delete (legacy as Record<string, unknown>).ring;
+  return legacy;
 }
 
 test("Web Settings defaults expose shared shot-damage fields while producing legacy new-match rules", () => {

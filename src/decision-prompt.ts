@@ -1,5 +1,6 @@
 import { MAX_REASON_CODE_POINTS } from "./decision-reply.ts";
 import type { Observation } from "./observation.ts";
+import { computeRingBounds, type RingBounds } from "./ring.ts";
 import {
   DEFAULT_FLAT_DAMAGE,
   DEFAULT_GRAZE_DAMAGE_BPS,
@@ -21,6 +22,10 @@ export const SHOT_DAMAGE_DECISION_PROMPT_VERSION =
   "ai-arena-decision-prompt/post-move-shots/shot-damage-options/4";
 export const FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION =
   "ai-arena-decision-prompt/fixed-teams/post-move-shots/shot-damage-options/4";
+export const RING_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/post-move-shots/ring/5";
+export const FIXED_TEAM_RING_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/fixed-teams/post-move-shots/ring/5";
 
 interface ShotDamagePromptOptions {
   readonly distanceFalloffOff: boolean;
@@ -219,10 +224,53 @@ function renderVisiblePlayers(observation: Observation): readonly string[] {
   return lines;
 }
 
+function renderRingRoundLine(
+  label: "current" | "next",
+  bounds: RingBounds,
+): string {
+  const { safeRect } = bounds;
+  const danger =
+    bounds.inset === 0
+      ? "dangerCells=none (inset=0)"
+      : "dangerCells=outside safeRows/safeCols";
+  return `- ring ${label} round: round=${bounds.round} inset=${bounds.inset} safeRows=${safeRect.minRow}..${safeRect.maxRow} safeCols=${safeRect.minCol}..${safeRect.maxCol} damage=${bounds.damage} ${danger} (safe boundary inclusive)`;
+}
+
+function renderRingLines(
+  rules: Ruleset,
+  observationRound: number,
+  boardSize: number,
+): readonly string[] {
+  const ring = rules.ring;
+  if (ring === undefined || !ring.enabled) {
+    return [];
+  }
+  const currentRound = observationRound + 1;
+  const nextRound = observationRound + 2;
+  const current = computeRingBounds({
+    boardSize,
+    round: currentRound,
+    config: ring,
+  });
+  const next = computeRingBounds({
+    boardSize,
+    round: nextRound,
+    config: ring,
+  });
+  return [
+    `- ring: enabled=true startRound=${ring.startRound} shrinkEvery=${ring.shrinkEvery} insetPerShrink=${ring.insetPerShrink} minInset=${ring.minInset} maxInset=${ring.maxInset}; inset(r)=min(maxInset,minInset,floor((boardSize-1)/2),floor(max(0,r-startRound)/shrinkEvery)*insetPerShrink). Safe cells have edge distance >= inset(r), i.e. row and col in [inset, boardSize-1-inset] inclusive; boundary itself is safe. inset=0 means no danger cells.`,
+    `- ring damage formula: 4 + (round - startRound) when round >= startRound (0 before startRound or when disabled); ringDamage amount is capped at current HP (amount=min(HP,damage)) and can eliminate.`,
+    renderRingRoundLine("current", current),
+    renderRingRoundLine("next", next),
+    "- ring settlement: at the end of each round AFTER movement, combat, collision, reload and wait settle, and BEFORE survival energy reward, elimination ranking and next-round start, each still-living tank standing outside the safe rectangle takes ring damage once. Ring damage does not damage obstacles, cannot be absorbed by shield, does not grant attack energy, and never hits already-eliminated tanks. Completed wait charge still settles even if ring damage later eliminates the tank.",
+  ];
+}
+
 function renderRules(
   rules: Ruleset,
   postMove: boolean,
   shotDamage: ShotDamagePromptOptions | null,
+  ringLines: readonly string[],
 ): readonly string[] {
   const damageTable = JSON.stringify(rules.damage.table);
   const fixedTeams = rules.gameMode === "fixed-teams";
@@ -269,6 +317,7 @@ function renderRules(
     `- movement: move to a 4-neighbour (orthogonally adjacent) in-bounds open cell; when movers collide into the same cell, each colliding mover takes collisionDamageHp=${rules.movement.collisionDamageHp} damage.`,
     fireLine,
     ...(shotDamage === null ? [] : renderShotDamageLines(shotDamage)),
+    ...ringLines,
     ...(postMove
       ? [
           "- post-move target timing: you observe only the round-start board; fire commits to a fixed target cell and is not locked to a vehicle. Vehicles may move into or out of the shot path before shots settle; all shots use the post-move positions (after movement/collision, before combat damage), obstacles stay fixed at round start, and a shot stops at the first post-move blocker.",
@@ -413,21 +462,29 @@ export function buildDecisionPrompt(input: DecisionPromptInput): string {
 
   const postMove = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
   const shotDamage = postMove ? readShotDamagePromptOptions(rules) : null;
-  const promptVersion = shotDamage !== null
+  const ringEnabled = rules.ring?.enabled === true;
+  const ringLines = ringEnabled
+    ? renderRingLines(rules, observation.round, observation.boardSize)
+    : [];
+  const promptVersion = ringEnabled
     ? rules.gameMode === "fixed-teams"
-      ? FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
-      : SHOT_DAMAGE_DECISION_PROMPT_VERSION
-    : postMove
+      ? FIXED_TEAM_RING_DECISION_PROMPT_VERSION
+      : RING_DECISION_PROMPT_VERSION
+    : shotDamage !== null
       ? rules.gameMode === "fixed-teams"
-        ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
-        : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
-      : rules.gameMode === "fixed-teams"
-        ? FIXED_TEAM_DECISION_PROMPT_VERSION
-        : DECISION_PROMPT_VERSION;
+        ? FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
+        : SHOT_DAMAGE_DECISION_PROMPT_VERSION
+      : postMove
+        ? rules.gameMode === "fixed-teams"
+          ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+          : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+        : rules.gameMode === "fixed-teams"
+          ? FIXED_TEAM_DECISION_PROMPT_VERSION
+          : DECISION_PROMPT_VERSION;
   const lines: string[] = [
     `PROMPT_VERSION: ${promptVersion}`,
     "",
-    ...renderRules(rules, postMove, shotDamage),
+    ...renderRules(rules, postMove, shotDamage, ringLines),
     "",
     ...renderSelf(observation),
     "",

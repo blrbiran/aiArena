@@ -460,6 +460,7 @@ function validateEvent(
   playerCount: number,
   boardSize: number,
   distinguishGrazes: boolean,
+  ringEnabled: boolean,
   path: string,
 ): GameEvent {
   const record = expectRecord(value, "invalid_event", path);
@@ -664,6 +665,24 @@ function validateEvent(
     expectEventKeys([...common, "actorId", "charge"]);
     requireKnownActor("actorId");
     requireIntField("charge");
+  } else if (type === "ringDamage") {
+    if (!ringEnabled) {
+      reject("invalid_event", `${path}.type`);
+    }
+    expectEventKeys([
+      ...common,
+      "actorId",
+      "amount",
+      "hpBefore",
+      "hpAfter",
+    ]);
+    requireKnownActor("actorId");
+    const amount = requireIntField("amount");
+    const hpBefore = requireIntField("hpBefore");
+    const hpAfter = requireIntField("hpAfter");
+    if (amount > hpBefore || hpAfter !== hpBefore - amount) {
+      reject("invalid_event", path);
+    }
   } else if (type === "elimination") {
     expectEventKeys([...common, "actorId", "cause", "hp"]);
     requireKnownActor("actorId");
@@ -672,7 +691,8 @@ function validateEvent(
       cause !== "shot" &&
       cause !== "collision" &&
       cause !== "penalty" &&
-      cause !== "ultimate"
+      cause !== "ultimate" &&
+      !(cause === "ring" && ringEnabled)
     ) {
       reject("invalid_event", `${path}.cause`);
     }
@@ -1215,6 +1235,7 @@ export function parseViewerExportText(
   const gridReference = initialState.grid;
   const boardSize = rulesReference.boardSize;
   const distinguishGrazes = rulesEnableGraze(rulesReference);
+  const ringEnabled = rulesReference.ring?.enabled === true;
   const playerIds = initialState.players.map((player) => player.id);
   const playerIdSet = new Set(playerIds);
   const teamById = new Map(
@@ -1271,6 +1292,7 @@ export function parseViewerExportText(
         playerCount,
         boardSize,
         distinguishGrazes,
+        ringEnabled,
         `${path}.events[${eventIndex}]`,
       ),
     );

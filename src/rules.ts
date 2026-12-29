@@ -1,3 +1,8 @@
+import {
+  normalizeRingConfig,
+  type RingConfig,
+  type RingConfigInput,
+} from "./ring.ts";
 import type {
   FriendlyFirePolicy,
   GameMode,
@@ -30,6 +35,7 @@ const TOP_LEVEL_KEYS = [
   "damageTable",
   "movement",
   "illegal",
+  "ring",
   "maxRounds",
 ] as const;
 
@@ -427,6 +433,16 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     1,
   );
 
+  let ring: RingConfig | undefined;
+  if (rawPatch.ring !== undefined) {
+    const normalizedRing = normalizeRingConfig(
+      rawPatch.ring as RingConfigInput,
+    );
+    if (normalizedRing.enabled) {
+      ring = normalizedRing;
+    }
+  }
+
   const shieldEnergyCost = readInteger(
     shield.energyCost ?? 0,
     "shield.energyCost",
@@ -532,6 +548,7 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
       : {}),
     movement: Object.freeze({ collisionDamageHp }),
     illegal: Object.freeze({ penaltyHp, minHp }),
+    ...(ring === undefined ? {} : { ring }),
     maxRounds,
   };
   return Object.freeze(result);
@@ -549,8 +566,12 @@ export function normalizeNewMatchRuleset(
   if (!isRecord(patch)) {
     return normalizeRuleset(patch);
   }
+  const typedPatch = patch as RulesetInput;
+  const ringInput: RingConfigInput =
+    typedPatch.ring === undefined ? { enabled: true } : typedPatch.ring;
   return normalizeRuleset({
-    ...patch,
+    ...typedPatch,
+    ring: ringInput,
     rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
   });
 }

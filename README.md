@@ -178,7 +178,10 @@ context prompt. Bounds: `--timeout-ms` `1..600000` (default `600000`),
 `--max-attempts` `1..4` (default `2`), `--max-response-bytes`
 `128..1048576` (default `262144`), and `--max-requests` `1..1024` (default
 `64`) as a per-match total request cap that stops before making a call when
-exhausted. HTTP 4xx responses are never retried. Failures map to declared
+exhausted. `--ring on|off` controls the new-game electromagnetic ring (on by
+default for new matches; off restores the legacy no-ring rules and hash; old
+logs/checkpoints keep their recorded rules). HTTP 4xx responses are never
+retried. Failures map to declared
 static abstain codes (no raw provider text); the CLI prints deterministic
 aggregate counters on a separate `openai counters: {...}` stdout line with no
 timestamps, while the game log remains deterministic with no volatile
@@ -201,7 +204,8 @@ Expected: `run ok: wrote ... (3 round(s), ranking p2,p1, ... byte(s))` and
 `replay ok: 3 round(s), final state <sha256>, ranking p2,p1`, both exit 0. The
 `--out` path is exclusive-create and refuses pre-existing files (exit 1). Run
 bounds: `--seed` unsigned 32-bit, `--max-rounds` `1..1000`, `--timeout-ms`
-`1..600000` (default `600000`), plus the openai-only `--max-attempts`,
+`1..600000` (default `600000`), `--ring on|off` (new games only), plus the
+openai-only `--max-attempts`,
 `--max-response-bytes` and `--max-requests` bounds above. For durable
 `--checkpoint --driver openai`, `--max-attempts` defaults to `1` (single
 attempt) and accepts only `1` or `2`; `2` explicitly enables at most one
@@ -256,6 +260,14 @@ strategies in the browser; there are no provider/model/network calls.
   replay cursor; round 0 has no expanded detail. Desktop shows the details in a
   right column beside the board; narrow viewports (375px) put them below the
   board with internal scrolling (no page scroll jumps or clipping).
+- **Electromagnetic ring**: new matches default to the signed ring (starts at
+  round 5; 4 + (round - 5) damage once the first shrink creates dangerous
+  edge cells at round 8). The Web board/sidebar can toggle the ring overlay and
+  shows safe-zone status and recorded `ringDamage` events from the replay's
+  recorded rules/settlement (never from current Settings or recomputed hits);
+  legacy/imported ring-free replays stay ring-free. Settings, `simulate`, `run`,
+  and `scripts/run-script-batch.ts` (`--ring on|off`, `ring` option) all share
+  the same new-game helper; old logs/checkpoints/imports keep recorded rules.
 - **本局名次 / current-match final results**: shown in the side shell only at
   the terminal cursor of a verifiably complete match (elimination or round-cap
   settlement), derived from `replay.ranking` and settled elimination records.
@@ -365,6 +377,8 @@ exactly:
 
 - `config`: validated player config (normalized server-side)
 - `rules` (optional): new-match rules patch normalized with the current ruleset
+  (omitted ring defaults on; set `rules.ring = { "enabled": false }` to keep
+  legacy no-ring rules/hash)
 - `seed`: unsigned 32-bit integer
 - `deadlineMs`: positive safe integer
 - `maxResponseBytes`: positive safe integer
@@ -433,6 +447,11 @@ origin, producer, upload-authenticity or absolute tamper-proofness proof.
 - 2–4 players, `move`, `fire`, `reload`, `wait`, script `abstain`, basic
   movement collisions, line-of-sight/shot blocking, damage falloff, ammo/reload
   flow, illegal penalties, elimination and max-round cap, full ranking.
+- New matches default to the signed electromagnetic ring (`startRound=5`,
+  `shrinkEvery=3`, `insetPerShrink=1`, `minInset=9`, `maxInset=19`; damage
+  `4 + (round - 5)` only once the safe rectangle shrinks), with
+  `ringDamage`/`elimination.cause="ring"` wire records and recorded-rule Web
+  display plus per-entrypoint `--ring on|off` / Settings/template disable.
 - Deterministic offline `simulate` and `replay` commands with fresh-output and
   canonical-log checks, plus `scripts/verify-aiarena.ts` (`verify-aiarena`
   skill) for one-command offline verification.
@@ -457,8 +476,7 @@ origin, producer, upload-authenticity or absolute tamper-proofness proof.
   live model evaluation/benchmarking and no Web provider calls.
 - **Fixed teams in Web Play** (gated): edit and export their config in
   Settings and run it via the offline fake CLI; Web Play is still FFA. No
-  shrinking electrical ring, airdrops, `rules.yml` file loading, or real player
-  directories yet.
+  airdrops, `rules.yml` file loading, or real player directories yet.
 - **Model leaderboards** (gated): the offline `scripts/run-script-batch.ts`
   benchmark compares the two built-in scripts with seed and slot rotation and
   can report `insufficient_evidence`. No real-model ranking or Elo/

@@ -454,6 +454,7 @@ function rulesetInputFromNormalized(baseRules: Ruleset): RulesetInput {
     },
     movement: baseRules.movement,
     illegal: baseRules.illegal,
+    ...(baseRules.ring === undefined ? {} : { ring: baseRules.ring }),
     maxRounds: baseRules.maxRounds,
   };
 }

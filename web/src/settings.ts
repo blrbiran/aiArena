@@ -31,6 +31,7 @@ export interface WebGameSettings {
   readonly collisionDamageHp: number;
   readonly illegalPenaltyHp: number;
   readonly illegalMinHp: number;
+  readonly ring: boolean;
 }
 
 export interface NotAvailableKnob {
@@ -91,6 +92,7 @@ export const DEFAULT_WEB_SETTINGS: Readonly<WebGameSettings> = Object.freeze({
   collisionDamageHp: EFFECTIVE_DEFAULT_RULES.movement.collisionDamageHp,
   illegalPenaltyHp: EFFECTIVE_DEFAULT_RULES.illegal.penaltyHp,
   illegalMinHp: EFFECTIVE_DEFAULT_RULES.illegal.minHp,
+  ring: true,
 });
 
 export function updateSettings(
@@ -168,6 +170,7 @@ export function settingsToRulesInput(
       penaltyHp: settings.illegalPenaltyHp,
       minHp: settings.illegalMinHp,
     },
+    ring: { enabled: settings.ring },
     maxRounds: settings.maxRounds,
   };
 }

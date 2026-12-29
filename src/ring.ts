@@ -31,7 +31,7 @@ export interface RingInput {
   readonly config?: RingConfigInput;
 }
 
-export interface RingGeometry {
+export interface RingBounds {
   readonly enabled: boolean;
   readonly active: boolean;
   readonly boardSize: number;
@@ -40,6 +40,9 @@ export interface RingGeometry {
   readonly damage: number;
   readonly config: RingConfig;
   readonly safeRect: RingSafeRect;
+}
+
+export interface RingGeometry extends RingBounds {
   readonly safeCells: readonly Coord[];
   /** Sorted cells outside the safe rectangle; alias of damageCells. */
   readonly powerCells: readonly Coord[];
@@ -72,14 +75,16 @@ function readNonNegativeInteger(
   value: unknown,
   label: string,
   minimum = 0,
+  maximum = Number.MAX_SAFE_INTEGER,
 ): number {
   if (
     typeof value !== "number" ||
     !Number.isSafeInteger(value) ||
-    value < minimum
+    value < minimum ||
+    value > maximum
   ) {
     throw new Error(
-      `ring config.${label} must be an integer >= ${minimum}`,
+      `ring config.${label} must be an integer between ${minimum} and ${maximum}`,
     );
   }
   return value;
@@ -90,10 +95,11 @@ function readConfigInteger(
   fallback: number,
   label: string,
   minimum = 0,
+  maximum = 101,
 ): number {
   return value === undefined
     ? fallback
-    : readNonNegativeInteger(value, label, minimum);
+    : readNonNegativeInteger(value, label, minimum, maximum);
 }
 
 /**
@@ -125,12 +131,14 @@ export function normalizeRingConfig(
       DEFAULT_RING_CONFIG.startRound,
       "startRound",
       0,
+      1000,
     ),
     shrinkEvery: readConfigInteger(
       input.shrinkEvery,
       DEFAULT_RING_CONFIG.shrinkEvery,
       "shrinkEvery",
       1,
+      1000,
     ),
     insetPerShrink: readConfigInteger(
       input.insetPerShrink,
@@ -184,7 +192,12 @@ function assertRound(value: unknown): number {
  * Safe cells have edge distance >= inset(r), so the safe rectangle is
  * [inset, size-1-inset] on both axes. Returns frozen structures only.
  */
-export function computeRing(input: RingInput): RingGeometry {
+/**
+ * O(1) ring geometry: computes only inset, damage and inclusive safe bounds.
+ * Does not allocate per-cell arrays, so engine settlement and prompt/Web
+ * display can query any board size without O(boardSize^2) work.
+ */
+export function computeRingBounds(input: RingInput): RingBounds {
   if (!isRecord(input)) {
     throw new Error("ring input must be an object");
   }
@@ -206,27 +219,53 @@ export function computeRing(input: RingInput): RingGeometry {
   const active = config.enabled && round >= config.startRound;
   const damage = active ? 4 + (round - config.startRound) : 0;
 
-  const minRow = inset;
-  const maxRow = boardSize - 1 - inset;
-  const minCol = inset;
-  const maxCol = boardSize - 1 - inset;
-  const safeRect: RingSafeRect = Object.freeze({
-    minRow,
-    maxRow,
-    minCol,
-    maxCol,
+  return Object.freeze({
+    enabled: config.enabled,
+    active,
+    boardSize,
+    round,
+    inset,
+    damage,
+    config,
+    safeRect: Object.freeze({
+      minRow: inset,
+      maxRow: boardSize - 1 - inset,
+      minCol: inset,
+      maxCol: boardSize - 1 - inset,
+    }),
   });
+}
 
+/** O(1) cell query: 0 inside the inclusive safe rectangle or when inset=0. */
+export function ringCellDamage(cell: Coord, bounds: RingBounds): number {
+  if (!bounds.enabled || !bounds.active || bounds.inset === 0) {
+    return 0;
+  }
+  const { safeRect } = bounds;
+  if (
+    cell.row >= safeRect.minRow &&
+    cell.row <= safeRect.maxRow &&
+    cell.col >= safeRect.minCol &&
+    cell.col <= safeRect.maxCol
+  ) {
+    return 0;
+  }
+  return bounds.damage;
+}
+
+export function computeRing(input: RingInput): RingGeometry {
+  const bounds = computeRingBounds(input);
+  const { boardSize, safeRect } = bounds;
   const safeCells: Coord[] = [];
   const damageCells: Coord[] = [];
   for (let row = 0; row < boardSize; row += 1) {
     for (let col = 0; col < boardSize; col += 1) {
       const cell: Coord = Object.freeze({ row, col });
       if (
-        row >= minRow &&
-        row <= maxRow &&
-        col >= minCol &&
-        col <= maxCol
+        row >= safeRect.minRow &&
+        row <= safeRect.maxRow &&
+        col >= safeRect.minCol &&
+        col <= safeRect.maxCol
       ) {
         safeCells.push(cell);
       } else {
@@ -236,16 +275,8 @@ export function computeRing(input: RingInput): RingGeometry {
   }
   const frozenSafe = Object.freeze(safeCells);
   const frozenDamage = Object.freeze(damageCells);
-
   return Object.freeze({
-    enabled: config.enabled,
-    active,
-    boardSize,
-    round,
-    inset,
-    damage,
-    config,
-    safeRect,
+    ...bounds,
     safeCells: frozenSafe,
     powerCells: frozenDamage,
     damageCells: frozenDamage,

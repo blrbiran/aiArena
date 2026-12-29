@@ -175,11 +175,9 @@ test("CLI run --driver fake new games use the post-move rules version and hash",
 
 test("script batch plan and generated logs use the post-move rules version and hash", () => {
   const plan = planScriptBatch({ seeds: [5], maxRounds: 12 });
-  const expectedRules = normalizeRuleset({
-    maxRounds: 12,
-    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
-  });
+  const expectedRules = normalizeNewMatchRuleset({ maxRounds: 12 });
   assert.deepEqual(plan.rules, expectedRules);
+  assert.ok(plan.rules.ring?.enabled === true);
   assert.equal(plan.manifest.condition.rulesetHash, hashCanonicalState(expectedRules));
   const generated = generateScriptBatchLogs(plan);
   assert.equal(generated.logs.length, 2);

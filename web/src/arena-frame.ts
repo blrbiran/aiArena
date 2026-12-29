@@ -251,7 +251,42 @@ function localizeCause(cause: string, language: Language): string {
   if (cause === "penalty") {
     return t(language, "causePenalty");
   }
+  if (cause === "ring") {
+    return t(language, "causeRing");
+  }
   return cause;
+}
+
+function ringDamageSuffix(
+  events: readonly GameEvent[],
+  actorId: string,
+  language: Language,
+): string {
+  const ringDamage = events.find(
+    (event) => event.type === "ringDamage" && event.actorId === actorId,
+  );
+  if (ringDamage === undefined) {
+    return "";
+  }
+  const amount = ringDamage.amount;
+  const hpBefore = ringDamage.hpBefore;
+  const hpAfter = ringDamage.hpAfter;
+  if (
+    typeof amount !== "number" ||
+    !Number.isSafeInteger(amount) ||
+    amount < 0 ||
+    typeof hpBefore !== "number" ||
+    !Number.isSafeInteger(hpBefore) ||
+    typeof hpAfter !== "number" ||
+    !Number.isSafeInteger(hpAfter)
+  ) {
+    return "";
+  }
+  return t(language, "resultRingDamageSuffix", {
+    amount,
+    hpBefore,
+    hpAfter,
+  });
 }
 
 function resultForDecision(
@@ -260,7 +295,20 @@ function resultForDecision(
   language: Language,
 ): string {
   if ("abstain" in decision) {
-    return t(language, "resultAbstain");
+    let result = t(language, "resultAbstain");
+    result += ringDamageSuffix(events, decision.actorId, language);
+    const ringElimination = events.find(
+      (event) =>
+        event.type === "elimination" &&
+        event.actorId === decision.actorId &&
+        event.cause === "ring",
+    );
+    if (ringElimination !== undefined) {
+      result += t(language, "resultEliminatedSuffix", {
+        cause: localizeCause("ring", language),
+      });
+    }
+    return result;
   }
   const actorId = decision.actorId;
   const actorEvents = events.filter((event) => event.actorId === actorId);
@@ -385,6 +433,7 @@ function resultForDecision(
     });
   }
 
+  actionResult += ringDamageSuffix(events, actorId, language);
   const elimination = actorEvents.find(
     (event) => event.type === "elimination",
   );

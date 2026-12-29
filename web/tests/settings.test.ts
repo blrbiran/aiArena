@@ -53,6 +53,7 @@ test("web defaults mirror one normalizeRuleset default object", () => {
     effective.illegal.penaltyHp,
   );
   assert.equal(DEFAULT_WEB_SETTINGS.illegalMinHp, effective.illegal.minHp);
+  assert.equal(DEFAULT_WEB_SETTINGS.ring, true);
 
   const input = settingsToRulesInput(DEFAULT_WEB_SETTINGS) as unknown as {
     readonly damage: Record<string, unknown>;
@@ -65,14 +66,16 @@ test("web defaults mirror one normalizeRuleset default object", () => {
     distinguishGrazes: false,
     grazeDamageBps: 5000,
   });
+  const legacyInput = {
+    ...(settingsToRulesInput(DEFAULT_WEB_SETTINGS) as unknown as Record<string, unknown>),
+    damage: {
+      range: input.damage.range,
+      collisionDamageHp: input.damage.collisionDamageHp,
+    },
+  };
+  delete (legacyInput as Record<string, unknown>).ring;
   assert.deepEqual(
-    normalizeRuleset({
-      ...(settingsToRulesInput(DEFAULT_WEB_SETTINGS) as unknown as Record<string, unknown>),
-      damage: {
-        range: input.damage.range,
-        collisionDamageHp: input.damage.collisionDamageHp,
-      },
-    } as never),
+    normalizeRuleset(legacyInput as never),
     effective,
   );
 });
@@ -142,6 +145,7 @@ test("settings map to rules input and future matches use the new values", () => 
       grazeDamageBps: 7500,
     },
     illegal: { penaltyHp: 4, minHp: 2 },
+    ring: { enabled: true },
     maxRounds: 12,
   });
   const config = buildGameConfig(next);

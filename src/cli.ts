@@ -64,10 +64,10 @@ const MAX_SEED = 0xffffffff;
 const MAX_ROUNDS_CAP = 1000;
 
 const USAGE = `Usage:
-  npm run cli -- simulate --seed <integer> --players <2..4> --max-rounds <positive integer> [shot-damage options] --out <fresh filename>
+  npm run cli -- simulate --seed <integer> --players <2..4> --max-rounds <positive integer> [--ring on|off] [shot-damage options] --out <fresh filename>
   npm run cli -- replay <filename>
-  npm run cli -- run --config <json> --driver fake --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--checkpoint [--store-dir <dir>]] [shot-damage options] --out <fresh filename>
-  npm run cli -- run --config <json> --driver openai --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--max-attempts <1..${MAX_ATTEMPTS_BOUND}>] [--max-response-bytes <${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND}>] [--max-requests <1..${MAX_REQUESTS_BOUND}>] [--checkpoint [--store-dir <dir>]] [shot-damage options] --out <fresh filename>
+  npm run cli -- run --config <json> --driver fake --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--ring on|off] [--checkpoint [--store-dir <dir>]] [shot-damage options] --out <fresh filename>
+  npm run cli -- run --config <json> --driver openai --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--max-attempts <1..${MAX_ATTEMPTS_BOUND}>] [--max-response-bytes <${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND}>] [--max-requests <1..${MAX_REQUESTS_BOUND}>] [--ring on|off] [--checkpoint [--store-dir <dir>]] [shot-damage options] --out <fresh filename>
   npm run cli -- resume <matchId> [--out <fresh filename>] [--store-dir <dir>]
   npm run cli -- status <matchId> [--store-dir <dir>]
   npm run cli -- export-viewer <verified log filename> --out <fresh filename> [--driver-kind script|model]
@@ -78,6 +78,9 @@ Resumable configured matches (checkpoint/resume/status):
   --max-attempts with --checkpoint --driver openai: ${DURABLE_MAX_ATTEMPTS_DEFAULT} (default, single attempt) or ${DURABLE_MAX_ATTEMPTS_MAX} (explicitly enable at most one automatic recovery retry after an explicit HTTP 429 or 503 only; each attempt counts toward --max-requests; no retry on timeout, other HTTP, malformed response, pause or budget exhaustion)
   resume         continue the same match from its private snapshot (restores config/rules/budget, never resets budgets, completed matches never call a runner)
   status         read-only safe progress summary (no paths, config, credentials or prompts; includes recovery attempts and interrupted responses)
+
+Ring option (new matches only; defaults to on for new games, old logs/resumes keep recorded rules):
+  --ring on|off                   enable the signed electromagnetic ring (default) or disable it for legacy no-ring rules/hash
 
 Shot-damage options (new matches only; omitted = current behavior; inactive values are not materialized):
   --distance-falloff on|off       distance damage table (on, default) or flat damage (off)
@@ -127,6 +130,7 @@ interface SimulateArgs {
   readonly seed: number;
   readonly players: number;
   readonly maxRounds: number;
+  readonly ring?: boolean;
   readonly shotDamage: ShotDamageOptionsInput;
   readonly out: string;
 }
@@ -150,6 +154,12 @@ function parseOnOff(text: string, flag: string): boolean {
     return false;
   }
   throw new UsageError(`${flag} must be "on" or "off", got ${JSON.stringify(text)}`);
+}
+
+function ringPatch(
+  enabled: boolean | undefined,
+): Pick<RulesetInput, "ring"> {
+  return enabled === undefined ? {} : { ring: { enabled } };
 }
 
 function parseShotDamageOptions(
@@ -233,6 +243,7 @@ function parseSimulateArgs(args: readonly string[]): SimulateArgs {
     "--seed",
     "--players",
     "--max-rounds",
+    "--ring",
     "--distance-falloff",
     "--flat-damage",
     "--distinguish-grazes",
@@ -282,10 +293,14 @@ function parseSimulateArgs(args: readonly string[]): SimulateArgs {
   if (out.length === 0) {
     throw new UsageError("--out must be a non-empty path");
   }
+  const ring = values.has("--ring")
+    ? parseOnOff(values.get("--ring")!, "--ring")
+    : undefined;
   return {
     seed,
     players,
     maxRounds,
+    ...(ring === undefined ? {} : { ring }),
     shotDamage: parseShotDamageOptions(values),
     out,
   };
@@ -298,6 +313,7 @@ function runSimulate(args: readonly string[]): number {
   try {
     const rules = normalizeNewMatchRuleset({
       maxRounds: parsed.maxRounds,
+      ...ringPatch(parsed.ring),
       ...shotDamagePatch(parsed.shotDamage),
     });
     const result = simulate(parsed.seed, parsed.players, rules);
@@ -385,6 +401,7 @@ interface RunArgs {
   readonly maxAttempts: number;
   readonly maxResponseBytes: number;
   readonly maxRequests: number;
+  readonly ring?: boolean;
   readonly shotDamage: ShotDamageOptionsInput;
   readonly out: string;
   readonly checkpoint: boolean;
@@ -402,6 +419,7 @@ function parseRunArgs(args: readonly string[]): RunArgs {
     "--max-attempts",
     "--max-response-bytes",
     "--max-requests",
+    "--ring",
     "--distance-falloff",
     "--flat-damage",
     "--distinguish-grazes",
@@ -530,6 +548,9 @@ function parseRunArgs(args: readonly string[]): RunArgs {
       throw new UsageError("--store-dir must be a non-empty path");
     }
   }
+  const ring = values.has("--ring")
+    ? parseOnOff(values.get("--ring")!, "--ring")
+    : undefined;
   return {
     configPath,
     driver,
@@ -539,6 +560,7 @@ function parseRunArgs(args: readonly string[]): RunArgs {
     maxAttempts,
     maxResponseBytes,
     maxRequests,
+    ...(ring === undefined ? {} : { ring }),
     shotDamage: parseShotDamageOptions(values),
     out,
     checkpoint,
@@ -755,6 +777,7 @@ async function runConfigured(
   try {
     const rules = normalizeNewMatchRuleset({
       maxRounds: parsed.maxRounds,
+      ...ringPatch(parsed.ring),
       ...shotDamagePatch(parsed.shotDamage),
     });
     if (parsed.checkpoint) {

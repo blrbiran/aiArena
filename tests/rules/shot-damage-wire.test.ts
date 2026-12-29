@@ -284,7 +284,10 @@ test("legacy v1 and existing post-move replay bytes stay fixed without retroacti
   const legacyReplay = replayGameLog(legacyRaw);
   assert.equal(legacyReplay.finalStateHash, hashCanonicalState(legacy.finalState));
 
-  const postMoveRules = normalizeNewMatchRuleset({ maxRounds: 5 });
+  const postMoveRules = normalizeNewMatchRuleset({
+    maxRounds: 5,
+    ring: { enabled: false },
+  });
   const postMove = simulate(42, 2, postMoveRules);
   const postMoveRaw = canonicalJsonl(createGameLog(postMove));
   assert.equal(
