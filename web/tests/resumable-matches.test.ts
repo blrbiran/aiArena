@@ -137,6 +137,25 @@ test("client uses only fixed same-origin match routes and secure POST headers", 
   assert.equal(resumableMatchExportHref("match-0001"), "/api/matches/match-0001/export");
 });
 
+test("getResumableMatch rejects a response whose match id differs from the requested id", async () => {
+  const wrongIdCalls: RecordedCall[] = [];
+  const fetcher: ResumableMatchesFetcher = async (input, init) => {
+    wrongIdCalls.push({ input, init });
+    return jsonResponse({
+      match: { ...MATCH, id: "match-0002" },
+    });
+  };
+  await assert.rejects(
+    () => getResumableMatch("match-0001", fetcher),
+    (error: unknown) =>
+      error instanceof ResumableMatchesClientError &&
+      error.code === "invalid_response",
+  );
+  assert.equal(wrongIdCalls.length, 1);
+  assert.equal(wrongIdCalls[0]?.input, "/api/matches/match-0001");
+  assert.equal(wrongIdCalls[0]?.init?.method, "GET");
+});
+
 test("client rejects arbitrary path/URL-like IDs before any request", async () => {
   const { calls, fetcher } = recordingFetcher({ match: MATCH });
   const badIds = [
@@ -415,7 +434,18 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.ok(!clientSource.includes("https://"));
   assert.ok(!clientSource.includes("baseUrl"));
   assert.ok(!clientSource.includes("apiKey"));
-  assert.match(panelSource, /listResumableMatches\(fetcher\)/);
+  assert.match(panelSource, /createResumableMatchesReadController/);
+  assert.ok(!panelSource.includes("listResumableMatches"));
+  assert.ok(!panelSource.includes("setInterval"));
+  assert.match(
+    clientSource,
+    /listResumableMatches\(fetcher, aborter\.signal\)/,
+  );
+  assert.match(
+    clientSource,
+    /getResumableMatch\(id, fetcher, aborter\.signal\)/,
+  );
+  assert.match(clientSource, /activeResumableMatchIds\(matches\)/);
   assert.match(panelSource, /resumeResumableMatch\(match\.id, fetcher\)/);
   assert.match(panelSource, /pauseResumableMatch\(match\.id, fetcher\)/);
   assert.match(panelSource, /ResumableBudgetSummary/);
@@ -432,8 +462,10 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.match(rowSource, /resumableRecoveryAttempts/);
   assert.match(panelSource, /resumableRecoveryNote/);
 
-  const firstEffect = panelSource.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[fetcher\]\);/)?.[0] ?? "";
-  assert.ok(firstEffect.includes("listResumableMatches(fetcher)"));
+  const firstEffect = panelSource.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[fetcher, refreshIntervalMs, pollMatches\]\);/)?.[0] ?? "";
+  assert.ok(firstEffect.includes("createResumableMatchesReadController"));
+  assert.ok(firstEffect.includes("controller.start()"));
+  assert.ok(firstEffect.includes("controller.dispose()"));
   assert.ok(!firstEffect.includes("startResumableMatch"));
   assert.ok(!firstEffect.includes("pauseResumableMatch"));
   assert.ok(!firstEffect.includes("resumeResumableMatch"));

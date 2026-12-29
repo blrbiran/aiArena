@@ -44,6 +44,10 @@ import type {
   ConfiguredRequestLedger,
 } from "./resume-hooks.ts";
 import type { Ruleset } from "./types.ts";
+import {
+  TRANSPORT_MANAGED_FETCH,
+  type TransportObserver,
+} from "./transport-observation.ts";
 
 export {
   DEFAULT_MAX_ATTEMPTS,
@@ -102,6 +106,8 @@ export interface OpenAiConfiguredRunOptions {
   readonly maxRequests: number;
   readonly deps: OpenAiCliDeps;
   readonly resume?: OpenAiConfiguredMatchResume;
+  /** Optional diagnostic-only transport observer; never authoritative. */
+  readonly transportObserver?: TransportObserver;
 }
 
 export interface OpenAiRunCounters {
@@ -210,6 +216,23 @@ export function openAiProviderRequirements(
     );
   }
   return requirementsForNormalizedConfig(normalized.config);
+}
+
+function resolveTransportObserver(
+  value: unknown,
+): TransportObserver | undefined {
+  try {
+    if (typeof value !== "object" || value === null) {
+      return undefined;
+    }
+    const candidate = value as { beginAttempt?: unknown };
+    if (typeof candidate.beginAttempt !== "function") {
+      return undefined;
+    }
+    return value as TransportObserver;
+  } catch {
+    return undefined;
+  }
 }
 
 function validateRunOptions(
@@ -671,6 +694,9 @@ export async function runOpenAiConfiguredMatch(
 ): Promise<OpenAiConfiguredRunOutcome> {
   const config = validateRunOptions(options);
   requirementsForNormalizedConfig(config);
+  const transportObserver = resolveTransportObserver(
+    options.transportObserver,
+  );
   const resumeValidation = validateOpenAiResume(options);
   const ledger = resumeValidation.ledger;
   const resume = resumeValidation.resume;
@@ -715,7 +741,7 @@ export async function runOpenAiConfiguredMatch(
     slot?: DecisionSlot,
     onResponseHeadersMs?: (responseHeadersMs: number) => void,
   ): ChatFetch => {
-    return async (url, init) => {
+    const fetchForSlot: ChatFetch = async (url, init, onSend) => {
       if (runAborted) {
         throw new Error("run aborted after fatal local failure");
       }
@@ -767,6 +793,7 @@ export async function runOpenAiConfiguredMatch(
         requestsSent += 1;
       }
       onReserved?.();
+      onSend?.();
       const headersStartedAt =
         onResponseHeadersMs === undefined ? null : performance.now();
       const response = await options.deps.fetch(url, init);
@@ -779,6 +806,10 @@ export async function runOpenAiConfiguredMatch(
       onResponse?.(response);
       return response;
     };
+    Object.defineProperty(fetchForSlot, TRANSPORT_MANAGED_FETCH, {
+      value: true,
+    });
+    return fetchForSlot;
   };
 
   const aggregate = {
@@ -913,6 +944,14 @@ export async function runOpenAiConfiguredMatch(
       maxAttempts: 1,
       maxResponseBytes: options.maxResponseBytes,
       signal: runAbortController.signal,
+      ...(transportObserver === undefined
+        ? {}
+        : {
+            transport: {
+              observer: transportObserver,
+              attemptBase: attempt,
+            },
+          }),
     });
     const bridgeDeadlineMs =
       attemptBudgetMs > 1 ? attemptBudgetMs - 1 : attemptBudgetMs;
@@ -1151,6 +1190,13 @@ export async function runOpenAiConfiguredMatch(
       maxAttempts: options.maxAttempts,
       maxResponseBytes: options.maxResponseBytes,
       signal: runAbortController.signal,
+      ...(transportObserver === undefined
+        ? {}
+        : {
+            transport: {
+              observer: transportObserver,
+            },
+          }),
     });
     const record: DecisionRecord = {
       actorId: request.actorId,

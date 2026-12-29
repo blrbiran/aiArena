@@ -188,36 +188,36 @@
   overflow-wrap: anywhere;
 }
 
-.resumable-phase-in_progress,
-.resumable-status-running {
+.resumable-phase-badge.resumable-phase-in_progress,
+.resumable-status-badge.resumable-status-running {
   color: var(--cream);
   background: var(--asphalt);
   border-color: var(--asphalt-deep);
 }
 
-.resumable-phase-paused,
-.resumable-phase-resumable {
+.resumable-phase-badge.resumable-phase-paused,
+.resumable-phase-badge.resumable-phase-resumable {
   color: var(--ink);
   background: var(--paper);
   border-color: var(--ink);
 }
 
-.resumable-phase-completed,
-.resumable-status-completed {
+.resumable-phase-badge.resumable-phase-completed,
+.resumable-status-badge.resumable-status-completed {
   color: #064a4c;
   background: var(--teal-soft);
   border-color: var(--teal-dark);
 }
 
-.resumable-phase-error,
-.resumable-status-error,
-.resumable-status-blocked {
+.resumable-phase-badge.resumable-phase-error,
+.resumable-status-badge.resumable-status-error,
+.resumable-status-badge.resumable-status-blocked {
   color: #6e1b10;
   background: var(--vermilion-soft);
   border-color: var(--vermilion-dark);
 }
 
-.resumable-phase-blocked {
+.resumable-phase-badge.resumable-phase-blocked {
   color: #6e1b10;
   background: var(--vermilion-soft);
   border-color: var(--vermilion-dark);

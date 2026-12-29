@@ -9,7 +9,7 @@ import {
 } from "./viewer-import.ts";
 import "./viewer-import.css";
 
-export type ViewerImportOrigin = "file" | "saved-match";
+export type ViewerImportOrigin = "file" | "saved-match" | "demo";
 
 export interface ViewerImportPanelProps {
   readonly language: Language;
@@ -101,6 +101,7 @@ export function ViewerReplayStatusPanel({
     return null;
   }
   const savedMatch = origin === "saved-match";
+  const demo = origin === "demo";
   return (
     <section
       className="viewer-import viewer-import-status"
@@ -112,17 +113,21 @@ export function ViewerReplayStatusPanel({
           <p className="eyebrow">
             {t(
               language,
-              savedMatch
-                ? "viewerImportSavedMatchEyebrow"
-                : "viewerImportEyebrow",
+              demo
+                ? "viewerImportDemoEyebrow"
+                : savedMatch
+                  ? "viewerImportSavedMatchEyebrow"
+                  : "viewerImportEyebrow",
             )}
           </p>
           <h2 id={titleId}>
             {t(
               language,
-              savedMatch
-                ? "viewerImportSavedMatchTitle"
-                : "viewerImportImportedTitle",
+              demo
+                ? "viewerImportDemoTitle"
+                : savedMatch
+                  ? "viewerImportSavedMatchTitle"
+                  : "viewerImportImportedTitle",
             )}
           </h2>
         </div>
@@ -130,9 +135,11 @@ export function ViewerReplayStatusPanel({
       <p className="viewer-import-note">
         {t(
           language,
-          savedMatch
-            ? "viewerImportSavedMatchNote"
-            : "viewerImportNoNetworkNote",
+          demo
+            ? "viewerImportDemoNote"
+            : savedMatch
+              ? "viewerImportSavedMatchNote"
+              : "viewerImportNoNetworkNote",
         )}
       </p>
 
@@ -140,9 +147,11 @@ export function ViewerReplayStatusPanel({
         <p>
           {t(
             language,
-            savedMatch
-              ? "viewerImportSavedMatchAuthenticity"
-              : "viewerImportAuthenticity",
+            demo
+              ? "viewerImportDemoAuthenticity"
+              : savedMatch
+                ? "viewerImportSavedMatchAuthenticity"
+                : "viewerImportAuthenticity",
           )}
         </p>
         <p>{viewerImportDriverLabel(imported.metadata, language)}</p>
@@ -162,7 +171,11 @@ export function ViewerReplayStatusPanel({
         >
           {t(
             language,
-            savedMatch ? "viewerImportExitSavedMatch" : "viewerImportExit",
+            demo
+              ? "viewerImportExitDemo"
+              : savedMatch
+                ? "viewerImportExitSavedMatch"
+                : "viewerImportExit",
           )}
         </button>
       </div>

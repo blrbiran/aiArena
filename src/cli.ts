@@ -42,6 +42,10 @@ import {
 import { assertMatchResumeSupported } from "./match-protocol.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
 import {
+  createTransportDiagnosticsRecorder,
+  type TransportDiagnosticsRecorder,
+} from "./transport-observation.ts";
+import {
   DURABLE_MAX_ATTEMPTS_DEFAULT,
   DURABLE_MAX_ATTEMPTS_MAX,
 } from "./resume-hooks.ts";
@@ -68,7 +72,7 @@ const USAGE = `Usage:
   npm run cli -- simulate --seed <integer> --players <2..4> --max-rounds <positive integer> [--ring on|off] [shot-damage options] --out <fresh filename>
   npm run cli -- replay <filename>
   npm run cli -- run --config <json> --driver fake --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--ring on|off] [--checkpoint [--store-dir <dir>]] [shot-damage options] --out <fresh filename>
-  npm run cli -- run --config <json> --driver openai --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--max-attempts <1..${MAX_ATTEMPTS_BOUND}>] [--max-response-bytes <${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND}>] [--max-requests <1..${MAX_REQUESTS_BOUND}>] [--ring on|off] [--checkpoint [--store-dir <dir>]] [shot-damage options] --out <fresh filename>
+  npm run cli -- run --config <json> --driver openai --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--max-attempts <1..${MAX_ATTEMPTS_BOUND}>] [--max-response-bytes <${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND}>] [--max-requests <1..${MAX_REQUESTS_BOUND}>] [--transport-diagnostics <fresh filename>] [--ring on|off] [--checkpoint [--store-dir <dir>]] [shot-damage options] --out <fresh filename>
   npm run cli -- resume <matchId> [--out <fresh filename>] [--store-dir <dir>]
   npm run cli -- status <matchId> [--store-dir <dir>]
   npm run cli -- export-viewer <verified log filename> --out <fresh filename> [--driver-kind script|model]
@@ -97,6 +101,7 @@ Bounds:
   --max-attempts openai attempts per decision: non-checkpoint integer 1..${MAX_ATTEMPTS_BOUND} (default ${DEFAULT_MAX_ATTEMPTS}); --checkpoint defaults to ${DURABLE_MAX_ATTEMPTS_DEFAULT} and supports ${DURABLE_MAX_ATTEMPTS_DEFAULT} or ${DURABLE_MAX_ATTEMPTS_MAX} (${DURABLE_MAX_ATTEMPTS_MAX} enables one automatic recovery retry for HTTP 429/503 only)
   --max-response-bytes bounded response size for openai, integer ${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND} (default ${DEFAULT_MAX_RESPONSE_BYTES}; openai only)
   --max-requests per-match total request cap for openai, integer 1..${MAX_REQUESTS_BOUND} (default ${DEFAULT_MAX_REQUESTS}; openai only)
+  --transport-diagnostics opt-in private diagnostic-only JSON lifecycle output for openai (bounded send/headers/body/terminal marks; no prompts, replies, URLs, keys or models; never canonical data, persistence, or retry authority; openai only)
   --out          must not already exist; existing files are never overwritten
   run --driver   "fake" (offline deterministic scripts) or "openai" (requires config openai roles/providers with explicit apiKeyEnv env-var names)
   run --config   validated player config; teamMode "ffa" or "fixed"
@@ -407,6 +412,7 @@ interface RunArgs {
   readonly out: string;
   readonly checkpoint: boolean;
   readonly storeDir?: string;
+  readonly transportDiagnostics?: string;
 }
 
 function parseRunArgs(args: readonly string[]): RunArgs {
@@ -427,6 +433,7 @@ function parseRunArgs(args: readonly string[]): RunArgs {
     "--graze-damage-bps",
     "--out",
     "--store-dir",
+    "--transport-diagnostics",
   ]);
   let checkpoint = false;
   for (let index = 0; index < args.length; index += 1) {
@@ -467,7 +474,12 @@ function parseRunArgs(args: readonly string[]): RunArgs {
     );
   }
   const driver = driverText;
-  for (const flag of ["--max-attempts", "--max-response-bytes", "--max-requests"]) {
+  for (const flag of [
+    "--max-attempts",
+    "--max-response-bytes",
+    "--max-requests",
+    "--transport-diagnostics",
+  ]) {
     if (driver !== "openai" && values.has(flag)) {
       throw new UsageError(`${flag} is only supported with --driver openai`);
     }
@@ -549,6 +561,13 @@ function parseRunArgs(args: readonly string[]): RunArgs {
       throw new UsageError("--store-dir must be a non-empty path");
     }
   }
+  const transportDiagnostics = values.get("--transport-diagnostics");
+  if (
+    transportDiagnostics !== undefined &&
+    transportDiagnostics.length === 0
+  ) {
+    throw new UsageError("--transport-diagnostics must be a non-empty path");
+  }
   const ring = values.has("--ring")
     ? parseOnOff(values.get("--ring")!, "--ring")
     : undefined;
@@ -566,6 +585,9 @@ function parseRunArgs(args: readonly string[]): RunArgs {
     out,
     checkpoint,
     ...(storeDir === undefined ? {} : { storeDir }),
+    ...(transportDiagnostics === undefined
+      ? {}
+      : { transportDiagnostics }),
   };
 }
 
@@ -607,6 +629,22 @@ function summarizeRanking(
   return teamRanking === null
     ? `ranking ${ranking.join(",")}`
     : `teamRanking ${teamRanking.join(",")}`;
+}
+
+function writeTransportDiagnostics(
+  filePath: string,
+  recorder: TransportDiagnosticsRecorder,
+): void {
+  try {
+    const document = recorder.document();
+    writeFileSync(filePath, `${JSON.stringify(document, null, 2)}\n`, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o600,
+    });
+  } catch {
+    process.stderr.write("transport diagnostics not written\n");
+  }
 }
 
 function writeFreshOutput(out: string, bytes: string, label: string): boolean {
@@ -775,6 +813,21 @@ async function runConfigured(
     return 1;
   }
   let openAiCounters: OpenAiRunCounters | null = null;
+  const transportRecorder: TransportDiagnosticsRecorder | null =
+    parsed.driver === "openai" &&
+    parsed.transportDiagnostics !== undefined
+      ? createTransportDiagnosticsRecorder()
+      : null;
+  const runRuntime: CliRuntimeOptions =
+    transportRecorder === null
+      ? runtime
+      : {
+          ...runtime,
+          matchJobDeps: {
+            ...(runtime.matchJobDeps ?? {}),
+            transportObserver: transportRecorder,
+          },
+        };
   try {
     const rules = normalizeNewMatchRuleset({
       maxRounds: parsed.maxRounds,
@@ -782,11 +835,29 @@ async function runConfigured(
       ...shotDamagePatch(parsed.shotDamage),
     });
     if (parsed.checkpoint) {
+      if (
+        transportRecorder !== null &&
+        parsed.transportDiagnostics !== undefined
+      ) {
+        try {
+          return await runCheckpointedConfigured(
+            parsed,
+            normalized.config,
+            rules,
+            runRuntime,
+          );
+        } finally {
+          writeTransportDiagnostics(
+            parsed.transportDiagnostics,
+            transportRecorder,
+          );
+        }
+      }
       return await runCheckpointedConfigured(
         parsed,
         normalized.config,
         rules,
-        runtime,
+        runRuntime,
       );
     }
     if (parsed.driver === "fake") {
@@ -814,6 +885,9 @@ async function runConfigured(
           fetch: (url, init) => globalThis.fetch(url, init),
           resolveCredential: (apiKeyEnv) => process.env[apiKeyEnv],
         },
+        ...(transportRecorder === null
+          ? {}
+          : { transportObserver: transportRecorder }),
       });
       bytes = result.match.logBytes;
       rounds = result.match.rounds.length;
@@ -841,6 +915,15 @@ async function runConfigured(
       );
     }
     return 1;
+  }
+  if (
+    transportRecorder !== null &&
+    parsed.transportDiagnostics !== undefined
+  ) {
+    writeTransportDiagnostics(
+      parsed.transportDiagnostics,
+      transportRecorder,
+    );
   }
   const reportLegend =
     teamRanking === null

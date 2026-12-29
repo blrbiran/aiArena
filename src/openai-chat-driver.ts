@@ -5,6 +5,13 @@ import {
 import type { DecisionReplyParseResult } from "./decision-reply.ts";
 import type { Action } from "./types.ts";
 import { isConfiguredResumeHookError } from "./resume-hooks.ts";
+import {
+  TRANSPORT_MANAGED_FETCH,
+  safeTransportObservation,
+  type TransportAttemptObservation,
+  type TransportObserver,
+  type TransportTerminalOutcome,
+} from "./transport-observation.ts";
 
 /**
  * OpenAI Chat-compatible one-decision driver.
@@ -33,6 +40,16 @@ export interface RoleProviderConfig {
   readonly credentials?: string;
 }
 
+export interface OpenAiChatDriverTransportConfig {
+  readonly observer: TransportObserver;
+  /** 1-based display round. */
+  readonly round: number;
+  /** 1-based seat number. */
+  readonly seat: number;
+  /** 1-based actual attempt base for this driver invocation. */
+  readonly attempt: number;
+}
+
 export interface OpenAiChatDriverConfig {
   readonly role: RoleProviderConfig;
   readonly maxAttempts?: number;
@@ -44,9 +61,15 @@ export interface OpenAiChatDriverConfig {
   readonly maxResponseBytes?: number;
   /** Optional same-run abort signal owned by the caller. */
   readonly signal?: AbortSignal;
+  /** Optional best-effort transport observer; never authoritative. */
+  readonly transport?: OpenAiChatDriverTransportConfig;
 }
 
-export type ChatFetch = (url: string, init: RequestInit) => Promise<Response>;
+export type ChatFetch = (
+  url: string,
+  init: RequestInit,
+  onSend?: () => void,
+) => Promise<Response>;
 
 export interface OpenAiChatDriverDeps {
   readonly fetch: ChatFetch;
@@ -116,6 +139,7 @@ interface ResolvedConfig {
   readonly timeoutMs: number;
   readonly maxResponseBytes: number;
   readonly signal: AbortSignal | undefined;
+  readonly transport: OpenAiChatDriverTransportConfig | undefined;
 }
 
 type AttemptFailure =
@@ -157,6 +181,50 @@ function readBoundedInteger(
     );
   }
   return actual;
+}
+
+function resolveTransportConfig(
+  value: unknown,
+): OpenAiChatDriverTransportConfig | undefined {
+  try {
+    if (!isPlainRecord(value)) {
+      return undefined;
+    }
+    const observer = value.observer;
+    if (
+      !isPlainRecord(observer) ||
+      typeof observer.beginAttempt !== "function"
+    ) {
+      return undefined;
+    }
+    const round = value.round;
+    const seat = value.seat;
+    const attempt = value.attempt;
+    if (
+      typeof round !== "number" ||
+      !Number.isSafeInteger(round) ||
+      round < 1 ||
+      round > 1000 ||
+      typeof seat !== "number" ||
+      !Number.isSafeInteger(seat) ||
+      seat < 1 ||
+      seat > 4 ||
+      typeof attempt !== "number" ||
+      !Number.isSafeInteger(attempt) ||
+      attempt < 1 ||
+      attempt > MAX_ATTEMPTS_BOUND
+    ) {
+      return undefined;
+    }
+    return Object.freeze({
+      observer: observer as unknown as TransportObserver,
+      round,
+      seat,
+      attempt,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 function resolveConfig(config: OpenAiChatDriverConfig): ResolvedConfig {
@@ -221,6 +289,7 @@ function resolveConfig(config: OpenAiChatDriverConfig): ResolvedConfig {
       MAX_MAX_RESPONSE_BYTES_BOUND,
     ),
     signal: config.signal,
+    transport: resolveTransportConfig(config.transport),
   };
 }
 
@@ -443,30 +512,103 @@ async function raceWithTimeout<T>(
   }
 }
 
+function transportOutcomeFor(
+  outcome: AttemptOutcome,
+): TransportTerminalOutcome {
+  switch (outcome.kind) {
+    case "ok":
+      return "response";
+    case "malformed":
+      return "malformed_reply";
+    case "http_error":
+      return "http_error";
+    case "network_error":
+      return "network_error";
+    case "timeout":
+      return "timeout";
+    case "oversized":
+      return "oversized";
+    case "invalid_response":
+      return "invalid_response";
+  }
+}
+
+function normalizeObservedStatus(status: number): number | null {
+  return Number.isSafeInteger(status) && status >= 100 && status <= 599
+    ? status
+    : null;
+}
+
 async function runAttempt(
   config: ResolvedConfig,
   messages: readonly ChatMessage[],
   fetchImpl: ChatFetch,
+  attemptNumber: number,
 ): Promise<AttemptOutcome> {
   if (config.signal?.aborted === true) {
     return { kind: "timeout" };
   }
+  let observation: TransportAttemptObservation | null = null;
+  if (config.transport !== undefined) {
+    try {
+      observation = config.transport.observer.beginAttempt({
+        round: config.transport.round,
+        seat: config.transport.seat,
+        attempt: config.transport.attempt + attemptNumber - 1,
+      });
+    } catch {
+      observation = null;
+    }
+  }
+  let sendObserved = false;
+  const observeSend = (): void => {
+    if (sendObserved) {
+      return;
+    }
+    sendObserved = true;
+    safeTransportObservation(() => observation?.markSend());
+  };
+  let observedStatus: number | null = null;
   const controller = new AbortController();
   const body = JSON.stringify(
     buildChatRequestBody(config.model, messages),
   );
   const headers = buildHeaders(config.credentials);
+  let managedFetch = false;
+  if (observation !== null) {
+    try {
+      managedFetch =
+        (fetchImpl as unknown as Record<PropertyKey, unknown>)[
+          TRANSPORT_MANAGED_FETCH
+        ] === true;
+    } catch {
+      managedFetch = false;
+    }
+  }
 
   const attemptPromise = (async (): Promise<AttemptOutcome> => {
     let response: Response;
     try {
-      response = await fetchImpl(config.endpoint, {
+      const init: RequestInit = {
         method: "POST",
         headers,
         body,
         signal: controller.signal,
         redirect: "error",
-      });
+      };
+      let fetchPromise: Promise<Response>;
+      if (managedFetch) {
+        fetchPromise = fetchImpl(config.endpoint, init, observeSend);
+      } else {
+        try {
+          fetchPromise = fetchImpl(config.endpoint, init);
+        } catch (error) {
+          observeSend();
+          throw error;
+        }
+        observeSend();
+      }
+      response = await fetchPromise;
     } catch (error) {
       if (isConfiguredResumeHookError(error)) {
         throw error;
@@ -476,6 +618,10 @@ async function runAttempt(
         : { kind: "network_error" };
     }
     const status = typeof response.status === "number" ? response.status : 0;
+    observedStatus = normalizeObservedStatus(status);
+    safeTransportObservation(() =>
+      observation?.markHeaders(observedStatus),
+    );
     if (!response.ok) {
       await cancelResponseBody(response);
       return { kind: "http_error", httpStatus: status };
@@ -490,6 +636,7 @@ async function runAttempt(
         return { kind: "oversized", httpStatus: status };
       }
       text = read.text;
+      safeTransportObservation(() => observation?.markBodyComplete());
     } catch {
       return controller.signal.aborted
         ? { kind: "timeout" }
@@ -523,10 +670,16 @@ async function runAttempt(
     controller,
     config.signal,
   );
-  if (raced.timedOut) {
-    return { kind: "timeout" };
-  }
-  return raced.value;
+  const outcome: AttemptOutcome = raced.timedOut
+    ? { kind: "timeout" }
+    : raced.value;
+  safeTransportObservation(() =>
+    observation?.markTerminal(
+      transportOutcomeFor(outcome),
+      observedStatus,
+    ),
+  );
+  return outcome;
 }
 
 function retryMessages(
@@ -640,7 +793,12 @@ export function createOpenAiChatDriver(
         counters.attempts += 1;
         counters.httpRequests += 1;
         const messages = retryMessages(baseMessages, previousFailure);
-        const outcome = await runAttempt(resolved, messages, fetchImpl);
+        const outcome = await runAttempt(
+          resolved,
+          messages,
+          fetchImpl,
+          attempt,
+        );
 
         if (outcome.kind === "ok") {
           counters.lastHttpStatus = outcome.httpStatus;

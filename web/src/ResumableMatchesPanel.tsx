@@ -9,16 +9,16 @@ import { ResumableScorecard } from "./ResumableScorecard.tsx";
 import type { ResumableScorecard as ResumableScorecardData } from "./resumable-scorecard.ts";
 import {
   ResumableMatchesClientError,
+  createResumableMatchesReadController,
   getResumableMatchScorecard,
-  listResumableMatches,
   pauseResumableMatch,
   resumeResumableMatch,
-  shouldRefreshResumableMatches,
   startResumableMatch,
   resumableMatchesErrorMessageKey,
   type ResumableMatchSummary,
   type ResumableMatchTemplate,
   type ResumableMatchesFetcher,
+  type ResumableMatchesReadController,
 } from "./resumable-matches.ts";
 import {
   ViewerImportError,
@@ -82,6 +82,7 @@ export function useResumableMatches({
   pollMatches = true,
 }: UseResumableMatchesOptions = {}) {
   const startGuardRef = useRef(false);
+  const controllerRef = useRef<ResumableMatchesReadController | null>(null);
   const [matches, setMatches] = useState<readonly ResumableMatchSummary[]>([]);
   const [templates, setTemplates] = useState<readonly ResumableMatchTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
@@ -97,81 +98,43 @@ export function useResumableMatches({
   const [loadingScorecardId, setLoadingScorecardId] = useState<string | null>(null);
   const [scorecardErrorKey, setScorecardErrorKey] = useState<MessageKey | null>(null);
 
-  const load = async (showLoading: boolean): Promise<void> => {
-    if (showLoading) {
-      setLoading(true);
-    }
-    try {
-      const next = await listResumableMatches(fetcher);
-      setMatches(next.matches);
-      setTemplates(next.templates);
-      setPendingTemplate((current) => {
-        if (current === null) {
-          return null;
-        }
-        const updated = next.templates.find((template) => template.id === current.id);
-        return updated !== undefined && updated.versionToken === current.versionToken
-          ? current
-          : null;
-      });
-      setSelectedTemplateId((current) =>
-        defaultTemplateSelection(current, next.templates),
-      );
-      setErrorKey(null);
-      setLoaded(true);
-    } catch (error) {
-      setErrorKey(errorMessageKey(error));
-      setLoaded(true);
-    } finally {
-      if (showLoading) {
-        setLoading(false);
-      }
-    }
-  };
-
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    listResumableMatches(fetcher)
-      .then((next) => {
-        if (!active) {
-          return;
-        }
-        setMatches(next.matches);
-        setTemplates(next.templates);
+    const controller = createResumableMatchesReadController({
+      fetcher,
+      refreshIntervalMs,
+      pollMatches,
+      onSnapshot: (snapshot) => {
+        setMatches(snapshot.matches);
+        setTemplates(snapshot.templates);
+        setLoaded(snapshot.loaded);
+        setLoading(snapshot.loading);
+        setErrorKey(snapshot.errorKey);
+        setPendingTemplate((current) => {
+          if (current === null) {
+            return null;
+          }
+          const updated = snapshot.templates.find(
+            (template) => template.id === current.id,
+          );
+          return updated !== undefined &&
+            updated.versionToken === current.versionToken
+            ? current
+            : null;
+        });
         setSelectedTemplateId((current) =>
-          defaultTemplateSelection(current, next.templates),
+          defaultTemplateSelection(current, snapshot.templates),
         );
-        setErrorKey(null);
-        setLoaded(true);
-        setLoading(false);
-      })
-      .catch((error: unknown) => {
-        if (!active) {
-          return;
-        }
-        setErrorKey(errorMessageKey(error));
-        setLoaded(true);
-        setLoading(false);
-      });
+      },
+    });
+    controllerRef.current = controller;
+    void controller.start();
     return () => {
-      active = false;
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
     };
-  }, [fetcher]);
-
-  const shouldPoll =
-    pollMatches && loaded && shouldRefreshResumableMatches(matches);
-  useEffect(() => {
-    if (!shouldPoll) {
-      return;
-    }
-    const timer = globalThis.setInterval(() => {
-      void load(false);
-    }, refreshIntervalMs);
-    return () => globalThis.clearInterval(timer);
-    // load is intentionally recreated with the current props/state closure.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldPoll, refreshIntervalMs, fetcher]);
+  }, [fetcher, refreshIntervalMs, pollMatches]);
 
   const runMatchAction = async (
     matchId: string,
@@ -181,7 +144,7 @@ export function useResumableMatches({
     setErrorKey(null);
     try {
       await action();
-      await load(false);
+      await (controllerRef.current?.refresh(false) ?? Promise.resolve());
     } catch (error) {
       setErrorKey(errorMessageKey(error));
     } finally {
@@ -226,7 +189,7 @@ export function useResumableMatches({
       );
       setPendingTemplate(null);
       setLastStartedMatchId(started.id);
-      await load(false);
+      await (controllerRef.current?.refresh(false) ?? Promise.resolve());
     } catch (error) {
       setErrorKey(errorMessageKey(error));
     } finally {
@@ -296,7 +259,7 @@ export function useResumableMatches({
     scorecardErrorKey,
     actionBusy,
     selectTemplate,
-    refresh: () => load(true),
+    refresh: () => controllerRef.current?.refresh(true) ?? Promise.resolve(),
     reviewStart: handleReviewStart,
     confirmStart: handleConfirmStart,
     cancelStart: handleCancelStart,

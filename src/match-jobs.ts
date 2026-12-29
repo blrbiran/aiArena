@@ -42,6 +42,7 @@ import {
   type MatchResumeBlockedReason,
 } from "./match-protocol.ts";
 import type { PlayerConfig } from "./player-config.ts";
+import type { TransportObserver } from "./transport-observation.ts";
 import {
   DURABLE_MAX_ATTEMPTS_DEFAULT,
   DURABLE_MAX_ATTEMPTS_MAX,
@@ -138,6 +139,8 @@ export interface MatchJobRunDeps {
   readonly runner?: MatchRunner;
   readonly fetch?: typeof globalThis.fetch;
   readonly resolveCredential?: (apiKeyEnv: string) => string | undefined;
+  /** Optional diagnostic-only transport observer; read-only, never persisted. */
+  readonly transportObserver?: TransportObserver;
   readonly validatePrefix?: (
     prefixBytes: string,
     manifest: AnyStoredMatchManifest,
@@ -788,6 +791,9 @@ async function runDefaultMatchRunner(
       maxRequests: manifest.maxRequests,
       deps: { fetch: fetchImpl, resolveCredential },
       resume: resumePayload,
+      ...(deps.transportObserver === undefined
+        ? {}
+        : { transportObserver: deps.transportObserver }),
     });
     return interpretRunnerCompletion(result as OpenAiConfiguredRunResult | unknown, true);
   } catch (error) {

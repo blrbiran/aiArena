@@ -436,6 +436,49 @@ h2 {
   box-shadow: 0 4px 0 rgba(43, 41, 37, 0.22);
 }
 
+.key-round-jumps {
+  flex: 1 1 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding-top: 7px;
+  border-top: 1px dashed rgba(43, 41, 37, 0.25);
+}
+
+.key-round-jumps-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.key-round-jumps-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.key-round-jump {
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 0.76rem;
+  background: var(--cream);
+}
+
+.key-round-jump[aria-pressed="true"] {
+  background: var(--teal-soft);
+  border-color: var(--teal-dark);
+}
+
+.key-round-jump:focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 2px;
+}
+
 .speed-control,
 .scrubber {
   display: inline-flex;
@@ -1247,6 +1290,14 @@ tbody th {
 
   .scrubber {
     flex-basis: 100%;
+  }
+
+  .key-round-jumps-buttons {
+    width: 100%;
+  }
+
+  .key-round-jump {
+    flex: 1 1 auto;
   }
 
   .speed-control {
