@@ -114,7 +114,7 @@ const EN_MESSAGES = {
     "Not available: the accepted observation exposes the full map in this slice.",
   naProviderLabel: "Use the player draft to start a model match",
   naProviderReason:
-    "The player draft is for CLI export. To run models in the browser, use a server-approved template from History.",
+    "The player draft is for CLI export. To run models in the browser, choose an approved template in New Match.",
   naShieldLabel: "Enable shield and ultimate in Web settings",
   naShieldReason:
     "Off for standard games. The engine has opt-in ability rules, but abilities are not exposed as normal Web match controls.",
@@ -492,7 +492,7 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   naFogLabel: "战争迷雾 / 隐藏地图格",
   naFogReason: "暂不可用：当前切片中已接受的观测会暴露完整地图。",
   naProviderLabel: "用玩家草稿直接启动模型局",
-  naProviderReason: "玩家草稿用于导出 CLI 配置；在网页开模型局，请到历史页选择服务器批准的模板。",
+  naProviderReason: "玩家草稿用于导出 CLI 配置；在网页开模型局，请到「新对局」选择已批准的模板。",
   naShieldLabel: "在网页设置启用护盾和终极技能",
   naShieldReason: "标准对局默认关闭。引擎已有可选技能规则，网页尚未开放为常规开局选项。",
   naNetworkLabel: "联机多人",
