@@ -53,6 +53,13 @@ interface SectionProps {
   readonly onImportFile: (file: File) => void;
   readonly onExport: () => void;
   readonly language: Language;
+  readonly presetNotice?:
+    | "idle"
+    | "script_applied"
+    | "model_applied"
+    | "needs_model_profile";
+  readonly onApplyScriptPreset?: () => void;
+  readonly onApplyFourModelPreset?: () => void;
 }
 
 interface SectionModule {
@@ -523,4 +530,99 @@ test("narrow 375px layout rules keep the player config editor within the viewpor
     .map((match) => Number(match[1]))
     .filter((width) => width > 320);
   assert.deepEqual(fixedWide, []);
+});
+
+test("preset buttons, help, notices and no-profile guidance localize in EN and zh-CN", () => {
+  const enMarkup = renderSection("en");
+  assert.match(enMarkup, /data-section="player-config-presets"/);
+  assert.match(enMarkup, /data-action="apply-script-preset"/);
+  assert.match(enMarkup, /data-action="apply-four-model-preset"/);
+  assert.match(enMarkup, /Script preset \(no providers\)/);
+  assert.match(enMarkup, /Four-model preset \(4 teams\)/);
+  assert.match(enMarkup, /offline CLI/i);
+  assert.match(enMarkup, /Start.*local.*script simulation/i);
+  assert.doesNotMatch(enMarkup, /Start[^.]*runs? (a )?real model/i);
+
+  const zhMarkup = renderSection("zh-CN");
+  assert.match(zhMarkup, /data-action="apply-script-preset"/);
+  assert.match(zhMarkup, /data-action="apply-four-model-preset"/);
+  assert.match(zhMarkup, /脚本预设/);
+  assert.match(zhMarkup, /四模型预设/);
+  assert.match(zhMarkup, /离线 CLI/);
+  assert.match(zhMarkup, /「开始」[^。]*本地脚本模拟/);
+  assert.doesNotMatch(zhMarkup, /「开始」[^。]*运行真实模型/);
+
+  const guidanceEn = renderSection("en", {
+    presetNotice: "needs_model_profile",
+  });
+  assert.match(guidanceEn, /data-preset-notice="needs_model_profile"/);
+  assert.match(guidanceEn, /Configure ONE OpenAI player/i);
+  assert.match(guidanceEn, /role="status"/);
+
+  const guidanceZh = renderSection("zh-CN", {
+    presetNotice: "needs_model_profile",
+  });
+  assert.match(guidanceZh, /data-preset-notice="needs_model_profile"/);
+  assert.match(guidanceZh, /请先配置一名/);
+
+  const modelEn = renderSection("en", { presetNotice: "model_applied" });
+  assert.match(modelEn, /data-preset-notice="model_applied"/);
+  assert.match(modelEn, /Web Start does not run models/);
+  const modelZh = renderSection("zh-CN", { presetNotice: "model_applied" });
+  assert.match(modelZh, /网页「开始」不会运行模型/);
+
+  const scriptEn = renderSection("en", { presetNotice: "script_applied" });
+  assert.match(scriptEn, /model draft is preserved/i);
+  const scriptZh = renderSection("zh-CN", { presetNotice: "script_applied" });
+  assert.match(scriptZh, /模型草稿已保留/);
+});
+
+test("preset controls and help stay usable at 375px and App handlers stay narrow", () => {
+  const css = readFileSync(
+    new URL("../src/player-config-settings.css", import.meta.url),
+    "utf8",
+  );
+  const presetsRule = css.match(/\.player-config-presets\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(presetsRule, /min-width:\s*0/);
+  const actionsRule =
+    css.match(/\.player-config-presets-actions\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(actionsRule, /flex-wrap:\s*wrap/);
+  assert.match(actionsRule, /min-width:\s*0/);
+  const helpRule =
+    css.match(/\.player-config-preset-help\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(helpRule, /overflow-wrap:\s*anywhere/);
+  const mobile = css.match(/@media\s*\(max-width:\s*640px\)[\s\S]*$/)?.[0] ?? "";
+  assert.match(
+    mobile,
+    /\.player-config-presets-actions\s*>\s*\*\s*\{[^}]*flex:\s*1 1 100%[^}]*min-width:\s*0/s,
+  );
+  assert.match(
+    mobile,
+    /\.player-config-presets-actions\s+\.btn\s*\{[^}]*width:\s*100%/s,
+  );
+
+  const appSource = readFileSync(path.join(WEB_SRC, "App.tsx"), "utf8");
+  assert.match(appSource, /applyScriptPreset/);
+  assert.match(appSource, /applyFourModelPreset/);
+  assert.match(appSource, /savedModelDraft/);
+  assert.match(appSource, /playerPresetNotice/);
+  const start = appSource.indexOf("const applyPlayerScriptPreset");
+  const end = appSource.indexOf("const totalRounds", start);
+  assert.ok(start >= 0 && end > start, "preset handlers must exist in App");
+  const handlers = appSource.slice(start, end);
+  for (const forbidden of [
+    "setDraft(",
+    "setReplay(",
+    "setCursor(",
+    "setPlaying(",
+    "setBenchmarkUi(",
+    "buildGameConfig(",
+    "simulate(",
+  ]) {
+    assert.equal(
+      handlers.includes(forbidden),
+      false,
+      `preset handlers must not touch ${forbidden}`,
+    );
+  }
 });

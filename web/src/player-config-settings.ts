@@ -24,6 +24,13 @@ export interface PlayerConfigSettingsLabels {
   readonly startLocalNote: string;
   readonly fixedTeamNote: string;
   readonly privacyNote: string;
+  readonly presetsLegend: string;
+  readonly scriptPresetButton: string;
+  readonly fourModelPresetButton: string;
+  readonly presetsHelp: string;
+  readonly scriptPresetNotice: string;
+  readonly fourModelPresetNotice: string;
+  readonly missingProfileGuidance: string;
   readonly jsonLegend: string;
   readonly jsonLabel: string;
   readonly jsonPlaceholder: string;
@@ -53,6 +60,17 @@ const EN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
     "Export a fixed-team draft (2 to 4 players, 2 to player-count distinct user-defined team labels including 3 teams or 4 singleton teams) to run it with the offline fake CLI. The Play page still runs the local free-for-all demo.",
   privacyNote:
     "Do not enter secrets here. Provider setup accepts only an environment variable name. Match logs record team assignments for replay, not provider endpoints, environment variable names, or model credentials.",
+  presetsLegend: "Quick presets",
+  scriptPresetButton: "Script preset (no providers)",
+  fourModelPresetButton: "Four-model preset (4 teams)",
+  presetsHelp:
+    "Presets edit and export only this player draft for offline CLI use. The Play Start button still runs only the built-in local script simulation and never calls a model.",
+  scriptPresetNotice:
+    "Script preset applied: built-in script drivers with no providers. Your model draft is preserved for switching back.",
+  fourModelPresetNotice:
+    "Four-model draft prepared for offline CLI export only; Web Start does not run models.",
+  missingProfileGuidance:
+    "No locally configured OpenAI role/profile found. Configure ONE OpenAI player with its model and provider first, then apply the four-model preset.",
   jsonLegend: "JSON paste / import / export",
   jsonLabel: "Paste player config JSON",
   jsonPlaceholder:
@@ -83,6 +101,17 @@ const ZH_CN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
     "导出固定队伍草稿（2 到 4 名玩家、2 到玩家人数支不同自定义队伍标签，包括 3 支队伍或 4 支单人队）后，可用离线假 CLI 跑对局。网页对局页仍只运行本地混战演示。",
   privacyNote:
     "请勿在这里填写密钥：提供商设置只接受环境变量名称。对局日志会保留回放所需的队伍分组，不记录提供商端点、环境变量名称或模型凭证。",
+  presetsLegend: "快捷预设",
+  scriptPresetButton: "脚本预设（无提供商）",
+  fourModelPresetButton: "四模型预设（4 支队伍）",
+  presetsHelp:
+    "预设只会修改并导出此玩家草稿供离线 CLI 使用。对局页的「开始」仍只运行内置本地脚本模拟，不会调用模型。",
+  scriptPresetNotice:
+    "已应用脚本预设：使用内置脚本驱动且无提供商。你的模型草稿已保留，可随时切换回来。",
+  fourModelPresetNotice:
+    "已准备四模型草稿，仅供离线 CLI 导出使用；网页「开始」不会运行模型。",
+  missingProfileGuidance:
+    "尚未找到本地已配置的 OpenAI 角色/档案。请先配置一名带模型和提供商的 OpenAI 玩家，再应用四模型预设。",
   jsonLegend: "JSON 粘贴 / 导入 / 导出",
   jsonLabel: "粘贴玩家配置 JSON",
   jsonPlaceholder:
