@@ -67,6 +67,45 @@ CLI argument bounds (invalid usage exits 2):
 exit 1, and round-level divergences report the first diverging round (for
 example `replay failed at round 2: ...`).
 
+### Export a spectator viewer JSON from a replay-checked log (`export-viewer`)
+
+After creating a v1 or v2 game log (with `simulate` or `run`), export a
+portable spectator-only document for the Web viewer:
+
+```sh
+npm run cli -- export-viewer match-a.jsonl --out viewer.json
+# optional caller-declared metadata (never inferred):
+npm run cli -- export-viewer match-a.jsonl --out viewer.json --driver-kind script
+```
+
+`export-viewer` first runs the existing `replayGameLog` verifier and then
+writes `ai-arena-viewer-export/1` JSON (`kind: "spectator"`), preserving the
+verified initial/per-round states, settled events, actions, public reasons,
+ranking and fixed-team `teamRanking`. **Verification scope:** replay proves
+internal consistency with the accepted engine and log format only; it does not
+prove origin, producer, upload authenticity, or absolute tamper-proofness
+against a self-consistent fabricated log. Metadata therefore always marks
+`authenticity: "not_claimed"`; `--driver-kind script|model` is optional
+caller-declared metadata (`driverKindSource: "caller_declared"`, unknown by
+default) and never a claim inferred from a provider or upload.
+
+Input and output handling are bounded but **materialized, not streaming**:
+
+- **Input:** the CLI opens the input path once as a regular file from one
+  descriptor with nonblocking, no-follow open and reads from that same fd up to
+  a finite 4 MiB byte limit. Symlinks, directories, FIFOs, devices and sockets
+  are rejected without blocking (`input_not_regular`); missing/unreadable inputs
+  return a stable `input_unreadable` error; oversized/incrementally growing
+  regular files return a stable `input_too_large` error.
+- **Output:** verification and folding complete before the whole spectator JSON
+  is serialized in memory and checked against the finite 4 MiB output byte bound
+  (`output_too_large`); it is not a streaming exporter. The final write is
+  exclusive-create and refuses to overwrite an existing output file, leaving it
+  byte-identical.
+
+The `ai-arena-viewer-export/1` schema is unchanged by these bounds and metadata
+clarifications.
+
 ## Configured-runner CLI (`--driver fake` and explicit `--driver openai`)
 
 The accepted configured-runner CLI is exposed through `run --driver fake` and
@@ -257,7 +296,9 @@ chronology with `rankFinal`, rather than trusting the last round's local
 
 Replays validate the header against `createInitialState(seed, playerCount, rules)`
 and the normalized ruleset, reject out-of-sequence or post-terminal rounds, and
-verify the log reached elimination or the `maxRounds` cap.
+verify the log reached elimination or the `maxRounds` cap. Replay verification
+is internal consistency with the accepted engine/log format only; it is not an
+origin, producer, upload-authenticity or absolute tamper-proofness proof.
 
 ## Supported in this slice
 

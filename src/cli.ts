@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 import { canonicalJsonl, createGameLog } from "./events.ts";
 import {
@@ -28,9 +28,11 @@ import { normalizeRuleset } from "./rules.ts";
 import { simulate } from "./simulate.ts";
 import {
   VIEWER_EXPORT_INPUT_LIMIT_BYTES,
+  VIEWER_EXPORT_OUTPUT_LIMIT_BYTES,
   VIEWER_EXPORT_SCHEMA,
   ViewerExportError,
   exportViewerLog,
+  readViewerExportInputFile,
 } from "./viewer-export.ts";
 
 const MAX_SEED = 0xffffffff;
@@ -55,7 +57,12 @@ Bounds:
   run --driver   "fake" (offline deterministic scripts) or "openai" (requires config openai roles/providers with explicit apiKeyEnv env-var names)
   run --config   validated player config; teamMode "ffa" or "fixed"
   openai env     credential values are read at the CLI boundary only and never logged; --driver openai stops before calls once --max-requests is exhausted
-  export-viewer  verifies an existing v1/v2 log via replayGameLog and writes ${VIEWER_EXPORT_SCHEMA} spectator JSON; --driver-kind is optional caller-declared metadata (unknown by default), input bounded to ${VIEWER_EXPORT_INPUT_LIMIT_BYTES} bytes
+  export-viewer  checks an existing v1/v2 log via replayGameLog and writes ${VIEWER_EXPORT_SCHEMA} spectator JSON; --driver-kind is optional caller-declared metadata (unknown by default)
+  export-viewer verification
+                 replay consistency only (internal consistency with the accepted engine/format); does not prove origin, producer or upload authenticity; metadata.authenticity is always "not_claimed"
+  export-viewer bounds
+                 input: one nonblocking no-follow regular-file open/read from a single fd, bounded to ${VIEWER_EXPORT_INPUT_LIMIT_BYTES} bytes (symlinks, directories, FIFOs, devices and sockets rejected)
+                 output: finite ${VIEWER_EXPORT_OUTPUT_LIMIT_BYTES}-byte bound but materialized (whole JSON serialized in memory before write, not streaming); existing outputs are never overwritten
 
 Exit codes:
   0  success
@@ -514,24 +521,17 @@ async function runExportViewer(args: readonly string[]): Promise<number> {
     process.stderr.write(`refusing to overwrite existing output file: ${out}\n`);
     return 1;
   }
-  let size: number;
-  try {
-    size = statSync(filename).size;
-  } catch {
-    process.stderr.write(`export-viewer failed: cannot read ${filename}\n`);
-    return 1;
-  }
-  if (size > VIEWER_EXPORT_INPUT_LIMIT_BYTES) {
-    process.stderr.write(
-      `export-viewer failed: input log exceeds the bounded input limit of ${VIEWER_EXPORT_INPUT_LIMIT_BYTES} bytes\n`,
-    );
-    return 1;
-  }
   let raw: string;
   try {
-    raw = readFileSync(filename, "utf8");
-  } catch {
-    process.stderr.write(`export-viewer failed: cannot read ${filename}\n`);
+    raw = readViewerExportInputFile(filename);
+  } catch (error) {
+    if (error instanceof ViewerExportError) {
+      process.stderr.write(`export-viewer failed: ${error.message}\n`);
+    } else {
+      process.stderr.write(
+        `export-viewer failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
     return 1;
   }
   let result: ReturnType<typeof exportViewerLog>;
