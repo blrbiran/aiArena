@@ -29,8 +29,11 @@ import { formatMatchStatus } from "../../src/cli.ts";
 import {
   MATCH_MANIFEST_SCHEMA_V1,
   MATCH_SNAPSHOT_SCHEMA_V1,
+  acquireMatchLock,
+  inspectMatchLock,
   readMatchCheckpoint,
   readMatchCompletionReference,
+  readPauseRequest,
   openMatchStore,
 } from "../../src/match-checkpoints.ts";
 import {
@@ -579,6 +582,191 @@ test("Web adapter and local API expose blocked read-only views and distinct prot
       assert.equal(existsSync(path.join(storeDir, legacy.id, ".lock")), false);
     } finally {
       await server.close();
+    }
+  });
+});
+
+function markSnapshotStatus(
+  storeDir: string,
+  id: string,
+  status: "running" | "paused",
+): void {
+  const sPath = snapshotPath(storeDir, id);
+  const snapshot = JSON.parse(readFileSync(sPath, "utf8")) as Record<string, any>;
+  snapshot.status = status;
+  writeFileSync(sPath, canonicalJson(snapshot), { mode: 0o600 });
+}
+
+test("active old-runner locks accept pause admission for blocked legacy/pinned jobs; idle ready/paused stay unwritten", async () => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "store");
+    const store = openMatchStore(storeDir);
+
+    // Idle incompatible ready and paused jobs still suppress pause writes.
+    const idleReady = createMatchJob(store, openAiJobOptions());
+    downgradeToLegacyV1(storeDir, idleReady.id);
+    const idleReadyPaused = requestMatchPause(store, idleReady.id);
+    assert.equal(idleReadyPaused.readOnly, true);
+    assert.equal(
+      existsSync(path.join(storeDir, idleReady.id, "pause.request")),
+      false,
+    );
+
+    const idlePaused = createMatchJob(store, openAiJobOptions());
+    mismatchPinnedProtocol(storeDir, idlePaused.id);
+    markSnapshotStatus(storeDir, idlePaused.id, "paused");
+    const idlePausedResult = requestMatchPause(store, idlePaused.id);
+    assert.equal(idlePausedResult.readOnly, true);
+    assert.equal(
+      existsSync(path.join(storeDir, idlePaused.id, "pause.request")),
+      false,
+    );
+
+    // Legacy /1 model job owned by an actively running old runner lock.
+    const legacy = createMatchJob(store, openAiJobOptions());
+    downgradeToLegacyV1(storeDir, legacy.id);
+    markSnapshotStatus(storeDir, legacy.id, "running");
+    const legacyManifestBefore = readFileSync(manifestPath(storeDir, legacy.id), "utf8");
+    const legacySnapshotBefore = readFileSync(snapshotPath(storeDir, legacy.id), "utf8");
+    const legacyLease = acquireMatchLock(store, legacy.id);
+    const legacyToken = legacyLease.owner.token;
+    const service = createCanonicalWebMatchJobsService({ storeDir });
+    try {
+      const before = await service.getJob(legacy.id);
+      assert.equal(before?.phase, "in_progress");
+      assert.equal(before?.canPause, true);
+      assert.equal(before?.readOnly, true);
+      assert.equal(before?.resumeBlockedReason, "legacy_model_unpinned");
+      const paused = await service.pauseJob(legacy.id);
+      assert.equal(paused.phase, "paused");
+      assert.equal(paused.canPause, false);
+      assert.equal(paused.readOnly, true);
+      assert.equal(paused.resumeBlockedReason, "legacy_model_unpinned");
+      assert.equal(
+        existsSync(path.join(storeDir, legacy.id, "pause.request")),
+        true,
+      );
+      assert.equal(readPauseRequest(store, legacy.id), true);
+      const afterLock = inspectMatchLock(store, legacy.id);
+      assert.equal(afterLock.active, true);
+      assert.equal(afterLock.owner?.token, legacyToken);
+      assert.equal(
+        readFileSync(manifestPath(storeDir, legacy.id), "utf8"),
+        legacyManifestBefore,
+      );
+      assert.equal(
+        readFileSync(snapshotPath(storeDir, legacy.id), "utf8"),
+        legacySnapshotBefore,
+      );
+    } finally {
+      legacyLease.release();
+    }
+
+    // Unsupported pinned job owned by an actively running old runner lock,
+    // exercised through the real public local HTTP API.
+    const mismatch = createMatchJob(store, openAiJobOptions());
+    mismatchPinnedProtocol(storeDir, mismatch.id);
+    markSnapshotStatus(storeDir, mismatch.id, "running");
+    const mismatchManifestBefore = readFileSync(manifestPath(storeDir, mismatch.id), "utf8");
+    const mismatchSnapshotBefore = readFileSync(snapshotPath(storeDir, mismatch.id), "utf8");
+    const mismatchLease = acquireMatchLock(store, mismatch.id);
+    const mismatchToken = mismatchLease.owner.token;
+    const server = await startServer(dir, storeDir);
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error("pause/resume protocol handling must not call fetch");
+    }) as typeof fetch;
+    try {
+      const listed = await rawRequest(server.port, "/api/matches");
+      assert.equal(listed.status, 200);
+      const matches = (JSON.parse(listed.body) as {
+        matches: Array<Record<string, unknown>>;
+      }).matches;
+      const listedMismatch = matches.find((match) => match.id === mismatch.id);
+      assert.equal(listedMismatch?.phase, "in_progress");
+      assert.equal(listedMismatch?.canPause, true);
+      assert.equal(listedMismatch?.readOnly, true);
+      assert.equal(
+        listedMismatch?.resumeBlockedReason,
+        "pinned_protocol_unsupported",
+      );
+
+      const pauseResponse = await rawRequest(
+        server.port,
+        `/api/matches/${mismatch.id}/pause`,
+        {
+          method: "POST",
+          headers: {
+            Origin: `http://127.0.0.1:${server.port}`,
+            "Content-Type": "application/json",
+            [WEB_MATCH_API_REQUEST_HEADER]: WEB_MATCH_API_REQUEST_VALUE,
+          },
+          body: "{}",
+        },
+      );
+      assert.equal(pauseResponse.status, 202);
+      const pausedMatch = (JSON.parse(pauseResponse.body) as {
+        match: Record<string, unknown>;
+      }).match;
+      assert.equal(pausedMatch.phase, "paused");
+      assert.equal(pausedMatch.canPause, false);
+      assert.equal(pausedMatch.readOnly, true);
+      assert.equal(
+        pausedMatch.resumeBlockedReason,
+        "pinned_protocol_unsupported",
+      );
+      assert.equal(
+        existsSync(path.join(storeDir, mismatch.id, "pause.request")),
+        true,
+      );
+      assert.equal(readPauseRequest(store, mismatch.id), true);
+      const afterPauseLock = inspectMatchLock(store, mismatch.id);
+      assert.equal(afterPauseLock.active, true);
+      assert.equal(afterPauseLock.owner?.token, mismatchToken);
+      assert.equal(
+        readFileSync(manifestPath(storeDir, mismatch.id), "utf8"),
+        mismatchManifestBefore,
+      );
+      assert.equal(
+        readFileSync(snapshotPath(storeDir, mismatch.id), "utf8"),
+        mismatchSnapshotBefore,
+      );
+
+      const resumeResponse = await rawRequest(
+        server.port,
+        `/api/matches/${mismatch.id}/resume`,
+        {
+          method: "POST",
+          headers: {
+            Origin: `http://127.0.0.1:${server.port}`,
+            "Content-Type": "application/json",
+            [WEB_MATCH_API_REQUEST_HEADER]: WEB_MATCH_API_REQUEST_VALUE,
+          },
+          body: "{}",
+        },
+      );
+      assert.equal(resumeResponse.status, 409);
+      const resumeError = (JSON.parse(resumeResponse.body) as {
+        error: { readonly code: string; readonly message: string };
+      }).error;
+      assert.equal(resumeError.code, "resume_blocked");
+      assert.equal(resumeError.message.includes("FIXTURE_UX_SECRET_ENV"), false);
+      assert.equal(inspectMatchLock(store, mismatch.id).active, true);
+      assert.equal(
+        readFileSync(manifestPath(storeDir, mismatch.id), "utf8"),
+        mismatchManifestBefore,
+      );
+      assert.equal(
+        readFileSync(snapshotPath(storeDir, mismatch.id), "utf8"),
+        mismatchSnapshotBefore,
+      );
+      assert.equal(fetchCalls, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await server.close();
+      mismatchLease.release();
     }
   });
 });

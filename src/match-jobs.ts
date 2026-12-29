@@ -349,10 +349,15 @@ export function listMatchJobs(store: MatchStore): readonly MatchJobView[] {
 
 export function requestMatchPause(store: MatchStore, id: string): MatchJobView {
   const state = readMatchCheckpoint(store, id);
+  // An actively locked job may still be emitting requests under an old runner,
+  // even when this runtime cannot resume its legacy/unsupported protocol. Pause
+  // admission must reach that runner; only idle incompatible ready/paused jobs
+  // suppress writing pause.request. Existing lock ownership is left untouched.
+  const lock = inspectMatchLock(store, id);
   if (
     state.snapshot.status !== "completed" &&
     state.snapshot.status !== "paused" &&
-    evaluateMatchResumeEligibility(state.manifest).resumable
+    (lock.active || evaluateMatchResumeEligibility(state.manifest).resumable)
   ) {
     writePauseRequest(store, id);
   }
