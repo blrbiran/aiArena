@@ -93,6 +93,12 @@ function mapCanonicalError(error: unknown): WebMatchApiError {
         409,
         "Match record is not valid",
       );
+    case "incomplete_creation":
+      return new WebMatchApiError(
+        "match_incomplete_creation",
+        409,
+        "Match creation is incomplete",
+      );
     case "unsafe_path":
     case "unsafe_permissions":
     case "invalid_store":
@@ -366,10 +372,6 @@ export function createCanonicalWebMatchJobsService(
       try {
         views = listMatchJobs(store);
       } catch (error) {
-        const code = errorCodeOf(error);
-        if (code === "not_found") {
-          return [];
-        }
         throw mapCanonicalError(error);
       }
       if (!Array.isArray(views)) {

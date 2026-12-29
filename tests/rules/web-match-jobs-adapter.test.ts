@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -23,6 +24,7 @@ import {
   openMatchStore,
   readMatchCheckpoint,
 } from "../../src/match-checkpoints.ts";
+import { canonicalJson } from "../../src/canonical-json.ts";
 import { replayGameLog } from "../../src/replay.ts";
 import { normalizeNewMatchRuleset } from "../../src/rules.ts";
 import {
@@ -351,6 +353,69 @@ test("canonical adapter maps store errors and completed/locked resume safely wit
         error.status === 503 &&
         !error.message.includes(insecureRoot),
     );
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("adapter listing skips only incomplete creation dirs while direct get fails closed and corrupt records fail loudly", async () => {
+  const { root, storeDir } = tempRoot();
+  try {
+    const store = openMatchStore(storeDir, { create: true });
+    const valid = createMatchJob(store, jobOptions());
+    const validDir = path.join(storeDir, valid.id);
+    const validManifest = readFileSync(path.join(validDir, "manifest.json"), "utf8");
+    const validSnapshot = readFileSync(path.join(validDir, "snapshot.json"), "utf8");
+
+    const incompleteId = "match_cccccccccccccccccccccccc";
+    const incompleteDir = path.join(storeDir, incompleteId);
+    mkdirSync(incompleteDir, { mode: 0o700 });
+    chmodSync(incompleteDir, 0o700);
+    writeFileSync(
+      path.join(incompleteDir, "manifest.json"),
+      canonicalJson({
+        ...(JSON.parse(validManifest) as Record<string, unknown>),
+        matchId: incompleteId,
+      }),
+      { mode: 0o600 },
+    );
+
+    const service = createCanonicalWebMatchJobsService({ storeDir });
+    const list = await service.listJobs();
+    assert.deepEqual(list.map((entry) => entry.id), [valid.id]);
+    assert.equal(existsSync(path.join(incompleteDir, "manifest.json")), true);
+    assert.equal(existsSync(path.join(incompleteDir, "snapshot.json")), false);
+    await assert.rejects(
+      () => service.getJob(incompleteId),
+      (error: unknown) =>
+        error instanceof WebMatchApiError &&
+        error.code === "match_incomplete_creation" &&
+        error.status === 409 &&
+        !error.message.includes(storeDir),
+    );
+
+    const snapshotPath = path.join(validDir, "snapshot.json");
+    writeFileSync(snapshotPath, "not json", { mode: 0o600 });
+    await assert.rejects(
+      () => service.listJobs(),
+      (error: unknown) =>
+        error instanceof WebMatchApiError &&
+        error.code === "match_corrupted" &&
+        error.status === 409,
+    );
+    writeFileSync(snapshotPath, validSnapshot, { mode: 0o600 });
+
+    const manifestPath = path.join(validDir, "manifest.json");
+    writeFileSync(manifestPath, "not json", { mode: 0o600 });
+    await assert.rejects(
+      () => service.listJobs(),
+      (error: unknown) =>
+        error instanceof WebMatchApiError &&
+        error.code === "match_corrupted" &&
+        error.status === 409,
+    );
+    writeFileSync(manifestPath, validManifest, { mode: 0o600 });
+    assert.deepEqual((await service.listJobs()).map((entry) => entry.id), [valid.id]);
   } finally {
     cleanup(root);
   }

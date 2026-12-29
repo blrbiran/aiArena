@@ -62,6 +62,7 @@ export type MatchStoreErrorCode =
   | "invalid_id"
   | "invalid_store"
   | "not_found"
+  | "incomplete_creation"
   | "unsafe_path"
   | "unsafe_permissions"
   | "corrupted_record"
@@ -1044,9 +1045,56 @@ function validateSnapshot(
   });
 }
 
+const REQUIRED_CREATION_FILES = ["manifest.json", "snapshot.json"] as const;
+
+function readRequiredCreationFile(
+  dir: string,
+  fileName: (typeof REQUIRED_CREATION_FILES)[number],
+  maxBytes: number,
+): string {
+  try {
+    return readRegularFileText(
+      path.join(dir, fileName),
+      fileName,
+      maxBytes,
+    );
+  } catch (error) {
+    if (error instanceof MatchStoreError && error.code === "not_found") {
+      throw matchError(
+        "incomplete_creation",
+        `match creation is incomplete: ${fileName} is missing`,
+        fileName,
+      );
+    }
+    throw error;
+  }
+}
+
+function creationFilePresent(dir: string, fileName: string): boolean {
+  let stats: Stats;
+  try {
+    stats = lstatSync(path.join(dir, fileName));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw matchError("io_error", `cannot inspect ${fileName}`, fileName);
+  }
+  if (stats.isSymbolicLink()) {
+    throw matchError("unsafe_path", `${fileName} must not be a symlink`, fileName);
+  }
+  if (!stats.isFile()) {
+    throw matchError("corrupted_record", `${fileName} must be a regular file`, fileName);
+  }
+  if (!isPrivateMode(stats.mode)) {
+    throw matchError("unsafe_permissions", `${fileName} must be private`, fileName);
+  }
+  return true;
+}
+
 function readManifest(store: MatchStore, id: string, dir: string): StoredMatchManifest {
-  const manifestText = readRegularFileText(
-    path.join(dir, "manifest.json"),
+  const manifestText = readRequiredCreationFile(
+    dir,
     "manifest.json",
     MAX_MANIFEST_BYTES,
   );
@@ -1066,8 +1114,8 @@ function readSnapshot(
   manifest: StoredMatchManifest,
   dir: string,
 ): StoredMatchSnapshot {
-  const snapshotText = readRegularFileText(
-    path.join(dir, "snapshot.json"),
+  const snapshotText = readRequiredCreationFile(
+    dir,
     "snapshot.json",
     MAX_SNAPSHOT_BYTES,
   );
@@ -1307,12 +1355,46 @@ export function listMatchIds(store: MatchStore): readonly string[] {
   const ids = entries
     .filter((name) => MATCH_ID_PATTERN.test(name))
     .sort();
+  // Crash-recovery rule (in-place creation retained because it is smaller and
+  // does not change on-disk publication semantics): skip ONLY final match id
+  // directories that are missing a fixed required creation file
+  // (manifest.json or snapshot.json). A directory that disappears between
+  // readdir and validation is treated the same way. Never delete or repair;
+  // malformed/invalid records, unsafe permissions, symlinks and path escapes
+  // still fail the listing loudly via matchDirFor/readManifest/readSnapshot.
+  const completeIds: string[] = [];
   for (const id of ids) {
-    const dir = matchDirFor(store, id);
+    let dir: string;
+    try {
+      dir = matchDirFor(store, id);
+    } catch (error) {
+      if (error instanceof MatchStoreError && error.code === "not_found") {
+        continue;
+      }
+      throw error;
+    }
+    const manifestPresent = creationFilePresent(dir, "manifest.json");
+    const snapshotPresent = creationFilePresent(dir, "snapshot.json");
+    if (!manifestPresent || !snapshotPresent) {
+      // Still validate any creation file that is present so corruption is not
+      // hidden behind the missing companion file.
+      if (manifestPresent) {
+        readManifest(store, id, dir);
+      } else if (snapshotPresent) {
+        const snapshotText = readRequiredCreationFile(
+          dir,
+          "snapshot.json",
+          MAX_SNAPSHOT_BYTES,
+        );
+        parseCanonicalJson(snapshotText, "snapshot.json");
+      }
+      continue;
+    }
     const manifest = readManifest(store, id, dir);
     readSnapshot(store, manifest, dir);
+    completeIds.push(id);
   }
-  return Object.freeze(ids);
+  return Object.freeze(completeIds);
 }
 
 export function validateMatchPrefixBytes(

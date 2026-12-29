@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -348,5 +349,63 @@ test("pause marker is private atomic and lock rejects duplicates, recovers dead 
     rmSync(lockPath);
     const fresh = acquireMatchLock(store, id);
     fresh.release();
+  });
+});
+
+test("listing skips only incomplete creation dirs missing fixed creation files; direct open fails closed; corruption stays loud", async () => {
+  await withTempDir((dir) => {
+    const store = openMatchStore(path.join(dir, "matches"));
+    const { manifest } = createMatchCheckpoint(store, initOptions());
+    const validId = manifest.matchId;
+    const validDir = path.join(store.rootDir, validId);
+    const validManifest = readFileSync(path.join(validDir, "manifest.json"), "utf8");
+    const validSnapshot = readFileSync(path.join(validDir, "snapshot.json"), "utf8");
+
+    const manifestOnlyId = "match_aaaaaaaaaaaaaaaaaaaaaaaa";
+    const manifestOnlyDir = path.join(store.rootDir, manifestOnlyId);
+    mkdirSync(manifestOnlyDir, { mode: 0o700 });
+    chmodSync(manifestOnlyDir, 0o700);
+    const manifestOnlyText = canonicalJson({
+      ...(JSON.parse(validManifest) as Record<string, unknown>),
+      matchId: manifestOnlyId,
+    });
+    const manifestOnlyPath = path.join(manifestOnlyDir, "manifest.json");
+    writeFileSync(manifestOnlyPath, manifestOnlyText, { mode: 0o600 });
+    assert.deepEqual(listMatchIds(store), [validId]);
+    assert.equal(existsSync(manifestOnlyPath), true);
+    assert.equal(existsSync(path.join(manifestOnlyDir, "snapshot.json")), false);
+    expectCode(() => readMatchCheckpoint(store, manifestOnlyId), "incomplete_creation");
+    // A corrupt present file is not hidden behind the missing companion file.
+    writeFileSync(manifestOnlyPath, "not json", { mode: 0o600 });
+    expectCode(() => listMatchIds(store), "corrupted_record");
+    writeFileSync(manifestOnlyPath, manifestOnlyText, { mode: 0o600 });
+    assert.deepEqual(listMatchIds(store), [validId]);
+
+    const emptyId = "match_bbbbbbbbbbbbbbbbbbbbbbbb";
+    const emptyDir = path.join(store.rootDir, emptyId);
+    mkdirSync(emptyDir, { mode: 0o700 });
+    chmodSync(emptyDir, 0o700);
+    assert.deepEqual(listMatchIds(store), [validId]);
+    expectCode(() => readMatchCheckpoint(store, emptyId), "incomplete_creation");
+    expectCode(
+      () => readMatchCheckpoint(store, "match_000000000000000000000000"),
+      "not_found",
+    );
+
+    // Actual corrupt records (both fixed creation files present) fail loudly.
+    const manifestPath = path.join(validDir, "manifest.json");
+    writeFileSync(manifestPath, "not json", { mode: 0o600 });
+    expectCode(() => listMatchIds(store), "corrupted_record");
+    writeFileSync(manifestPath, validManifest, { mode: 0o600 });
+
+    const snapshotPath = path.join(validDir, "snapshot.json");
+    writeFileSync(snapshotPath, "not json", { mode: 0o600 });
+    expectCode(() => listMatchIds(store), "corrupted_record");
+    writeFileSync(snapshotPath, validSnapshot, { mode: 0o600 });
+
+    chmodSync(validDir, 0o755);
+    expectCode(() => listMatchIds(store), "unsafe_permissions");
+    chmodSync(validDir, 0o700);
+    assert.deepEqual(listMatchIds(store), [validId]);
   });
 });

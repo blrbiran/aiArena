@@ -289,6 +289,16 @@ directory. Reloading the page only reads public status with `GET`; it never
 automatically starts or resumes a job. Closing the browser tab does not pause a
 job.
 
+Crash-recovery creation rule (in-place job creation retained): a final
+`match_<24hex>` directory that is present as a valid private directory but is
+missing either fixed required creation file `manifest.json` or `snapshot.json`
+is treated as an incomplete creation. Job listings skip only those incomplete
+entries and never delete or repair them. Direct open/get of an incomplete job
+fails closed with an explicit incomplete-creation error; malformed or invalid
+manifest/snapshot content, wrong record content, unsafe permissions, symlinks
+and path escapes still fail listings loudly instead of being skipped or
+converted to an empty list.
+
 The local API is loopback-only and intentionally narrow:
 
 - `GET /api/matches` and `GET /api/matches/<id>` return a whitelist projection
