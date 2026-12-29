@@ -24,6 +24,23 @@ import {
   type ResumableMatchesFetcher,
 } from "../src/resumable-matches.ts";
 
+const TEMPLATE_BUDGET = {
+  kind: "script",
+  totalRequestCap: 0,
+  maxRounds: 2,
+  deadlineMs: 2000,
+  maxAttemptsPerSeat: 1,
+} as const;
+
+const TEMPLATE = {
+  id: "offline-fake",
+  label: "Offline fake",
+  budget: TEMPLATE_BUDGET,
+  versionToken: "a".repeat(64),
+} as const;
+
+const START_TOKEN = "b".repeat(64);
+
 const MATCH: ResumableMatchSummary = {
   id: "match-0001",
   templateId: "offline-fake",
@@ -64,7 +81,7 @@ function recordingFetcher(
 test("client uses only fixed same-origin match routes and secure POST headers", async () => {
   const listCalls = recordingFetcher({
     matches: [MATCH],
-    templates: [{ id: "offline-fake", label: "Offline fake" }],
+    templates: [TEMPLATE],
   });
   const list = await listResumableMatches(listCalls.fetcher);
   assert.equal(list.matches.length, 1);
@@ -77,7 +94,7 @@ test("client uses only fixed same-origin match routes and secure POST headers", 
   assert.equal(listCalls.calls[0].init?.referrerPolicy, "no-referrer");
 
   const startCalls = recordingFetcher({ match: MATCH });
-  await startResumableMatch("offline-fake", startCalls.fetcher);
+  await startResumableMatch("offline-fake", START_TOKEN, startCalls.fetcher);
   const startInit = startCalls.calls[0].init!;
   assert.equal(startCalls.calls[0].input, "/api/matches");
   assert.equal(startInit.method, "POST");
@@ -86,6 +103,7 @@ test("client uses only fixed same-origin match routes and secure POST headers", 
   assert.deepEqual(startInit.headers, {
     "Content-Type": "application/json",
     [RESUMABLE_MATCH_REQUEST_HEADER]: RESUMABLE_MATCH_REQUEST_VALUE,
+    "If-Match": START_TOKEN,
   });
 
   for (const action of [
@@ -163,7 +181,7 @@ test("client rejects arbitrary path/URL-like IDs before any request", async () =
     "",
   ]) {
     await assert.rejects(
-      () => startResumableMatch(badTemplate, fetcher),
+      () => startResumableMatch(badTemplate, START_TOKEN, fetcher),
       (error: unknown) =>
         error instanceof ResumableMatchesClientError &&
         error.code === "invalid_request",
@@ -185,8 +203,7 @@ test("response parsing keeps only whitelist-safe fields and rejects malformed da
     ],
     templates: [
       {
-        id: "offline-fake",
-        label: "Offline fake",
+        ...TEMPLATE,
         payload: { secret: "hidden" },
       },
     ],
@@ -195,7 +212,7 @@ test("response parsing keeps only whitelist-safe fields and rejects malformed da
   assert.equal("configPath" in parsed.matches[0], false);
   assert.equal("apiKeyEnv" in parsed.matches[0], false);
   assert.equal("providerUrl" in parsed.matches[0], false);
-  assert.deepEqual(parsed.templates[0], { id: "offline-fake", label: "Offline fake" });
+  assert.deepEqual(parsed.templates[0], TEMPLATE);
   assert.equal("payload" in parsed.templates[0], false);
 
   for (const bad of [
@@ -391,7 +408,14 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.match(panelSource, /listResumableMatches\(fetcher\)/);
   assert.match(panelSource, /resumeResumableMatch\(match\.id, fetcher\)/);
   assert.match(panelSource, /pauseResumableMatch\(match\.id, fetcher\)/);
-  assert.match(panelSource, /startResumableMatch\(selectedTemplateId, fetcher\)/);
+  assert.match(panelSource, /ResumableBudgetSummary/);
+  assert.match(panelSource, /startResumableMatch\(/);
+  assert.match(panelSource, /pendingTemplate\.versionToken/);
+  assert.match(panelSource, /resumableConfirmStart/);
+  assert.match(panelSource, /resumableCancel/);
+  assert.match(panelSource, /getResumableMatchScorecard\(matchId, fetcher\)/);
+  assert.match(panelSource, /resumableScorecardView/);
+  assert.match(panelSource, /ResumableScorecard/);
   assert.match(panelSource, /resumableMatchExportHref\(match\.id\)/);
   assert.match(panelSource, /resumableRecoveryAttempts/);
   assert.match(panelSource, /resumableRecoveryNote/);

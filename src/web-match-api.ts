@@ -1,6 +1,18 @@
+import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { canonicalJson } from "./canonical-json.ts";
+import { buildMatchScorecard } from "./match-scorecard.ts";
+import {
+  DURABLE_MAX_ATTEMPTS_DEFAULT,
+} from "./resume-hooks.ts";
 import { exportViewerLog } from "./viewer-export.ts";
+import {
+  buildWebMatchTemplateCreateOptionsRaw,
+  type WebMatchTemplateBudgetSummary,
+} from "./web-match-template.ts";
+
+export type { WebMatchTemplateBudgetSummary } from "./web-match-template.ts";
 
 /** Fixed custom header required on every mutating local match API request. */
 export const WEB_MATCH_API_REQUEST_HEADER = "x-ai-arena-request";
@@ -49,6 +61,8 @@ export interface PublicMatchJob {
 export interface WebMatchTemplateSummary {
   readonly id: string;
   readonly label: string;
+  readonly budget: WebMatchTemplateBudgetSummary | null;
+  readonly versionToken: string | null;
 }
 
 /**
@@ -366,6 +380,30 @@ function headerString(req: IncomingMessage, name: string): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function readIfMatchHeader(req: IncomingMessage): {
+  readonly present: boolean;
+  readonly value: string | null;
+} {
+  const raw = req.headers["if-match"];
+  if (raw === undefined) {
+    return { present: false, value: null };
+  }
+  if (typeof raw !== "string") {
+    return { present: true, value: null };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.includes(",")) {
+    return { present: true, value: null };
+  }
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return { present: true, value: trimmed.slice(1, -1) };
+  }
+  if (trimmed.startsWith('"') || trimmed.endsWith('"') || trimmed.startsWith("W/")) {
+    return { present: true, value: null };
+  }
+  return { present: true, value: trimmed };
+}
+
 function isAllowedHost(req: IncomingMessage): boolean {
   const host = headerString(req, "host");
   const localPort = req.socket.localPort;
@@ -560,7 +598,7 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
   if (typeof options !== "object" || options === null || Array.isArray(options)) {
     throw new Error("Web match API options must be an object");
   }
-  const templates: WebMatchTemplate[] = [];
+  const validatedTemplates: WebMatchTemplate[] = [];
   const seenTemplateIds = new Set<string>();
   if (options.templates !== undefined) {
     if (!Array.isArray(options.templates)) {
@@ -577,14 +615,71 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
         throw new Error(`Duplicate Web match template id: ${template.id}`);
       }
       seenTemplateIds.add(template.id);
-      templates.push(template);
+      validatedTemplates.push(template);
     }
   }
-  const templateById = new Map(templates.map((template) => [template.id, template]));
+  const serverInstanceNonce = randomBytes(24).toString("hex");
+  interface PreparedTemplate {
+    readonly id: string;
+    readonly template: WebMatchTemplate | null;
+    readonly summary: WebMatchTemplateSummary;
+    readonly versionToken: string | null;
+  }
+  const preparedTemplates: PreparedTemplate[] = validatedTemplates.map(
+    (template) => {
+      let approvedTemplate: WebMatchTemplate | null = null;
+      let budget: WebMatchTemplateBudgetSummary | null = null;
+      let versionToken: string | null = null;
+      try {
+        // Snapshot the approved payload at server start so later external
+        // mutation cannot change what the browser was shown/budgeted.
+        const cloned = JSON.parse(JSON.stringify(template)) as unknown;
+        const snapshot = validateWebMatchTemplate(cloned);
+        const createOptions = buildWebMatchTemplateCreateOptionsRaw(snapshot);
+        budget = Object.freeze({
+          kind: snapshot.driverKind,
+          totalRequestCap: createOptions.maxRequests,
+          maxRounds: createOptions.rules.maxRounds,
+          deadlineMs: createOptions.deadlineMs,
+          maxAttemptsPerSeat:
+            createOptions.maxAttempts ?? DURABLE_MAX_ATTEMPTS_DEFAULT,
+        });
+        versionToken = createHash("sha256")
+          .update(
+            canonicalJson({
+              version: 1,
+              serverInstanceNonce,
+              templateId: snapshot.id,
+              options: createOptions,
+            }),
+            "utf8",
+          )
+          .digest("hex");
+        approvedTemplate = snapshot;
+      } catch {
+        approvedTemplate = null;
+        budget = null;
+        versionToken = null;
+      }
+      const summary: WebMatchTemplateSummary = Object.freeze({
+        id: template.id,
+        label: template.label,
+        budget: budget === null ? null : Object.freeze(budget),
+        versionToken,
+      });
+      return {
+        id: template.id,
+        template: approvedTemplate,
+        summary,
+        versionToken,
+      };
+    },
+  );
+  const templateById = new Map(
+    preparedTemplates.map((prepared) => [prepared.id, prepared]),
+  );
   const publicTemplates: readonly WebMatchTemplateSummary[] = Object.freeze(
-    templates.map((template) =>
-      Object.freeze({ id: template.id, label: template.label }),
-    ),
+    preparedTemplates.map((prepared) => prepared.summary),
   );
   const service = options.service;
   if (service !== undefined) {
@@ -707,19 +802,49 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
     body: unknown,
   ): Promise<void> => {
     const templateId = parseTemplateIdBody(body);
-    const template = templateById.get(templateId);
-    if (template === undefined) {
+    const prepared = templateById.get(templateId);
+    if (prepared === undefined) {
       throw new WebMatchApiError(
         "unknown_template",
         404,
         "Unknown match template",
       );
     }
+    if (
+      prepared.template === null ||
+      prepared.summary.budget === null ||
+      prepared.versionToken === null
+    ) {
+      throw new WebMatchApiError(
+        "invalid_template",
+        500,
+        "Match template configuration is invalid",
+      );
+    }
+    const ifMatch = readIfMatchHeader(req);
+    if (ifMatch.present) {
+      if (ifMatch.value === null || ifMatch.value !== prepared.versionToken) {
+        throw new WebMatchApiError(
+          "template_version_mismatch",
+          412,
+          "Approved template version does not match the current server template; refresh the budget summary before starting",
+        );
+      }
+    } else if (prepared.summary.budget.kind === "model") {
+      throw new WebMatchApiError(
+        "template_version_required",
+        428,
+        "Approved template version confirmation is required before starting a model template",
+      );
+    }
     const activeService = requireService();
     await ensureJobCapacity(activeService);
     let raw: PublicMatchJob;
     try {
-      raw = await activeService.startJob({ templateId: template.id, template });
+      raw = await activeService.startJob({
+        templateId: prepared.id,
+        template: prepared.template,
+      });
     } catch (error) {
       throw mapServiceError(error);
     }
@@ -800,6 +925,47 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
     res.end(body);
   };
 
+  const scorecardMatch = async (
+    id: string,
+    res: ServerResponse,
+  ): Promise<void> => {
+    const activeService = requireService();
+    let rawLog: WebMatchExportLog | null;
+    try {
+      rawLog = await activeService.readCompletedLog(id);
+    } catch (error) {
+      if (
+        error instanceof WebMatchApiError &&
+        error.code === "match_not_completed"
+      ) {
+        throw new WebMatchApiError(
+          "match_not_completed",
+          409,
+          "Match is not completed; no scorecard result is available",
+        );
+      }
+      throw mapServiceError(error);
+    }
+    if (rawLog === null) {
+      throw new WebMatchApiError("match_not_found", 404, "Match not found");
+    }
+    const log = sanitizeExportLog(rawLog);
+    let scorecard: ReturnType<typeof buildMatchScorecard>;
+    try {
+      // Consistency-first verification: readCompletedLog already verified the
+      // stored completed log via replay; buildMatchScorecard independently
+      // replays/verifies the same canonical log before deriving metrics.
+      scorecard = buildMatchScorecard(log.rawLog);
+    } catch {
+      throw new WebMatchApiError(
+        "match_scorecard_unavailable",
+        409,
+        "Completed match log could not be verified for scoring",
+      );
+    }
+    respondJson(res, 200, scorecard);
+  };
+
   const handleRequest = async (
     req: IncomingMessage,
     res: ServerResponse,
@@ -843,6 +1009,14 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
           return;
         }
         await exportMatch(id, res);
+        return;
+      }
+      if (action === "scorecard") {
+        if (method !== "GET") {
+          resPath(405, new WebMatchApiError("method_not_allowed", 405, "Method Not Allowed"));
+          return;
+        }
+        await scorecardMatch(id, res);
         return;
       }
       if (action === "pause" || action === "resume") {

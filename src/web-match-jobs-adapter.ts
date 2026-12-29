@@ -9,14 +9,7 @@ import {
 import type { MatchStore } from "./match-checkpoints.ts";
 import { openMatchStore } from "./match-checkpoints.ts";
 import type { CreateMatchJobOptions } from "./match-jobs.ts";
-import { MAX_REQUESTS_BOUND } from "./openai-cli.ts";
-import {
-  DURABLE_MAX_ATTEMPTS_DEFAULT,
-  DURABLE_MAX_ATTEMPTS_MAX,
-} from "./resume-hooks.ts";
-import { normalize } from "./player-config.ts";
-import { normalizeNewMatchRuleset } from "./rules.ts";
-import type { RulesetInput } from "./types.ts";
+import { buildWebMatchTemplateCreateOptionsRaw } from "./web-match-template.ts";
 import {
   WebMatchApiError,
   type PublicMatchJob,
@@ -37,26 +30,12 @@ export interface CanonicalWebMatchJobsAdapterOptions {
   readonly storeDir?: string;
 }
 
-const TEMPLATE_PAYLOAD_KEYS = new Set([
-  "config",
-  "rules",
-  "seed",
-  "deadlineMs",
-  "maxAttempts",
-  "maxResponseBytes",
-  "maxRequests",
-]);
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;
   }
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
-}
-
-function isSafePositiveInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
 function errorCodeOf(value: unknown): string | null {
@@ -132,90 +111,11 @@ function invalidTemplate(): WebMatchApiError {
 export function buildWebMatchTemplateCreateOptions(
   template: WebMatchTemplate,
 ): CreateMatchJobOptions {
-  const payload = template.payload;
-  if (!isPlainObject(payload)) {
-    throw invalidTemplate();
-  }
-  for (const key of Object.keys(payload)) {
-    if (!TEMPLATE_PAYLOAD_KEYS.has(key)) {
-      throw invalidTemplate();
-    }
-  }
-  const normalized = normalize(payload.config);
-  if (!normalized.ok) {
-    throw invalidTemplate();
-  }
-  let rules: ReturnType<typeof normalizeNewMatchRuleset>;
   try {
-    const rawRules: unknown = payload.rules === undefined ? {} : payload.rules;
-    if (!isPlainObject(rawRules)) {
-      throw new Error("rules must be an object");
-    }
-    rules = normalizeNewMatchRuleset(rawRules as RulesetInput);
+    return buildWebMatchTemplateCreateOptionsRaw(template);
   } catch {
     throw invalidTemplate();
   }
-  const seed = payload.seed;
-  if (
-    typeof seed !== "number" ||
-    !Number.isSafeInteger(seed) ||
-    seed < 0 ||
-    seed > 0xffffffff
-  ) {
-    throw invalidTemplate();
-  }
-  const deadlineMs = payload.deadlineMs;
-  if (!isSafePositiveInteger(deadlineMs)) {
-    throw invalidTemplate();
-  }
-  const maxAttempts =
-    payload.maxAttempts === undefined
-      ? DURABLE_MAX_ATTEMPTS_DEFAULT
-      : payload.maxAttempts;
-  if (
-    maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT &&
-    maxAttempts !== DURABLE_MAX_ATTEMPTS_MAX
-  ) {
-    throw invalidTemplate();
-  }
-  const maxResponseBytes = payload.maxResponseBytes;
-  if (!isSafePositiveInteger(maxResponseBytes)) {
-    throw invalidTemplate();
-  }
-  const maxRequests = payload.maxRequests;
-  if (
-    typeof maxRequests !== "number" ||
-    !Number.isSafeInteger(maxRequests) ||
-    maxRequests < 0
-  ) {
-    throw invalidTemplate();
-  }
-  const driverKind = template.driverKind === "script" ? "fake" : "openai";
-  if (driverKind === "fake" && maxRequests !== 0) {
-    throw invalidTemplate();
-  }
-  if (
-    driverKind === "fake" &&
-    maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT
-  ) {
-    throw invalidTemplate();
-  }
-  if (
-    driverKind === "openai" &&
-    (maxRequests < 1 || maxRequests > MAX_REQUESTS_BOUND)
-  ) {
-    throw invalidTemplate();
-  }
-  return {
-    config: normalized.config,
-    rules,
-    seed,
-    driverKind,
-    deadlineMs,
-    maxAttempts,
-    maxResponseBytes,
-    maxRequests,
-  };
 }
 
 interface CanonicalJobView {

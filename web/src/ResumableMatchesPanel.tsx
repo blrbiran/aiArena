@@ -1,9 +1,13 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { DURABLE_MAX_ATTEMPTS_MAX } from "../../src/resume-hooks.ts";
 import { t, type Language, type MessageKey } from "./i18n.ts";
+import { ResumableBudgetSummary } from "./ResumableBudgetSummary.tsx";
+import { ResumableScorecard } from "./ResumableScorecard.tsx";
+import type { ResumableScorecard as ResumableScorecardData } from "./resumable-scorecard.ts";
 import {
   ResumableMatchesClientError,
+  getResumableMatchScorecard,
   listResumableMatches,
   pauseResumableMatch,
   resumableMatchExportHref,
@@ -40,14 +44,21 @@ export function ResumableMatchesPanel({
     t(language, key, params);
   const titleId = useId();
   const templateSelectId = useId();
+  const confirmTitleId = useId();
+  const startGuardRef = useRef(false);
   const [matches, setMatches] = useState<readonly ResumableMatchSummary[]>([]);
   const [templates, setTemplates] = useState<readonly ResumableMatchTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [pendingTemplate, setPendingTemplate] = useState<ResumableMatchTemplate | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyMatchId, setBusyMatchId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
+  const [openScorecardId, setOpenScorecardId] = useState<string | null>(null);
+  const [scorecards, setScorecards] = useState<Readonly<Record<string, ResumableScorecardData>>>({});
+  const [loadingScorecardId, setLoadingScorecardId] = useState<string | null>(null);
+  const [scorecardErrorKey, setScorecardErrorKey] = useState<MessageKey | null>(null);
 
   const load = async (showLoading: boolean): Promise<void> => {
     if (showLoading) {
@@ -57,6 +68,15 @@ export function ResumableMatchesPanel({
       const next = await listResumableMatches(fetcher);
       setMatches(next.matches);
       setTemplates(next.templates);
+      setPendingTemplate((current) => {
+        if (current === null) {
+          return null;
+        }
+        const updated = next.templates.find((template) => template.id === current.id);
+        return updated !== undefined && updated.versionToken === current.versionToken
+          ? current
+          : null;
+      });
       setSelectedTemplateId((current) => {
         if (next.templates.length === 0) {
           return "";
@@ -149,23 +169,88 @@ export function ResumableMatchesPanel({
     }
   };
 
-  const handleStart = async (): Promise<void> => {
-    if (selectedTemplateId.length === 0 || starting) {
+  const selectedTemplate =
+    templates.find((template) => template.id === selectedTemplateId) ?? null;
+
+  const handleReviewStart = (): void => {
+    if (
+      starting ||
+      selectedTemplate === null ||
+      selectedTemplate.budget === null ||
+      selectedTemplate.versionToken === null
+    ) {
       return;
     }
+    setErrorKey(null);
+    setPendingTemplate(selectedTemplate);
+  };
+
+  const handleConfirmStart = async (): Promise<void> => {
+    if (
+      startGuardRef.current ||
+      starting ||
+      pendingTemplate === null ||
+      pendingTemplate.budget === null ||
+      pendingTemplate.versionToken === null
+    ) {
+      return;
+    }
+    startGuardRef.current = true;
     setStarting(true);
     setErrorKey(null);
     try {
-      await startResumableMatch(selectedTemplateId, fetcher);
+      await startResumableMatch(
+        pendingTemplate.id,
+        pendingTemplate.versionToken,
+        fetcher,
+      );
+      setPendingTemplate(null);
       await load(false);
     } catch (error) {
       setErrorKey(errorMessageKey(error));
     } finally {
+      startGuardRef.current = false;
       setStarting(false);
     }
   };
 
-  const actionBusy = busyMatchId !== null || starting;
+  const handleCancelStart = (): void => {
+    if (starting) {
+      return;
+    }
+    setPendingTemplate(null);
+  };
+
+  const handleToggleScorecard = async (matchId: string): Promise<void> => {
+    if (openScorecardId === matchId) {
+      setOpenScorecardId(null);
+      setScorecardErrorKey(null);
+      return;
+    }
+    setOpenScorecardId(matchId);
+    setScorecardErrorKey(null);
+    if (scorecards[matchId] !== undefined) {
+      return;
+    }
+    setLoadingScorecardId(matchId);
+    try {
+      const scorecard = await getResumableMatchScorecard(matchId, fetcher);
+      setScorecards((current) => ({ ...current, [matchId]: scorecard }));
+    } catch (error) {
+      if (
+        error instanceof ResumableMatchesClientError &&
+        error.code === "conflict"
+      ) {
+        setScorecardErrorKey("resumableScorecardUnavailable");
+      } else {
+        setScorecardErrorKey("resumableScorecardError");
+      }
+    } finally {
+      setLoadingScorecardId((current) => (current === matchId ? null : current));
+    }
+  };
+
+  const actionBusy = busyMatchId !== null || starting || pendingTemplate !== null;
 
   return (
     <section
@@ -205,38 +290,88 @@ export function ResumableMatchesPanel({
           {tr("resumableNoTemplates")}
         </p>
       ) : (
-        <form
-          className="resumable-matches-start"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void handleStart();
-          }}
-        >
-          <label htmlFor={templateSelectId}>
-            {tr("resumableTemplatesLabel")}
-            <select
-              id={templateSelectId}
-              value={selectedTemplateId}
-              onChange={(event) =>
-                setSelectedTemplateId(event.currentTarget.value)
-              }
-              disabled={actionBusy}
-            >
-              {templates.map((template) => (
-                <option key={template.id} value={template.id}>
-                  {template.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="submit"
-            className="btn btn-start"
-            disabled={actionBusy || selectedTemplateId.length === 0}
+        <>
+          <form
+            className="resumable-matches-start"
+            onSubmit={(event) => {
+              event.preventDefault();
+              handleReviewStart();
+            }}
           >
-            {starting ? tr("resumableBusy") : tr("resumableStart")}
-          </button>
-        </form>
+            <label htmlFor={templateSelectId}>
+              {tr("resumableTemplatesLabel")}
+              <select
+                id={templateSelectId}
+                value={selectedTemplateId}
+                onChange={(event) => {
+                  setPendingTemplate(null);
+                  setSelectedTemplateId(event.currentTarget.value);
+                }}
+                disabled={actionBusy}
+              >
+                {templates.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    {template.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="submit"
+              className="btn btn-start"
+              disabled={
+                actionBusy ||
+                selectedTemplateId.length === 0 ||
+                selectedTemplate === null ||
+                selectedTemplate.budget === null
+              }
+            >
+              {starting ? tr("resumableBusy") : tr("resumableReviewStart")}
+            </button>
+          </form>
+          {selectedTemplate === null ? null : (
+            <ResumableBudgetSummary
+              template={selectedTemplate}
+              language={language}
+            />
+          )}
+          {pendingTemplate === null ? null : (
+            <section
+              className="resumable-confirm-start"
+              aria-labelledby={confirmTitleId}
+            >
+              <h3 id={confirmTitleId}>{tr("resumableConfirmTitle")}</h3>
+              <p className="resumable-confirm-template">
+                {pendingTemplate.label}
+              </p>
+              <ResumableBudgetSummary
+                template={pendingTemplate}
+                language={language}
+              />
+              <p>{tr("resumableConfirmBudgetNote")}</p>
+              <div className="resumable-confirm-actions">
+                <button
+                  type="button"
+                  className="btn btn-start"
+                  onClick={() => {
+                    void handleConfirmStart();
+                  }}
+                  disabled={starting}
+                >
+                  {starting ? tr("resumableBusy") : tr("resumableConfirmStart")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-control"
+                  onClick={handleCancelStart}
+                  disabled={starting}
+                >
+                  {tr("resumableCancel")}
+                </button>
+              </div>
+            </section>
+          )}
+        </>
       )}
 
       {!loaded ? (
@@ -322,7 +457,39 @@ export function ResumableMatchesPanel({
                       {tr("resumableExport")}
                     </a>
                   ) : null}
+                  {match.phase === "completed" ? (
+                    <button
+                      type="button"
+                      className="btn btn-control"
+                      aria-expanded={openScorecardId === match.id}
+                      aria-controls={`resumable-scorecard-${match.id}`}
+                      disabled={loadingScorecardId === match.id}
+                      onClick={() => {
+                        void handleToggleScorecard(match.id);
+                      }}
+                    >
+                      {openScorecardId === match.id
+                        ? tr("resumableScorecardHide")
+                        : tr("resumableScorecardView")}
+                    </button>
+                  ) : null}
                 </div>
+                {openScorecardId !== match.id ? null : loadingScorecardId ===
+                  match.id ? (
+                  <p role="status" className="resumable-scorecard-loading">
+                    {tr("resumableScorecardLoading")}
+                  </p>
+                ) : scorecardErrorKey !== null ? (
+                  <p role="alert" className="error-banner">
+                    {tr(scorecardErrorKey)}
+                  </p>
+                ) : scorecards[match.id] === undefined ? null : (
+                  <ResumableScorecard
+                    scorecard={scorecards[match.id]}
+                    language={language}
+                    matchId={match.id}
+                  />
+                )}
               </li>
             );
           })}

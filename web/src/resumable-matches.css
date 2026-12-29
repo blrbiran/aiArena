@@ -149,3 +149,111 @@
     flex: 1 1 auto;
   }
 }
+
+.resumable-budget-summary,
+.resumable-scorecard-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 10px 0 0;
+  font-size: 0.82rem;
+}
+
+.resumable-budget-summary div,
+.resumable-scorecard-metrics div {
+  min-width: 0;
+}
+
+.resumable-budget-summary dt,
+.resumable-scorecard-metrics dt {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.resumable-budget-unavailable {
+  margin: 8px 0 0;
+  color: #b91c1c;
+  overflow-wrap: anywhere;
+}
+
+.resumable-confirm-start {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid rgba(15, 118, 110, 0.4);
+  border-radius: 10px;
+  background: rgba(20, 184, 166, 0.07);
+}
+
+.resumable-confirm-start h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.resumable-confirm-start p {
+  margin: 6px 0 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.resumable-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.resumable-scorecard {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.65);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.resumable-scorecard h4,
+.resumable-scorecard h5 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.resumable-scorecard p,
+.resumable-scorecard li {
+  overflow-wrap: anywhere;
+}
+
+.resumable-scorecard-status {
+  font-weight: 650;
+}
+
+.resumable-scorecard-participants,
+.resumable-scorecard-coverage,
+.resumable-scorecard-unscored ul {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.resumable-scorecard-participant {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.resumable-scorecard-note {
+  margin-top: 10px;
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+@media (max-width: 640px) {
+  .resumable-confirm-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .resumable-scorecard {
+    padding: 10px;
+  }
+}

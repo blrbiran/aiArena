@@ -32,11 +32,42 @@ const TEMPLATE: WebMatchTemplate = {
   label: "Offline fake match",
   driverKind: "script",
   payload: {
-    testOnly: true,
-    secret: "SERVER_ONLY_TEMPLATE_SECRET",
-    filePath: "/private/server/template.json",
+    config: {
+      teamMode: "ffa",
+      players: [
+        {
+          alias: "SERVER_ONLY_TEMPLATE_SECRET",
+          team: null,
+          driver: "script",
+          model: null,
+          providerId: null,
+        },
+        {
+          alias: "Fixture Beta",
+          team: null,
+          driver: "script",
+          model: null,
+          providerId: null,
+        },
+      ],
+      providers: [],
+    },
+    rules: { maxRounds: 2 },
+    seed: 42,
+    deadlineMs: 2000,
+    maxAttempts: 1,
+    maxResponseBytes: 4096,
+    maxRequests: 0,
   },
 };
+
+const TEMPLATE_BUDGET = {
+  kind: "script",
+  totalRequestCap: 0,
+  maxRounds: 2,
+  deadlineMs: 2000,
+  maxAttemptsPerSeat: 1,
+} as const;
 
 interface RawResponse {
   readonly status: number;
@@ -98,6 +129,51 @@ function securePostHeaders(
     [WEB_MATCH_API_REQUEST_HEADER]: WEB_MATCH_API_REQUEST_VALUE,
     ...extra,
   };
+}
+
+function assertTemplateSummary(
+  value: Record<string, unknown>,
+  id: string,
+  label: string,
+): void {
+  assert.equal(value.id, id);
+  assert.equal(value.label, label);
+  assert.deepEqual(value.budget, TEMPLATE_BUDGET);
+  assert.match(String(value.versionToken), /^[0-9a-f]{64}$/);
+}
+
+async function awaitStartGate(
+  gateStarted: Promise<void>,
+  firstResponse: Promise<RawResponse>,
+  timeoutMs = 1000,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const outcome = await Promise.race([
+      gateStarted.then(() => ({ kind: "gate" as const })),
+      firstResponse.then((response) => ({ kind: "response" as const, response })),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `first POST did not reach FakeMatchJobsService.startJob within ${timeoutMs}ms`,
+              ),
+            ),
+          timeoutMs,
+        );
+      }),
+    ]);
+    if (outcome.kind === "response") {
+      assert.fail(
+        `first POST returned ${outcome.response.status} before service.startJob: ${outcome.response.body.toString("utf8")}`,
+      );
+    }
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 class FakeMatchService implements WebMatchJobsService {
@@ -331,9 +407,9 @@ test("lists CLI-created jobs from the shared store without auto-resuming or leak
     assert.equal(list.headers["x-content-type-options"], "nosniff");
     assert.equal(list.headers["access-control-allow-origin"], undefined);
     const payload = jsonBody(list);
-    assert.deepEqual(payload.templates, [
-      { id: "offline-fake", label: "Offline fake match" },
-    ]);
+    const templates = payload.templates as Array<Record<string, unknown>>;
+    assert.equal(templates.length, 1);
+    assertTemplateSummary(templates[0], "offline-fake", "Offline fake match");
     const matches = payload.matches as Array<Record<string, unknown>>;
     assert.equal(matches.length, 2);
     assert.deepEqual(
@@ -687,6 +763,46 @@ test("rejects bad Host, Origin, custom header, content type, methods, queries, p
   assert.equal(service.startCalls, 0);
 });
 
+test("rejected first template POST fails fast instead of waiting indefinitely for an unstarted gate", async (t) => {
+  const invalidTemplate: WebMatchTemplate = {
+    id: "broken-template",
+    label: "Broken template",
+    driverKind: "model",
+    payload: { testOnly: true },
+  };
+  const { service, server } = await createFixture(t, undefined, {
+    templates: [invalidTemplate],
+  });
+  const firstPromise = rawRequest(server.port, "/api/matches", {
+    method: "POST",
+    headers: securePostHeaders(server.port),
+    body: JSON.stringify({ templateId: "broken-template" }),
+  });
+  const gateStarted = new Promise<void>(() => {
+    // Deliberately never resolves: the bounded race below must surface the
+    // failed first POST instead of waiting for a service start that never runs.
+  });
+  const outcome = await Promise.race([
+    firstPromise.then((response) => ({ kind: "response" as const, response })),
+    gateStarted.then(() => ({ kind: "gate" as const })),
+    new Promise<never>((_, reject) => {
+      setTimeout(
+        () => reject(new Error("timed out waiting for rejected first POST")),
+        1000,
+      );
+    }),
+  ]);
+  assert.equal(outcome.kind, "response");
+  if (outcome.kind === "response") {
+    assert.equal(outcome.response.status, 500);
+    assert.equal(
+      (jsonBody(outcome.response).error as Record<string, unknown>).code,
+      "invalid_template",
+    );
+    assert.equal(service.startCalls, 0);
+  }
+});
+
 test("limits concurrent mutations and running jobs and never auto-resumes paused jobs", async (t) => {
   const gate = (() => {
     let markStarted!: () => void;
@@ -708,7 +824,7 @@ test("limits concurrent mutations and running jobs and never auto-resumes paused
     headers: securePostHeaders(server.port),
     body: JSON.stringify({ templateId: "offline-fake" }),
   });
-  await gate.started;
+  await awaitStartGate(gate.started, firstPromise);
   const second = await rawRequest(server.port, "/api/matches", {
     method: "POST",
     headers: securePostHeaders(server.port),
@@ -777,9 +893,9 @@ test("loads operator-prepared template files server-side and exposes only id/lab
   });
   const list = await rawRequest(server.port, "/api/matches");
   assert.equal(list.status, 200);
-  assert.deepEqual(jsonBody(list).templates, [
-    { id: "offline-fake", label: "Offline fake match" },
-  ]);
+  const listTemplates = jsonBody(list).templates as Array<Record<string, unknown>>;
+  assert.equal(listTemplates.length, 1);
+  assertTemplateSummary(listTemplates[0], "offline-fake", "Offline fake match");
   assert.ok(!list.body.toString("utf8").includes("SERVER_ONLY_TEMPLATE_SECRET"));
   const started = await rawRequest(server.port, "/api/matches", {
     method: "POST",

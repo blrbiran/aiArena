@@ -810,6 +810,25 @@ function webModelTemplate(
   };
 }
 
+async function fetchWebTemplateVersionToken(
+  port: number,
+  templateId: string,
+): Promise<string> {
+  const response = await rawRequest(port, "/api/matches");
+  assert.equal(response.status, 200);
+  const templates = (jsonBody(response).templates ?? []) as ReadonlyArray<
+    Record<string, unknown>
+  >;
+  const template = templates.find((entry) => entry.id === templateId);
+  assert.ok(template !== undefined, `missing Web template ${templateId}`);
+  assert.equal(
+    typeof template.versionToken,
+    "string",
+    `Web template ${templateId} has no budget/version token`,
+  );
+  return template.versionToken as string;
+}
+
 async function waitForWebJobPhase(
   port: number,
   id: string,
@@ -998,9 +1017,16 @@ async function baselineWebTemplateDefaultMaxAttemptsOneNoRetry(): Promise<void> 
         webModelTemplate(server.baseUrl),
       ]);
       const port = web.port;
+      const versionToken = await fetchWebTemplateVersionToken(
+        port,
+        "llm-recovery-fixture",
+      );
       const started = await rawRequest(port, "/api/matches", {
         method: "POST",
-        headers: postHeaders(port),
+        headers: {
+          ...postHeaders(port),
+          "If-Match": versionToken,
+        },
         body: JSON.stringify({ templateId: "llm-recovery-fixture" }),
       });
       assert.equal(started.status, 202, started.body.toString("utf8"));
@@ -2018,9 +2044,16 @@ async function recoveryWebApiMaxAttempts2SharedStoreAndLock(): Promise<void> {
         webModelTemplate(server.baseUrl, 2),
       ]);
       const port = web.port;
+      const versionToken = await fetchWebTemplateVersionToken(
+        port,
+        "llm-recovery-fixture",
+      );
       const started = await rawRequest(port, "/api/matches", {
         method: "POST",
-        headers: postHeaders(port),
+        headers: {
+          ...postHeaders(port),
+          "If-Match": versionToken,
+        },
         body: JSON.stringify({ templateId: "llm-recovery-fixture" }),
       });
       assert.equal(started.status, 202, started.body.toString("utf8"));

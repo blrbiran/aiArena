@@ -1,4 +1,8 @@
 import type { MessageKey } from "./i18n.ts";
+import {
+  parseResumableScorecard,
+  type ResumableScorecard,
+} from "./resumable-scorecard.ts";
 
 export const RESUMABLE_MATCHES_ENDPOINT = "/api/matches";
 export const RESUMABLE_MATCH_REQUEST_HEADER = "X-AI-Arena-Request";
@@ -31,9 +35,19 @@ export interface ResumableMatchSummary {
   readonly exportAvailable: boolean;
 }
 
+export interface ResumableMatchBudgetSummary {
+  readonly kind: "script" | "model";
+  readonly totalRequestCap: number;
+  readonly maxRounds: number;
+  readonly deadlineMs: number;
+  readonly maxAttemptsPerSeat: number;
+}
+
 export interface ResumableMatchTemplate {
   readonly id: string;
   readonly label: string;
+  readonly budget: ResumableMatchBudgetSummary | null;
+  readonly versionToken: string | null;
 }
 
 export interface ResumableMatchesList {
@@ -50,6 +64,7 @@ export type ResumableMatchesErrorCode =
   | "busy"
   | "unavailable"
   | "invalid_request"
+  | "precondition"
   | "server_error";
 
 export class ResumableMatchesClientError extends Error {
@@ -162,13 +177,53 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
   });
 }
 
+function isValidVersionToken(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= 256 &&
+    !hasControlCharacters(value) &&
+    !/\s/.test(value) &&
+    /^[A-Za-z0-9._~-]+$/.test(value)
+  );
+}
+
+function parseBudgetSummary(value: unknown): ResumableMatchBudgetSummary {
+  if (!isPlainObject(value)) {
+    throw invalidResponse();
+  }
+  const {
+    kind,
+    totalRequestCap,
+    maxRounds,
+    deadlineMs,
+    maxAttemptsPerSeat,
+  } = value;
+  if (
+    (kind !== "script" && kind !== "model") ||
+    !isNonNegativeSafeInteger(totalRequestCap) ||
+    !isPositiveSafeInteger(maxRounds) ||
+    !isPositiveSafeInteger(deadlineMs) ||
+    !isPositiveSafeInteger(maxAttemptsPerSeat)
+  ) {
+    throw invalidResponse();
+  }
+  return Object.freeze({
+    kind,
+    totalRequestCap,
+    maxRounds,
+    deadlineMs,
+    maxAttemptsPerSeat,
+  });
+}
+
 export function parseResumableMatchTemplate(
   value: unknown,
 ): ResumableMatchTemplate {
   if (!isPlainObject(value)) {
     throw invalidResponse();
   }
-  const { id, label } = value;
+  const { id, label, budget, versionToken } = value;
   if (
     !isValidTemplateId(id) ||
     typeof label !== "string" ||
@@ -178,7 +233,23 @@ export function parseResumableMatchTemplate(
   ) {
     throw invalidResponse();
   }
-  return Object.freeze({ id, label: label.trim() });
+  if (budget === null && versionToken === null) {
+    return Object.freeze({
+      id,
+      label: label.trim(),
+      budget: null,
+      versionToken: null,
+    });
+  }
+  if (!isPlainObject(budget) || !isValidVersionToken(versionToken)) {
+    throw invalidResponse();
+  }
+  return Object.freeze({
+    id,
+    label: label.trim(),
+    budget: parseBudgetSummary(budget),
+    versionToken,
+  });
 }
 
 export function parseResumableMatchesList(
@@ -218,6 +289,9 @@ function errorCodeFor(status: number): ResumableMatchesErrorCode {
       return "not_found";
     case 409:
       return "conflict";
+    case 412:
+    case 428:
+      return "precondition";
     case 429:
       return "busy";
     case 503:
@@ -324,6 +398,7 @@ export async function getResumableMatch(
 
 export async function startResumableMatch(
   templateId: string,
+  versionToken: string,
   fetcher?: ResumableMatchesFetcher,
 ): Promise<ResumableMatchSummary> {
   if (!isValidTemplateId(templateId)) {
@@ -332,12 +407,50 @@ export async function startResumableMatch(
       "Invalid match template id",
     );
   }
+  if (!isValidVersionToken(versionToken)) {
+    throw new ResumableMatchesClientError(
+      "invalid_request",
+      "Invalid approved template version token",
+    );
+  }
   const payload = await requestJson(fetcher, RESUMABLE_MATCHES_ENDPOINT, {
     method: "POST",
-    headers: postHeaders(),
+    headers: { ...postHeaders(), "If-Match": versionToken },
     body: JSON.stringify({ templateId }),
   });
   return parseMatchEnvelope(payload);
+}
+
+export function resumableMatchScorecardHref(matchId: string): string {
+  if (!isValidMatchId(matchId)) {
+    throw new ResumableMatchesClientError(
+      "invalid_request",
+      "Invalid match id",
+    );
+  }
+  return `${RESUMABLE_MATCHES_ENDPOINT}/${encodeURIComponent(matchId)}/scorecard`;
+}
+
+export async function getResumableMatchScorecard(
+  matchId: string,
+  fetcher?: ResumableMatchesFetcher,
+): Promise<ResumableScorecard> {
+  if (!isValidMatchId(matchId)) {
+    throw new ResumableMatchesClientError(
+      "invalid_request",
+      "Invalid match id",
+    );
+  }
+  const payload = await requestJson(
+    fetcher,
+    resumableMatchScorecardHref(matchId),
+    { method: "GET" },
+  );
+  try {
+    return parseResumableScorecard(payload);
+  } catch {
+    throw invalidResponse();
+  }
 }
 
 export async function pauseResumableMatch(
@@ -432,6 +545,8 @@ export function resumableMatchesErrorMessageKey(
       return "resumableErrorUnavailable";
     case "invalid_request":
       return "resumableErrorInvalidRequest";
+    case "precondition":
+      return "resumableErrorPrecondition";
     case "server_error":
       return "resumableErrorServer";
   }

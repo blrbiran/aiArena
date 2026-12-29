@@ -45,7 +45,7 @@ const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 
 const REQUIRED_SAFETY_CHECKS = [
   "canonical_adapter_start_resume_export",
-  "template_payload_revalidated_each_use",
+  "template_payload_snapshot_isolated",
   "cli_fake_and_web_same_store_same_bytes",
   "shared_store_cli_kill_web_resume_partial_decision",
   "shared_lock_and_active_cap",
@@ -333,7 +333,7 @@ function writeConfig(root: string, name: string, config: unknown): string {
   return configPath;
 }
 
-test("canonical adapter starts, lists, exports, revalidates template payload on each use, and shares the store with CLI fake", { timeout: 30000 }, async (t) => {
+test("canonical adapter starts, lists, exports, isolates the approved template snapshot, and shares the store with CLI fake", { timeout: 30000 }, async (t) => {
   const root = makeRoot();
   const storeDir = path.join(root, "store");
   t.after(() => cleanupRoot(root));
@@ -342,10 +342,21 @@ test("canonical adapter starts, lists, exports, revalidates template payload on 
 
   const emptyList = await rawRequest(server.port, "/api/matches");
   assert.equal(emptyList.status, 200);
-  assert.deepEqual(jsonBody(emptyList), {
-    matches: [],
-    templates: [{ id: "script-demo", label: "Script demo" }],
+  const emptyBody = jsonBody(emptyList);
+  assert.deepEqual(emptyBody.matches, []);
+  const emptyTemplates = emptyBody.templates as Array<Record<string, unknown>>;
+  assert.equal(emptyTemplates.length, 1);
+  assert.equal(emptyTemplates[0].id, "script-demo");
+  assert.equal(emptyTemplates[0].label, "Script demo");
+  assert.deepEqual(emptyTemplates[0].budget, {
+    kind: "script",
+    totalRequestCap: 0,
+    maxRounds: 2,
+    deadlineMs: 200,
+    maxAttemptsPerSeat: 1,
   });
+  assert.match(String(emptyTemplates[0].versionToken), /^[0-9a-f]{64}$/);
+  const initialVersionToken = String(emptyTemplates[0].versionToken);
   assert.ok(!emptyList.body.toString().includes("PRIVATE_KEY_ENV_NAME"));
   assert.ok(!emptyList.body.toString().includes("127.0.0.1:9"));
 
@@ -449,45 +460,57 @@ test("canonical adapter starts, lists, exports, revalidates template payload on 
   markSafety("canonical_adapter_start_resume_export");
   markSafety("cli_fake_and_web_same_store_same_bytes");
 
-  // Tampering the opaque template payload after server startup is rejected
-  // on the next use (validated fresh through canonical job creation).
-  const payloadBefore = template.payload;
+  // The server snapshots the approved template at startup. Mutating the
+  // template object after startup cannot alter the shown budget/token or the
+  // payload used by later starts; old version tokens remain scoped to the
+  // approved snapshot.
+  const payloadBefore = template.payload as Record<string, unknown>;
   payloadBefore.seed = -1;
-  const badSeed = await rawRequest(server.port, "/api/matches", {
-    method: "POST",
-    headers: postHeaders(server.port),
-    body: JSON.stringify({ templateId: "script-demo" }),
-  });
-  assert.equal(badSeed.status, 500);
-  const badSeedError = jsonBody(badSeed).error as Record<string, unknown>;
-  assert.equal(badSeedError.code, "invalid_template");
-  assert.equal(badSeedError.message, "Match template configuration is invalid");
-  assert.ok(!badSeed.body.toString().includes("PRIVATE_KEY_ENV_NAME"));
-
-  payloadBefore.seed = 42;
   payloadBefore.secret = "TAMPER";
-  const extraKey = await rawRequest(server.port, "/api/matches", {
+  const isolated = await rawRequest(server.port, "/api/matches", {
     method: "POST",
     headers: postHeaders(server.port),
     body: JSON.stringify({ templateId: "script-demo" }),
   });
-  assert.equal(extraKey.status, 500);
-  assert.equal(
-    (jsonBody(extraKey).error as Record<string, unknown>).code,
-    "invalid_template",
+  assert.equal(isolated.status, 202, isolated.body.toString());
+  const isolatedId = (jsonBody(isolated).match as Record<string, unknown>)
+    .id as string;
+  await waitForPhase(
+    server.port,
+    isolatedId,
+    "completed",
+    "isolated snapshot completion",
   );
-  delete payloadBefore.secret;
-  const restored = await rawRequest(server.port, "/api/matches", {
-    method: "POST",
-    headers: postHeaders(server.port),
-    body: JSON.stringify({ templateId: "script-demo" }),
-  });
-  assert.equal(restored.status, 202);
-  const restoredId = (jsonBody(restored).match as Record<string, unknown>).id as string;
-  await waitForPhase(server.port, restoredId, "completed", "restored payload completion");
+  const isolatedOut = path.join(root, "isolated-web.jsonl");
+  const isolatedResume = runNodeSync(CLI_PATH, [
+    "resume",
+    isolatedId,
+    "--store-dir",
+    storeDir,
+    "--out",
+    isolatedOut,
+  ]);
+  assert.equal(isolatedResume.status, 0, String(isolatedResume.stderr));
+  assert.equal(
+    readFileSync(isolatedOut, "utf8"),
+    webJobBytes,
+    "snapshot start must use the original approved template, not mutated runtime object",
+  );
   const listAfter = await rawRequest(server.port, "/api/matches");
   assert.equal((jsonBody(listAfter).matches as unknown[]).length, 3);
-  markSafety("template_payload_revalidated_each_use");
+  const afterTemplates = jsonBody(listAfter).templates as Array<
+    Record<string, unknown>
+  >;
+  assert.equal(String(afterTemplates[0].versionToken), initialVersionToken);
+  assert.deepEqual(afterTemplates[0].budget, {
+    kind: "script",
+    totalRequestCap: 0,
+    maxRounds: 2,
+    deadlineMs: 200,
+    maxAttemptsPerSeat: 1,
+  });
+  delete payloadBefore.secret;
+  markSafety("template_payload_snapshot_isolated");
 });
 
 test("shared store: CLI fixture kill preserves partial decision and Web resumes across shared lock/cap", { timeout: 30000 }, async (t) => {

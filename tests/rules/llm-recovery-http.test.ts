@@ -215,6 +215,7 @@ async function rawPost(
   port: number,
   requestPath: string,
   body: unknown,
+  extraHeaders: Record<string, string> = {},
 ): Promise<{ readonly status: number; readonly text: string }> {
   const response = await fetch(`http://127.0.0.1:${port}${requestPath}`, {
     method: "POST",
@@ -222,6 +223,7 @@ async function rawPost(
       Origin: `http://127.0.0.1:${port}`,
       "Content-Type": "application/json",
       [WEB_MATCH_API_REQUEST_HEADER]: WEB_MATCH_API_REQUEST_VALUE,
+      ...extraHeaders,
     },
     body: JSON.stringify(body),
   });
@@ -537,9 +539,25 @@ test(
     t.after(async () => {
       await web.close();
     });
-    const started = await rawPost(web.port, "/api/matches", {
-      templateId: "model-recovery",
-    });
+    const templatesResponse = await rawGet(web.port, "/api/matches");
+    assert.equal(templatesResponse.status, 200);
+    const listedTemplates = (
+      JSON.parse(templatesResponse.text) as {
+        templates: Array<Record<string, unknown>>;
+      }
+    ).templates;
+    const approved = listedTemplates.find(
+      (entry) => entry.id === "model-recovery",
+    );
+    assert.ok(approved);
+    const versionToken = String(approved.versionToken);
+    assert.match(versionToken, /^[0-9a-f]{64}$/);
+    const started = await rawPost(
+      web.port,
+      "/api/matches",
+      { templateId: "model-recovery" },
+      { "If-Match": versionToken },
+    );
     assert.equal(started.status, 202, started.text);
     const startedJob = JSON.parse(started.text) as {
       match: Record<string, unknown>;
