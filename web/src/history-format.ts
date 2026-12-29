@@ -2,19 +2,46 @@ import { parsedSerializedDateMs } from "../../src/serialized-date.ts";
 import { t, type Language } from "./i18n.ts";
 import type { ResumableMatchSource } from "./resumable-matches.ts";
 
-/** Deterministic UTC display for a strict stored createdAt timestamp. */
-export function formatHistoryTimestamp(value: string | undefined): string | null {
+export interface FormatHistoryTimestampOptions {
+  readonly language?: Language;
+  /** Optional explicit IANA zone for deterministic tests; defaults to browser local. */
+  readonly timeZone?: string;
+}
+
+/**
+ * Browser-local display for a strict stored createdAt timestamp, always with a
+ * clear short zone/offset (Intl timeZoneName: "short"). The `<time dateTime>`
+ * and title keep the canonical UTC timestamp.
+ */
+export function formatHistoryTimestamp(
+  value: string | undefined,
+  options: FormatHistoryTimestampOptions = {},
+): string | null {
   const ms = parsedSerializedDateMs(value);
   if (ms === null) {
     return null;
   }
-  const date = new Date(ms);
-  const year = String(date.getUTCFullYear()).padStart(4, "0");
-  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  const hour = String(date.getUTCHours()).padStart(2, "0");
-  const minute = String(date.getUTCMinutes()).padStart(2, "0");
-  return `${year}-${month}-${day} ${hour}:${minute} UTC`;
+  const language = options.language ?? "en";
+  const formatterOptions: Intl.DateTimeFormatOptions = {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "short",
+    ...(options.timeZone === undefined
+      ? {}
+      : { timeZone: options.timeZone }),
+  };
+  try {
+    return new Intl.DateTimeFormat(
+      language === "zh-CN" ? "zh-CN" : "en",
+      formatterOptions,
+    ).format(new Date(ms));
+  } catch {
+    return null;
+  }
 }
 
 export function historySourceLabel(

@@ -9,6 +9,7 @@ import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { t } from "../src/i18n.ts";
+import { formatHistoryTimestamp } from "../src/history-format.ts";
 import {
   parseResumableMatch,
   parseResumableMatchesList,
@@ -156,7 +157,7 @@ test("timeline hierarchy CSS uses cream/ink/teal/vermilion tones, strong non-col
   assert.match(t("en", "resumableCreatedUnknown"), /Unknown/i);
   assert.match(t("zh-CN", "resumableCreatedUnknown"), /未知/);
 
-  assert.match(ROW_SOURCE, /<time dateTime=\{match\.createdAt\} data-created-at="true">/);
+  assert.match(ROW_SOURCE, /<time[\s\S]*?dateTime=\{match\.createdAt\}[\s\S]*?title=\{match\.createdAt\}[\s\S]*?data-created-at="true"/);
   assert.match(ROW_SOURCE, /data-created-unknown="true"/);
   assert.match(ROW_SOURCE, /resolveBlocked|resumeBlocked/);
   assert.match(ROW_SOURCE, /data-status-kind=\{statusKind\}/);
@@ -193,7 +194,39 @@ test("timeline hierarchy CSS uses cream/ink/teal/vermilion tones, strong non-col
   assert.match(SCORECARD_SOURCE, /data-warning=\{warning \? "true" : undefined\}/);
 });
 
-test("rendered History fixture shows readable title, Created time, strong status, warning counts and secondary ID", async () => {
+test("History timestamp formats explicit local zone with clear zone/offset and retains canonical UTC attributes", () => {
+  assert.equal(
+    formatHistoryTimestamp("2026-03-04T05:06:07.000Z", {
+      language: "en",
+      timeZone: "Asia/Shanghai",
+    }),
+    "03/04/2026, 13:06 GMT+8",
+  );
+  assert.match(
+    formatHistoryTimestamp("2026-03-04T05:06:07.000Z", {
+      language: "zh-CN",
+      timeZone: "Asia/Shanghai",
+    }) ?? "",
+    /13:06/,
+  );
+  assert.match(
+    formatHistoryTimestamp("2026-03-04T05:06:07.000Z", {
+      language: "zh-CN",
+      timeZone: "Asia/Shanghai",
+    }) ?? "",
+    /GMT\+8|UTC\+8/,
+  );
+  assert.equal(
+    formatHistoryTimestamp("2026-03-04T05:06:07.000Z", {
+      language: "en",
+      timeZone: "UTC",
+    }),
+    "03/04/2026, 05:06 UTC",
+  );
+  assert.equal(formatHistoryTimestamp(undefined), null);
+});
+
+test("rendered History fixture shows readable title, Created local time, strong status, warning counts and secondary ID", async () => {
   const HistoryMatchRow = await loadRow();
   const match: ResumableMatchSummary = {
     ...BASE_MATCH,
@@ -212,6 +245,7 @@ test("rendered History fixture shows readable title, Created time, strong status
     createElement(HistoryMatchRow, {
       match,
       language: "en",
+      timeZone: "Asia/Shanghai",
       busy: false,
       watchBusy: false,
       actionBusy: false,
@@ -220,7 +254,11 @@ test("rendered History fixture shows readable title, Created time, strong status
   );
   assert.match(html, /<h3 class="resumable-match-title">Offline practice<\/h3>/);
   assert.match(html, /Created/);
-  assert.match(html, /<time[^>]*datetime="2026-03-04T05:06:07\.000Z"[^>]*>2026-03-04 05:06 UTC<\/time>/i);
+  assert.match(
+    html,
+    /<time[^>]*datetime="2026-03-04T05:06:07\.000Z"[^>]*title="2026-03-04T05:06:07\.000Z"[^>]*>03\/04\/2026, 13:06 GMT\+8<\/time>/i,
+  );
+  assert.equal(html.includes(">2026-03-04 05:06 UTC<"), false);
   assert.match(html, /data-created-at="true"/);
   assert.match(html, /resumable-status-badge resumable-status-blocked/);
   assert.match(html, /Read-only · Resume unavailable/);

@@ -19,6 +19,8 @@ import {
 export interface HistoryMatchRowProps {
   readonly match: ResumableMatchSummary;
   readonly language: Language;
+  /** Optional explicit IANA timezone for tests; browser local by default. */
+  readonly timeZone?: string;
   readonly busy: boolean;
   readonly watchBusy: boolean;
   readonly actionBusy: boolean;
@@ -40,6 +42,7 @@ export interface HistoryMatchRowProps {
 export function HistoryMatchRow({
   match,
   language,
+  timeZone,
   busy,
   watchBusy,
   actionBusy,
@@ -57,7 +60,10 @@ export function HistoryMatchRow({
   ) => t(language, key, params);
   const navText = navigationText(language);
   const sourceLabel = historySourceLabel(match.source, language);
-  const formattedCreated = formatHistoryTimestamp(match.createdAt);
+  const formattedCreated = formatHistoryTimestamp(match.createdAt, {
+    language,
+    ...(timeZone === undefined ? {} : { timeZone }),
+  });
   const resumeBlockedReason = match.resumeBlockedReason;
   const resumeBlocked = resumeBlockedReason !== undefined;
   const statusKind = resumeBlocked
@@ -96,7 +102,11 @@ export function HistoryMatchRow({
               <span className="resumable-created-label">
                 {tr("resumableCreatedLabel")}
               </span>{" "}
-              <time dateTime={match.createdAt} data-created-at="true">
+              <time
+                dateTime={match.createdAt}
+                title={match.createdAt}
+                data-created-at="true"
+              >
                 {formattedCreated}
               </time>
             </p>

@@ -131,6 +131,8 @@
 
 .resumable-match-created time {
   display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 2px 8px;
   border: 1.5px solid rgba(43, 41, 37, 0.3);
   border-radius: 999px;
