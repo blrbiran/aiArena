@@ -70,6 +70,15 @@ export interface OpenAiRunCounters {
   readonly oversizedResponses: number;
   readonly invalidResponses: number;
   readonly failureCodes: Readonly<Record<string, number>>;
+  /**
+   * Per-decision histogram of each bridge decision's last observed numeric
+   * HTTP status (100-599). Each bridge decision contributes at most one count
+   * from DriverBridgeResult.metrics.lastHttpStatus after any retries; earlier
+   * retry statuses are not separately counted and decisions without an
+   * observed numeric status (timeout/network/budget/etc.) are omitted.
+   * The denominator is sum(counts), not attempts or httpRequests.
+   */
+  readonly lastHttpStatusCounts: Readonly<Record<string, number>>;
 }
 
 export interface OpenAiConfiguredRunResult {
@@ -255,6 +264,7 @@ export async function runOpenAiConfiguredMatch(
     invalidResponses: 0,
   };
   const failureCounts = new Map<string, number>();
+  const lastHttpStatusCounts = new Map<number, number>();
   interface DecisionRecord {
     readonly actorId: string;
     readonly round: number;
@@ -326,6 +336,18 @@ export async function runOpenAiConfiguredMatch(
       continue;
     }
     mergeMetrics(result);
+    const lastStatus = result.metrics.lastHttpStatus;
+    if (
+      typeof lastStatus === "number" &&
+      Number.isSafeInteger(lastStatus) &&
+      lastStatus >= 100 &&
+      lastStatus <= 599
+    ) {
+      lastHttpStatusCounts.set(
+        lastStatus,
+        (lastHttpStatusCounts.get(lastStatus) ?? 0) + 1,
+      );
+    }
     let code: string | null =
       result.status === "abstain" ? result.code : null;
     const roundResult = match.rounds[record.round];
@@ -345,6 +367,13 @@ export async function runOpenAiConfiguredMatch(
   for (const code of sortedFailureCodes) {
     failureCodes[code] = failureCounts.get(code)!;
   }
+  const sortedStatuses: number[] = [...lastHttpStatusCounts.keys()].sort(
+    (a, b) => a - b,
+  );
+  const safeLastHttpStatusCounts: Record<string, number> = {};
+  for (const status of sortedStatuses) {
+    safeLastHttpStatusCounts[String(status)] = lastHttpStatusCounts.get(status)!;
+  }
 
   const counters: OpenAiRunCounters = Object.freeze({
     deadlineMs: options.deadlineMs,
@@ -362,6 +391,7 @@ export async function runOpenAiConfiguredMatch(
     oversizedResponses: aggregate.oversizedResponses,
     invalidResponses: aggregate.invalidResponses,
     failureCodes: Object.freeze(failureCodes),
+    lastHttpStatusCounts: Object.freeze(safeLastHttpStatusCounts),
   });
 
   return Object.freeze({ match, counters });

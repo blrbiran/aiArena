@@ -921,6 +921,188 @@ test("CLI --driver openai handles parse-error, 4xx and timeout fixture cases sta
   });
 });
 
+test("status histogram omits decisions without a valid numeric HTTP status", async () => {
+  const config = cliConfig("https://fixture.invalid/v1");
+  let calls = 0;
+  const mixedFetch: ChatFetch = async () => {
+    calls += 1;
+    if (calls === 1 || calls === 3) {
+      return chatCompletion(
+        JSON.stringify({ type: "wait", reason: "public success" }),
+      );
+    }
+    if (calls === 2) {
+      throw new TypeError("RAW_NETWORK_ERROR_SECRET");
+    }
+    return {
+      ok: false,
+      status: 999,
+      body: null,
+    } as unknown as Response;
+  };
+  const result = await runOpenAiConfiguredMatch({
+    config,
+    seed: 42,
+    rules: smallRules(2),
+    deadlineMs: 200,
+    maxAttempts: 1,
+    maxResponseBytes: 4096,
+    maxRequests: 6,
+    deps: { fetch: mixedFetch, resolveCredential: fakeResolver() },
+  });
+  assert.equal(calls, 4);
+  assert.deepEqual(result.counters.lastHttpStatusCounts, { "200": 2 });
+  assert.equal(result.counters.requestsSent, 4);
+  assert.equal(result.counters.attempts, 4);
+  assert.equal(result.counters.httpRequests, 4);
+  assert.equal(result.counters.httpErrors, 1);
+  assert.equal(result.counters.networkErrors, 1);
+  assert.deepEqual(result.counters.failureCodes, {
+    http_error: 1,
+    network_error: 1,
+  });
+  assert.equal(result.match.logBytes.includes("RAW_NETWORK_ERROR_SECRET"), false);
+});
+
+test("CLI --driver openai reports per-decision last HTTP status histogram safely", async () => {
+  await withTempDir(async (dir) => {
+    const callsByModel = new Map<string, number>();
+    const statusPlans: Readonly<Record<string, readonly number[]>> = {
+      "cli-model-alpha": [503, 200, 400, 429],
+      "cli-model-beta": [401, 503, 404, 503, 503],
+    };
+    const server = await startFixtureServer((request, response) => {
+      const model = String(request.body.model);
+      const index = callsByModel.get(model) ?? 0;
+      callsByModel.set(model, index + 1);
+      const status = statusPlans[model]?.[index];
+      assert.ok(status !== undefined, `unexpected call ${index} for ${model}`);
+      if (status === 200) {
+        writeChat(
+          response,
+          JSON.stringify({ type: "wait", reason: "HISTOGRAM_PUBLIC_OK" }),
+        );
+        return;
+      }
+      response.statusCode = status;
+      response.setHeader("content-type", "text/plain");
+      response.setHeader("x-fixture-raw-header", "RAW_STATUS_HEADER_MARKER");
+      response.end(`RAW_STATUS_BODY_SECRET_${status}`);
+    });
+    try {
+      const env = { ...process.env, [ENV_NAME]: FAKE_TOKEN };
+      const configPath = path.join(dir, "config.json");
+      writeFileSync(configPath, JSON.stringify(cliConfig(server.url)));
+      const out = path.join(dir, "status-histogram.jsonl");
+      const result = await runCliAsync(
+        [
+          "run",
+          "--config",
+          configPath,
+          "--driver",
+          "openai",
+          "--seed",
+          "42",
+          "--max-rounds",
+          "3",
+          "--timeout-ms",
+          "5000",
+          "--max-attempts",
+          "2",
+          "--max-response-bytes",
+          "4096",
+          "--max-requests",
+          "20",
+          "--out",
+          out,
+        ],
+        env,
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, "");
+      assert.equal(server.requests.length, 9);
+      const countersLine = result.stdout
+        .split("\n")
+        .find((line) => line.startsWith("openai counters: "));
+      assert.ok(countersLine !== undefined);
+      const counters = parseCounters(result.stdout);
+      assert.deepEqual(counters.lastHttpStatusCounts, {
+        "200": 1,
+        "400": 1,
+        "401": 1,
+        "404": 1,
+        "429": 1,
+        "503": 1,
+      });
+      assert.deepEqual(Object.keys(counters.lastHttpStatusCounts), [
+        "200",
+        "400",
+        "401",
+        "404",
+        "429",
+        "503",
+      ]);
+      assert.equal(
+        JSON.stringify(counters.lastHttpStatusCounts),
+        '{"200":1,"400":1,"401":1,"404":1,"429":1,"503":1}',
+      );
+      assert.equal(
+        countersLine.includes(
+          '"lastHttpStatusCounts":{"200":1,"400":1,"401":1,"404":1,"429":1,"503":1}',
+        ),
+        true,
+      );
+      assert.equal(counters.requestsSent, 9);
+      assert.equal(counters.attempts, 9);
+      assert.equal(counters.httpRequests, 9);
+      assert.equal(counters.httpErrors, 8);
+      assert.deepEqual(counters.failureCodes, { http_error: 5 });
+      const histogramTotal = Object.values(counters.lastHttpStatusCounts).reduce(
+        (sum, count) => sum + count,
+        0,
+      );
+      assert.equal(histogramTotal, 6, "one last observed status per decision");
+      assert.ok(
+        histogramTotal < counters.attempts,
+        "histogram counts per-decision last status, not total attempts",
+      );
+      const rawLog = readFileSync(out, "utf8");
+      assert.ok(rawLog.includes('"schema":"ai-arena-game-log/2"'));
+      assert.ok(rawLog.includes("HISTOGRAM_PUBLIC_OK"));
+      assert.equal(rawLog.includes("lastHttpStatusCounts"), false);
+      assert.equal(rawLog.includes("openai counters:"), false);
+      for (const forbidden of [
+        FAKE_TOKEN,
+        ENV_NAME,
+        server.url,
+        "127.0.0.1",
+        "cli-model-alpha",
+        "cli-model-beta",
+        "Fixture Alpha",
+        "Fixture Beta",
+        "RAW_STATUS_BODY_SECRET",
+        "RAW_STATUS_HEADER_MARKER",
+        "x-fixture-raw-header",
+        "ACTOR: p1",
+        "ROUND: 0",
+      ]) {
+        assert.equal(
+          result.stdout.includes(forbidden),
+          false,
+          `stdout leaked ${forbidden}`,
+        );
+        assert.equal(
+          rawLog.includes(forbidden),
+          false,
+          `log leaked ${forbidden}`,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 test("CLI --driver openai enforces budget cap, config/env preflight and bounded flags", async () => {
   await withTempDir(async (dir) => {
     const server = await startFixtureServer((request, response) => {
