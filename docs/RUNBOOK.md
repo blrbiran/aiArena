@@ -70,6 +70,20 @@ credential, lock, mutation or network work with static HTTP code
 readable/exportable, and legacy fake jobs keep compatible resume as excluded
 evidence.
 
+On an authorized OpenAI-compatible `run`, you can add
+`--transport-diagnostics <fresh-private-file.json>` to record which transport
+stages Arena observed. This also works with `run --checkpoint` in both
+single-attempt and recovery modes; `resume` does not take this flag. The file
+separately marks each sent attempt, response headers and HTTP status, completion
+of the bounded response-body read, and terminal outcome. Elapsed milliseconds
+are relative to sending the request. A missing mark is `null`, not zero; an
+HTTP 200 header does not mean the body finished or yielded a legal action. This
+file cannot measure provider-internal queueing or generation, contains no raw
+request/reply, endpoint or credential, and is not used for replay or resume.
+The CLI writes it after running, without overwriting any existing file. The
+recorder keeps up to 1,024 sent attempts and reports `truncated` if it hits the
+limit. Failure to write the diagnostic file does not change the game result.
+
 ```sh
 node src/cli.ts resume <matchId> --store-dir scratch/docs-store --out scratch/resumed.jsonl
 ```
@@ -107,10 +121,21 @@ requests require the exact loopback Host, same-origin `Origin`,
 browser never submits configs, models, credentials, or paths. Read-only GETs
 never auto-start/resume jobs.
 
-Use `docs/BROWSER-SMOKE-PLAN.md` for the browser checklist (default Play board
-Start script, replay/history/results/benchmark, desktop/mobile/keyboard, New Match
-offline/approved choice, History sole job list with direct watch/download and
-scorecard, isolated fake template). Note the checked commit/scope in the plan.
+On Play, **Watch demo** opens an eight-round synthetic replay without creating
+an archive or sending any model or mutation request. Under the board, the key
+rounds come from recorded events; choose one to jump there and pause. Exiting
+the demo does not replace the prior replay. Use **Start offline practice** when
+you want a new scripted match saved to History instead.
+
+History loads the library on entry. While known jobs are active it refreshes
+only their individual status, then reloads the list after the last one settles.
+If a separate CLI starts a job while History is already open and idle, use
+**Refresh status** or reopen the page to discover it.
+
+Use `docs/BROWSER-SMOKE-PLAN.md` for the browser checklist (replay/history/results/
+benchmark, desktop/mobile/keyboard, New Match offline/approved choice, History
+with direct watch/download and scorecard, isolated fake template). Note the
+checked commit/scope in the plan.
 
 ## 5. Script batch and benchmark page
 

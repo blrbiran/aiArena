@@ -120,7 +120,7 @@ test("transport recorder emits bounded disjoint marks and ignores duplicate or l
   const bounded = recorder.document();
   assert.equal(bounded.attempts.length, 3);
   assert.equal(bounded.truncated, true);
-}); 
+});
 
 test("faulty transport observers cannot alter driver settlement or add requests", async () => {
   const replyBody = JSON.stringify({
