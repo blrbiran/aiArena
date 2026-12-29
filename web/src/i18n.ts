@@ -126,6 +126,39 @@ const EN_MESSAGES = {
   resultsEliminated: "Eliminated",
   resultsSourceNote:
     "From settled replay ranking and elimination records.",
+  resultsTeamTitle: "Team ranking",
+  resultsTeamNote: "Final team ranking from the imported replay.",
+  viewerImportEyebrow: "Saved CLI match",
+  viewerImportTitle: "Import saved CLI match",
+  viewerImportHint:
+    "Select a local viewer JSON export (ai-arena-viewer-export/1, max 4 MiB, up to 1000 rounds). It is read locally only.",
+  viewerImportFileLabel: "Choose local JSON export",
+  viewerImportNoNetworkNote:
+    "Imported replays play from the local file only; no model call or network request runs.",
+  viewerImportImportedTitle: "Imported spectator replay",
+  viewerImportAuthenticity: "Upload authenticity: not claimed",
+  viewerImportDriverUnknown: "Driver: unknown (not verified)",
+  viewerImportDriverScriptDeclared: "Driver: script (declared, not proof)",
+  viewerImportDriverModelDeclared: "Driver: model (declared, not proof)",
+  viewerImportSource:
+    "Source {schema} · seed {seed} · {players} players · {rounds} rounds",
+  viewerImportExit: "Exit imported replay · return to local Script Start",
+  viewerImportErrorTitle:
+    "Import rejected; the active match is unchanged.",
+  viewerImportTooLarge: "The selected file is too large (limit 4 MiB).",
+  viewerImportInvalidJson: "The selected file is not valid JSON.",
+  viewerImportInvalidSchema:
+    "Unsupported viewer export format; expected ai-arena-viewer-export/1 spectator JSON.",
+  viewerImportTooManyRounds:
+    "The replay exceeds the 1000-round import limit.",
+  viewerImportInvalidMetadata:
+    "The viewer export metadata is invalid or inconsistent.",
+  viewerImportInvalidState: "The exported match state is invalid.",
+  viewerImportInvalidRounds: "The exported round data is invalid.",
+  viewerImportInvalidDecision: "The exported decision data is invalid.",
+  viewerImportInvalidEvent: "The exported event data is invalid.",
+  viewerImportInvalidRanking: "The exported ranking data is invalid.",
+  viewerImportFileReadFailed: "The selected file could not be read locally.",
   terrainCoverLabel: "Indestructible cover",
   terrainCoverNote:
     "All obstacle tiles — timber crates, rocks, and steel barricades — are indestructible cover and block movement, shots, and sight.",
@@ -143,6 +176,7 @@ const EN_MESSAGES = {
   actionUltimate: "Ultimate at ({row}, {col})",
   actionReload: "Reload",
   actionWait: "Wait",
+  actionAbstain: "Abstained",
   resultIllegal: "Illegal action ({reason}): -{penalty} HP",
   resultAbstain: "Abstained",
   resultSettled: "Settled",
@@ -310,6 +344,36 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   resultsEliminatedRound: "第 {round} 回合淘汰",
   resultsEliminated: "已淘汰",
   resultsSourceNote: "来自已结算回放的最终排名与淘汰记录。",
+  resultsTeamTitle: "队伍排名",
+  resultsTeamNote: "来自导入回放的最终队伍排名。",
+  viewerImportEyebrow: "已保存的 CLI 对局",
+  viewerImportTitle: "导入已保存的 CLI 对局",
+  viewerImportHint:
+    "选择本地观战 JSON 导出文件（ai-arena-viewer-export/1，上限 4 MiB、1000 回合），仅在本地读取。",
+  viewerImportFileLabel: "选择本地 JSON 导出文件",
+  viewerImportNoNetworkNote:
+    "导入回放仅从本地文件播放；不会调用模型或发起网络请求。",
+  viewerImportImportedTitle: "导入的观战回放",
+  viewerImportAuthenticity: "上传真实性：未声明",
+  viewerImportDriverUnknown: "驱动：未知（未验证）",
+  viewerImportDriverScriptDeclared: "驱动：脚本（已声明，非证明）",
+  viewerImportDriverModelDeclared: "驱动：模型（已声明，非证明）",
+  viewerImportSource:
+    "来源 {schema} · 种子 {seed} · {players} 名玩家 · {rounds} 回合",
+  viewerImportExit: "退出导入回放 · 返回本地脚本开始",
+  viewerImportErrorTitle: "导入被拒绝；当前对局保持不变。",
+  viewerImportTooLarge: "所选文件过大（上限 4 MiB）。",
+  viewerImportInvalidJson: "所选文件不是有效的 JSON。",
+  viewerImportInvalidSchema:
+    "不支持的观战导出格式；需要 ai-arena-viewer-export/1 观战 JSON。",
+  viewerImportTooManyRounds: "回放超过 1000 回合的导入上限。",
+  viewerImportInvalidMetadata: "观战导出元数据无效或不一致。",
+  viewerImportInvalidState: "导出的对局状态无效。",
+  viewerImportInvalidRounds: "导出的回合数据无效。",
+  viewerImportInvalidDecision: "导出的行动与理由数据无效。",
+  viewerImportInvalidEvent: "导出的事件数据无效。",
+  viewerImportInvalidRanking: "导出的排名数据无效。",
+  viewerImportFileReadFailed: "无法在本地读取所选文件。",
   terrainCoverLabel: "不可破坏掩体",
   terrainCoverNote:
     "所有障碍格（木箱、岩石、钢制路障）均为不可破坏掩体，会阻挡移动、射击与视线。",
@@ -326,6 +390,7 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   actionUltimate: "终极技能 ({row}, {col})",
   actionReload: "装填",
   actionWait: "等待",
+  actionAbstain: "弃权",
   resultIllegal: "非法行动（{reason}）：-{penalty} 生命",
   resultAbstain: "弃权",
   resultSettled: "已结算",

@@ -30,17 +30,40 @@ export interface ArenaFrame {
 
 export interface RoundActorDetail {
   readonly actorId: string;
-  readonly action: Action;
+  readonly action: Action | null;
   readonly actionLabel: string;
   readonly reason: string;
   readonly result: string;
+}
+
+export type ReplayDecision =
+  | ScriptDecision
+  | Readonly<{ actorId: string; abstain: true; reason: string }>;
+
+export interface ReplaySourceRound {
+  readonly round: number;
+  readonly startState: State;
+  readonly decisions: readonly ReplayDecision[];
+  readonly events: readonly GameEvent[];
+  readonly endState: State;
+}
+
+export interface ReplaySource {
+  readonly seed: number;
+  readonly playerCount: number;
+  readonly initialState: State;
+  readonly rounds: readonly ReplaySourceRound[];
+  readonly finalState: State;
+  readonly eliminationRounds: SimulationResult["eliminationRounds"];
+  readonly ranking: readonly string[];
+  readonly teamRanking?: readonly string[] | null;
 }
 
 export interface ReplayRound {
   readonly round: number;
   readonly startState: State;
   readonly endState: State;
-  readonly decisions: readonly ScriptDecision[];
+  readonly decisions: readonly ReplayDecision[];
   readonly events: readonly GameEvent[];
   readonly shots: readonly ArenaShot[];
   readonly details: readonly RoundActorDetail[];
@@ -53,6 +76,7 @@ export interface ReplayModel {
   readonly frames: readonly ArenaFrame[];
   readonly ranking: readonly string[];
   readonly eliminationRounds: SimulationResult["eliminationRounds"];
+  readonly teamRanking?: readonly string[] | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -231,10 +255,13 @@ function localizeCause(cause: string, language: Language): string {
 }
 
 function resultForDecision(
-  decision: ScriptDecision,
+  decision: ReplayDecision,
   events: readonly GameEvent[],
   language: Language,
 ): string {
+  if ("abstain" in decision) {
+    return t(language, "resultAbstain");
+  }
   const actorId = decision.actorId;
   const actorEvents = events.filter((event) => event.actorId === actorId);
   const illegal = actorEvents.find((event) => event.type === "illegal");
@@ -351,17 +378,28 @@ function resultForDecision(
 }
 
 export function deriveRoundDetails(
-  decisions: readonly ScriptDecision[],
+  decisions: readonly ReplayDecision[],
   events: readonly GameEvent[],
   language: Language = "en",
 ): readonly RoundActorDetail[] {
-  return decisions.map((decision) => ({
-    actorId: decision.actorId,
-    action: decision.action,
-    actionLabel: formatActionLabel(decision.action, language),
-    reason: decision.reason,
-    result: resultForDecision(decision, events, language),
-  }));
+  return decisions.map((decision) => {
+    if ("abstain" in decision) {
+      return {
+        actorId: decision.actorId,
+        action: null,
+        actionLabel: t(language, "actionAbstain"),
+        reason: decision.reason,
+        result: resultForDecision(decision, events, language),
+      };
+    }
+    return {
+      actorId: decision.actorId,
+      action: decision.action,
+      actionLabel: formatActionLabel(decision.action, language),
+      reason: decision.reason,
+      result: resultForDecision(decision, events, language),
+    };
+  });
 }
 
 function freezeHeadings(
@@ -378,7 +416,7 @@ function freezeHeadings(
   return Object.freeze(headings);
 }
 
-export function buildReplay(result: SimulationResult): ReplayModel {
+export function buildReplay(result: ReplaySource): ReplayModel {
   const persistentHeadings = new Map<string, number>();
   for (const player of result.initialState.players) {
     persistentHeadings.set(player.id, 0);
@@ -458,5 +496,6 @@ export function buildReplay(result: SimulationResult): ReplayModel {
     frames,
     ranking: result.ranking,
     eliminationRounds: result.eliminationRounds,
+    teamRanking: result.teamRanking ?? null,
   };
 }

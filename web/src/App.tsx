@@ -60,6 +60,16 @@ import {
   applyScriptPreset,
   type PlayerPresetNotice,
 } from "./player-mode-presets.ts";
+import { ViewerImportPanel } from "./ViewerImportPanel.tsx";
+import {
+  createViewerImportSession,
+  exitImportedPlayback,
+  shouldInvalidateViewerImportOnNavigation,
+  type ActivePlaybackState,
+  type ImportedViewerMatch,
+  type ViewerImportError,
+  type ViewerImportSession,
+} from "./viewer-import.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
 
@@ -423,6 +433,7 @@ function MatchResultsPanel({
         ? tr("resultsEndRoundCap")
         : null;
 
+  const teamRanking = replay?.teamRanking ?? null;
   return (
     <section className="results-block" aria-label={tr("resultsAria")}>
       <div className="results-head">
@@ -469,6 +480,22 @@ function MatchResultsPanel({
             })}
           </ol>
           <p className="results-note">{detail}</p>
+          {teamRanking === null ? null : (
+            <div className="results-team" data-team-ranking>
+              <h3 className="results-team-title">{tr("resultsTeamTitle")}</h3>
+              <ol className="results-list">
+                {teamRanking.map((team, index) => (
+                  <li key={team} className="results-row results-team-row">
+                    <span className="results-rank">
+                      {tr("resultsRankLabel", { rank: index + 1 })}
+                    </span>
+                    <strong className="results-actor">{team}</strong>
+                  </li>
+                ))}
+              </ol>
+              <p className="results-note">{tr("resultsTeamNote")}</p>
+            </div>
+          )}
         </>
       ) : (
         <p className="results-note">{detail}</p>
@@ -946,6 +973,34 @@ export function App() {
   const [playerExportedJson, setPlayerExportedJson] = useState<string | null>(
     null,
   );
+  const [importedMatch, setImportedMatch] = useState<ImportedViewerMatch | null>(
+    null,
+  );
+  const [viewerImportError, setViewerImportError] =
+    useState<ViewerImportError | null>(null);
+  const playbackRef = useRef<ActivePlaybackState>({
+    replay: null,
+    imported: null,
+    cursor: 0,
+    playing: false,
+  });
+  const viewerImportSessionRef = useRef<ViewerImportSession<File> | null>(null);
+  if (viewerImportSessionRef.current === null) {
+    viewerImportSessionRef.current = createViewerImportSession<File>({
+      readText: (file) => file.text(),
+      getPlayback: () => playbackRef.current,
+      onSuccess: (imported, state) => {
+        setImportedMatch(imported);
+        setReplay(state.replay);
+        setCursor(state.cursor);
+        setPlaying(state.playing);
+        setViewerImportError(null);
+        setError(null);
+        setPage("play");
+      },
+      onError: (importError) => setViewerImportError(importError),
+    });
+  }
   const [language, setLanguage] = useState<Language>(() =>
     resolveInitialLanguage({
       stored: readStoredLanguage(getBrowserStorage()),
@@ -979,10 +1034,13 @@ export function App() {
   }, [page, replay, playing, cursor, speed]);
 
   const startMatch = () => {
+    viewerImportSessionRef.current?.invalidate();
     try {
       const config = buildGameConfig(draft);
       const result = simulate(config.seed, config.playerCount, config.rules);
       setReplay(buildReplay(result));
+      setImportedMatch(null);
+      setViewerImportError(null);
       setCursor(0);
       setPlaying(true);
       setError(null);
@@ -994,9 +1052,18 @@ export function App() {
     }
   };
 
+  const navigateToPage = (nextPage: "play" | "settings" | "benchmark") => {
+    if (shouldInvalidateViewerImportOnNavigation(page, nextPage)) {
+      viewerImportSessionRef.current?.invalidate();
+    }
+    if (nextPage === "settings") {
+      setPlaying(false);
+    }
+    setPage(nextPage);
+  };
+
   const openSettings = () => {
-    setPlaying(false);
-    setPage("settings");
+    navigateToPage("settings");
   };
 
   const updateDraft = (patch: Partial<WebGameSettings>) => {
@@ -1075,6 +1142,22 @@ export function App() {
     }
   };
 
+  const handleViewerFileSelected = (file: File) => {
+    setViewerImportError(null);
+    viewerImportSessionRef.current?.select(file);
+  };
+
+  const exitImportedReplay = () => {
+    viewerImportSessionRef.current?.invalidate();
+    const next = exitImportedPlayback(playbackRef.current);
+    setReplay(next.replay);
+    setImportedMatch(next.imported);
+    setCursor(next.cursor);
+    setPlaying(next.playing);
+    setViewerImportError(null);
+    setError(null);
+  };
+
   const applyPlayerScriptPreset = () => {
     const result = applyScriptPreset({
       draft: playerDraft,
@@ -1110,6 +1193,7 @@ export function App() {
   const currentFrame =
     replay === null ? previewFrame : replay.frames[safeCursor];
   const isReplay = replay !== null;
+  playbackRef.current = { replay, imported: importedMatch, cursor: safeCursor, playing };
 
   const togglePlay = () => {
     if (replay === null) {
@@ -1159,7 +1243,7 @@ export function App() {
             type="button"
             className={`nav-tab ${page === "play" ? "is-active" : ""}`}
             aria-current={page === "play" ? "page" : undefined}
-            onClick={() => setPage("play")}
+            onClick={() => navigateToPage("play")}
           >
             {tr("navPlay")}
           </button>
@@ -1179,7 +1263,7 @@ export function App() {
                 : "nav-tab"
             }
             aria-current={page === "benchmark" ? "page" : undefined}
-            onClick={() => setPage("benchmark")}
+            onClick={() => navigateToPage("benchmark")}
           >
             {benchmarkPageLabels(language).navLabel}
           </button>
@@ -1203,7 +1287,7 @@ export function App() {
           playerPresetNotice={playerPresetNotice}
           onApplyScriptPreset={applyPlayerScriptPreset}
           onApplyFourModelPreset={applyPlayerFourModelPreset}
-          onBack={() => setPage("play")}
+          onBack={() => navigateToPage("play")}
           language={language}
         />
       ) : page === "benchmark" ? (
@@ -1256,6 +1340,14 @@ export function App() {
               <strong>{tr("terrainCoverLabel")}</strong>{" "}
               <span>{tr("terrainCoverNote")}</span>
             </p>
+
+            <ViewerImportPanel
+              language={language}
+              error={viewerImportError}
+              imported={importedMatch}
+              onFileSelected={handleViewerFileSelected}
+              onExitImported={exitImportedReplay}
+            />
 
             {isReplay ? (
               <div

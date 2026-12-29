@@ -1,0 +1,94 @@
+.viewer-import {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border: 2px dashed rgba(43, 41, 37, 0.4);
+  border-radius: 16px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.viewer-import-head h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.viewer-import-hint,
+.viewer-import-note {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.viewer-import-note {
+  padding: 7px 9px;
+  border-left: 3px solid var(--teal);
+  border-radius: 8px;
+  background: var(--teal-soft);
+  color: var(--ink);
+}
+
+.viewer-import-file {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.viewer-import-file input[type="file"] {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.78rem;
+}
+
+.viewer-import-error,
+.viewer-import-active {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.viewer-import-error {
+  border: 1.5px solid var(--vermilion-dark);
+  background: var(--vermilion-soft);
+  color: var(--ink);
+}
+
+.viewer-import-error p,
+.viewer-import-active p {
+  margin: 0;
+}
+
+.viewer-import-active {
+  border: 1.5px solid var(--teal-dark);
+  background: var(--teal-soft);
+  color: var(--ink);
+}
+
+.viewer-import-active .btn {
+  justify-self: start;
+  margin-top: 4px;
+}
+
+@media (max-width: 640px) {
+  .viewer-import {
+    padding: 10px;
+  }
+
+  .viewer-import-active .btn {
+    width: 100%;
+    justify-self: stretch;
+  }
+}
