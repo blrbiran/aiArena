@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="AI Arena">
+  <title>AI Arena</title>
+  <rect width="64" height="64" rx="14" fill="#2b2925" />
+  <clipPath id="tile">
+    <rect x="5" y="5" width="54" height="54" rx="10" />
+  </clipPath>
+  <g clip-path="url(#tile)">
+    <rect x="5" y="5" width="54" height="54" fill="#0f8b8d" />
+    <path d="M5 5h54L5 59Z" fill="#d9462f" />
+    <path d="M21 46h25V21Z" fill="#fff7e6" />
+  </g>
+</svg>
