@@ -197,3 +197,69 @@ test("faulty transport observers cannot alter driver settlement or add requests"
   const second = await runWithObserver(throwOnMarks);
   assert.deepEqual(second, { calls: 1, status: "ok" });
 });
+
+test("default transport elapsed uses a monotonic clock despite wall-clock jumps", async () => {
+  const originalDateNow = Date.now;
+  let wall = 1_700_000_000_000;
+  Date.now = () => wall;
+  try {
+    const recorder = createTransportDiagnosticsRecorder();
+    const handle = recorder.beginAttempt({ round: 1, seat: 1, attempt: 1 });
+    assert.ok(handle !== null);
+    handle.markSend();
+
+    // Move wall time far forward and wait: elapsed must reflect the monotonic
+    // interval, not the fabricated wall jump.
+    wall += 15 * 60 * 1000;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    handle.markHeaders(200);
+
+    // Move wall time far backward: elapsed must keep advancing monotonically.
+    wall -= 45 * 60 * 1000;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    handle.markBodyComplete();
+
+    wall += 2 * 60 * 60 * 1000;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    handle.markTerminal("response", 200);
+
+    const document = recorder.document();
+    assert.equal(document.attempts.length, 1);
+    const marks = document.attempts[0].marks;
+    assert.deepEqual(marks.send, { elapsedMs: 0 });
+    const elapsed = [
+      marks.send?.elapsedMs,
+      marks.headers?.elapsedMs,
+      marks.body?.elapsedMs,
+      marks.terminal?.elapsedMs,
+    ];
+    for (const value of elapsed) {
+      assert.equal(typeof value, "number");
+      assert.equal(Number.isSafeInteger(value), true);
+      assert.ok((value as number) >= 0);
+    }
+    for (let index = 1; index < elapsed.length; index += 1) {
+      assert.ok(
+        (elapsed[index] as number) >= (elapsed[index - 1] as number),
+      );
+    }
+    // Total real wait is roughly 65ms; a wall-clock jump must not leak into
+    // the mark durations, and performance.now must still advance.
+    assert.ok(
+      (marks.headers?.elapsedMs ?? 0) >= 5 &&
+        (marks.headers?.elapsedMs ?? 0) < 5000,
+      `headers elapsed must be plausible, got ${marks.headers?.elapsedMs}`,
+    );
+    assert.ok(
+      (marks.body?.elapsedMs ?? 0) > (marks.headers?.elapsedMs ?? 0),
+      "body elapsed must continue monotonically after backward wall jump",
+    );
+    assert.ok(
+      (marks.terminal?.elapsedMs ?? 0) > (marks.body?.elapsedMs ?? 0) &&
+        (marks.terminal?.elapsedMs ?? 0) < 5000,
+      `terminal elapsed must be plausible, got ${marks.terminal?.elapsedMs}`,
+    );
+  } finally {
+    Date.now = originalDateNow;
+  }
+});

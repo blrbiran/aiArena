@@ -129,7 +129,9 @@ function normalizeOutcome(
 export function createTransportDiagnosticsRecorder(
   options: TransportDiagnosticsRecorderOptions = {},
 ): TransportDiagnosticsRecorder {
-  let rawNow = () => Date.now();
+  // Monotonic elapsed by default: wall-clock (Date.now) jumps must not fabricate
+  // or freeze diagnostic durations. Tests may inject a deterministic clock.
+  let rawNow = () => performance.now();
   let maxRecords = TRANSPORT_DIAGNOSTICS_MAX_ATTEMPTS;
   try {
     if (typeof options.now === "function") {
