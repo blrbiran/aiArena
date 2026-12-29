@@ -42,11 +42,10 @@ import {
 } from "./openai-cli.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
 import {
-  CONFIGURED_ATTEMPT_OUTCOMES,
   DURABLE_MAX_ATTEMPTS_DEFAULT,
   DURABLE_MAX_ATTEMPTS_MAX,
+  normalizeConfiguredAttemptReceipt,
   type ConfiguredAttemptReceipt,
-  type ConfiguredAttemptOutcome,
 } from "./resume-hooks.ts";
 import { normalizeRuleset } from "./rules.ts";
 import type { Action, Ruleset, RulesetInput, State } from "./types.ts";
@@ -784,33 +783,11 @@ function validateDecisionRecord(
 }
 
 function validateConfiguredAttemptReceipt(value: unknown): ConfiguredAttemptReceipt {
-  if (!isPlainObject(value)) {
+  const normalized = normalizeConfiguredAttemptReceipt(value);
+  if (normalized === null) {
     throw matchError("corrupted_record", "stored attempt receipt is invalid", "snapshot.budget");
   }
-  const hasStatus = Object.prototype.hasOwnProperty.call(value, "status");
-  const expectedKeys = hasStatus
-    ? ["outcome", "elapsedMs", "status"]
-    : ["outcome", "elapsedMs"];
-  if (!exactKeys(value, expectedKeys)) {
-    throw matchError("corrupted_record", "stored attempt receipt has unexpected or missing keys", "snapshot.budget");
-  }
-  if (
-    typeof value.outcome !== "string" ||
-    !(CONFIGURED_ATTEMPT_OUTCOMES as readonly string[]).includes(value.outcome)
-  ) {
-    throw matchError("corrupted_record", "stored attempt receipt outcome is invalid", "snapshot.budget");
-  }
-  if (!isSafeInteger(value.elapsedMs, 0)) {
-    throw matchError("corrupted_record", "stored attempt receipt elapsedMs is invalid", "snapshot.budget");
-  }
-  if (hasStatus && !isSafeInteger(value.status, 100, 599)) {
-    throw matchError("corrupted_record", "stored attempt receipt status is invalid", "snapshot.budget");
-  }
-  return Object.freeze({
-    outcome: value.outcome as ConfiguredAttemptOutcome,
-    ...(hasStatus ? { status: value.status as number } : {}),
-    elapsedMs: value.elapsedMs,
-  });
+  return normalized;
 }
 
 function validateReservation(

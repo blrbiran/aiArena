@@ -35,12 +35,11 @@ import {
 } from "./match-checkpoints.ts";
 import type { PlayerConfig } from "./player-config.ts";
 import {
-  CONFIGURED_ATTEMPT_OUTCOMES,
   DURABLE_MAX_ATTEMPTS_DEFAULT,
   DURABLE_MAX_ATTEMPTS_MAX,
   ConfiguredReserveAdmissionClosedError,
+  normalizeConfiguredAttemptReceipt,
   type ConfiguredAttemptReceipt,
-  type ConfiguredAttemptOutcome,
   type ConfiguredMatchResume,
   type ConfiguredRequestLedger,
 } from "./resume-hooks.ts";
@@ -431,50 +430,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   }
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
-}
-
-function normalizeConfiguredAttemptReceipt(value: unknown): ConfiguredAttemptReceipt | null {
-  if (!isPlainRecord(value)) {
-    return null;
-  }
-  const hasStatus = Object.prototype.hasOwnProperty.call(value, "status");
-  const allowed = hasStatus
-    ? ["outcome", "elapsedMs", "status"]
-    : ["outcome", "elapsedMs"];
-  const keys = Object.keys(value);
-  if (
-    keys.length !== allowed.length ||
-    keys.some((key) => !allowed.includes(key))
-  ) {
-    return null;
-  }
-  if (
-    typeof value.outcome !== "string" ||
-    !(CONFIGURED_ATTEMPT_OUTCOMES as readonly string[]).includes(value.outcome)
-  ) {
-    return null;
-  }
-  if (
-    typeof value.elapsedMs !== "number" ||
-    !Number.isSafeInteger(value.elapsedMs) ||
-    value.elapsedMs < 0
-  ) {
-    return null;
-  }
-  if (
-    hasStatus &&
-    (typeof value.status !== "number" ||
-      !Number.isSafeInteger(value.status) ||
-      value.status < 100 ||
-      value.status > 599)
-  ) {
-    return null;
-  }
-  return Object.freeze({
-    outcome: value.outcome as ConfiguredAttemptOutcome,
-    ...(hasStatus ? { status: value.status as number } : {}),
-    elapsedMs: value.elapsedMs,
-  });
 }
 
 function isConfirmedRetryReceipt(receipt: ConfiguredAttemptReceipt | undefined): boolean {

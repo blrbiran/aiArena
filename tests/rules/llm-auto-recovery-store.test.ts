@@ -46,6 +46,7 @@ import {
   wrapResumeHookError,
   type ConfiguredRequestLedger,
 } from "../../src/resume-hooks.ts";
+import * as resumeHooksModule from "../../src/resume-hooks.ts";
 import { replayGameLog } from "../../src/replay.ts";
 import { normalizeNewMatchRuleset } from "../../src/rules.ts";
 import { createFixtureRunner } from "../fixtures/resumable-runner-fixture.ts";
@@ -1259,5 +1260,212 @@ test("late receipts for committed and completed rounds are ignored without mutat
     });
     assert.equal(checked, true);
     assert.equal(paused.outcome, "paused");
+  });
+});
+
+test("responseHeadersMs receipt telemetry persists via canonical normalization while old snapshots remain byte-compatible", async () => {
+  await withTempDir(async (dir) => {
+    const store = openMatchStore(path.join(dir, "matches"));
+
+    const oldJob = createMatchJob(store, jobOptions({ maxAttempts: 2 }));
+    const oldRunner: MatchRunner = async ({ resume }) => {
+      const ledger = resume.requestLedger;
+      assert.ok(ledger);
+      ledger.reserve(1, "p1", 1);
+      ledger.recordAttempt?.(1, "p1", 1, {
+        outcome: "http_error",
+        status: 429,
+        elapsedMs: 17,
+      });
+      resume.onDecision(1, waitRecord("p1"));
+      ledger.reserve(1, "p2", 1);
+      resume.onDecision(1, waitRecord("p2"));
+      return { outcome: "paused" };
+    };
+    assert.equal(
+      (await runMatchJob(store, oldJob.id, { runner: oldRunner })).outcome,
+      "paused",
+    );
+    const oldPath = path.join(store.rootDir, oldJob.id, "snapshot.json");
+    const oldRaw = readFileSync(oldPath, "utf8");
+    const oldSnapshot = readMatchCheckpoint(store, oldJob.id).snapshot;
+    assert.deepEqual(oldSnapshot.budget.reservations[0], {
+      round: 1,
+      actorId: "p1",
+      attempt: 1,
+      receipt: { outcome: "http_error", status: 429, elapsedMs: 17 },
+    });
+    assert.equal(
+      Object.hasOwn(oldSnapshot.budget.reservations[0].receipt ?? {}, "responseHeadersMs"),
+      false,
+    );
+    getMatchJob(store, oldJob.id);
+    listMatchJobs(store);
+    assert.equal(
+      readFileSync(oldPath, "utf8"),
+      oldRaw,
+      "reading old snapshots must not migrate/rewrite bytes",
+    );
+
+    const helper = resumeHooksModule as unknown as {
+      readonly normalizeConfiguredAttemptReceipt?: (value: unknown) => unknown;
+      readonly isConfiguredAttemptReceipt?: (value: unknown) => boolean;
+    };
+    assert.equal(typeof helper.normalizeConfiguredAttemptReceipt, "function");
+    assert.equal(typeof helper.isConfiguredAttemptReceipt, "function");
+    assert.deepEqual(
+      helper.normalizeConfiguredAttemptReceipt?.({
+        outcome: "http_error",
+        status: 429,
+        elapsedMs: 17,
+        responseHeadersMs: 9,
+      }),
+      {
+        outcome: "http_error",
+        status: 429,
+        elapsedMs: 17,
+        responseHeadersMs: 9,
+      },
+    );
+
+    const newJob = createMatchJob(store, jobOptions({ maxAttempts: 2 }));
+    let checked = false;
+    const newRunner: MatchRunner = async ({ resume }) => {
+      const ledger = resume.requestLedger;
+      assert.ok(ledger);
+      const recordAttempt = ledger.recordAttempt;
+      assert.ok(recordAttempt);
+      ledger.reserve(1, "p1", 1);
+      for (const bad of [
+        {
+          outcome: "http_error",
+          status: 429,
+          elapsedMs: 17,
+          responseHeadersMs: 18,
+        },
+        {
+          outcome: "http_error",
+          status: 429,
+          elapsedMs: 17,
+          responseHeadersMs: -1,
+        },
+        {
+          outcome: "http_error",
+          status: 429,
+          elapsedMs: 17,
+          responseHeadersMs: 1.5,
+        },
+        {
+          outcome: "http_error",
+          status: 429,
+          elapsedMs: 17,
+          responseHeadersMs: Number.MAX_SAFE_INTEGER + 1,
+        },
+        {
+          outcome: "http_error",
+          status: 429,
+          elapsedMs: 17,
+          responseHeadersMs: 5,
+          body: "RAW_BODY_MARKER",
+        },
+      ]) {
+        expectStoreCode(
+          () => Reflect.apply(recordAttempt, ledger, [1, "p1", 1, bad]),
+          "invalid_state",
+        );
+      }
+      recordAttempt(1, "p1", 1, {
+        outcome: "http_error",
+        status: 429,
+        elapsedMs: 17,
+        responseHeadersMs: 9,
+      });
+      // Identical receipt is idempotent; changed header timing cannot overwrite.
+      recordAttempt(1, "p1", 1, {
+        outcome: "http_error",
+        status: 429,
+        elapsedMs: 17,
+        responseHeadersMs: 9,
+      });
+      expectStoreCode(
+        () =>
+          recordAttempt(1, "p1", 1, {
+            outcome: "http_error",
+            status: 429,
+            elapsedMs: 17,
+            responseHeadersMs: 8,
+          }),
+        "invalid_state",
+      );
+      resume.onDecision(1, waitRecord("p1"));
+      ledger.reserve(1, "p2", 1);
+      recordAttempt(1, "p2", 1, {
+        outcome: "response",
+        status: 200,
+        elapsedMs: 8,
+        responseHeadersMs: 0,
+      });
+      resume.onDecision(1, waitRecord("p2"));
+      checked = true;
+      return { outcome: "paused" };
+    };
+    const paused = await runMatchJob(store, newJob.id, { runner: newRunner });
+    assert.equal(checked, true);
+    assert.equal(paused.outcome, "paused");
+    const newPath = path.join(store.rootDir, newJob.id, "snapshot.json");
+    const newRaw = readFileSync(newPath, "utf8");
+    assert.equal(newRaw.includes("RAW_BODY_MARKER"), false);
+    const newSnapshot = readMatchCheckpoint(store, newJob.id).snapshot;
+    assert.deepEqual(newSnapshot.budget.reservations, [
+      {
+        round: 1,
+        actorId: "p1",
+        attempt: 1,
+        receipt: {
+          outcome: "http_error",
+          status: 429,
+          elapsedMs: 17,
+          responseHeadersMs: 9,
+        },
+      },
+      {
+        round: 1,
+        actorId: "p2",
+        attempt: 1,
+        receipt: {
+          outcome: "response",
+          status: 200,
+          elapsedMs: 8,
+          responseHeadersMs: 0,
+        },
+      },
+    ]);
+    // Old exact-schema readers accepted only outcome/status/elapsedMs and
+    // must fail closed on the new field rather than silently ignoring it.
+    const oldReaderKeys = new Set(["outcome", "status", "elapsedMs"]);
+    assert.equal(
+      Object.keys(newSnapshot.budget.reservations[0].receipt ?? {}).every(
+        (key) => oldReaderKeys.has(key),
+      ),
+      false,
+    );
+    getMatchJob(store, newJob.id);
+    readMatchCheckpoint(store, newJob.id);
+    assert.equal(
+      readFileSync(newPath, "utf8"),
+      newRaw,
+      "reading new snapshots must not rewrite bytes",
+    );
+
+    const corrupt = JSON.parse(newRaw) as Record<string, unknown>;
+    const budget = corrupt.budget as { reservations: Array<{ receipt: Record<string, unknown> }> };
+    budget.reservations[0].receipt.responseHeadersMs = 18;
+    writeFileSync(newPath, canonicalJson(corrupt), { mode: 0o600 });
+    assert.throws(
+      () => readMatchCheckpoint(store, newJob.id),
+      (error: unknown) =>
+        error instanceof MatchStoreError && error.code === "corrupted_record",
+    );
+    writeFileSync(newPath, newRaw, { mode: 0o600 });
   });
 });

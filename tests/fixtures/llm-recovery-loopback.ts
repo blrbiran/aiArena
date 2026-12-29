@@ -50,7 +50,7 @@ import {
  *   `recordAttempt(round, actorId, attempt, receipt)` come from canonical
  *   `src/resume-hooks.ts`.
  * - Durable recovery reservations are `{ round, actorId, attempt }` with
- *   optional normalized `receipt: { outcome, status?, elapsedMs }` as typed
+ *   optional normalized `receipt: { outcome, status?, elapsedMs, responseHeadersMs? }` as typed
  *   by `StoredReservation` / `StoredMatchSnapshot`.
  * - Receipt outcomes are canonical `CONFIGURED_ATTEMPT_OUTCOMES`; status is
  *   100..599.
@@ -89,7 +89,7 @@ const WEB_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 
 const RECEIPT_OUTCOMES = new Set<string>(CONFIGURED_ATTEMPT_OUTCOMES);
 const RESERVATION_KEYS = new Set(["round", "actorId", "attempt", "receipt"]);
-const RECEIPT_KEYS = new Set(["outcome", "status", "elapsedMs"]);
+const RECEIPT_KEYS = new Set(["outcome", "status", "elapsedMs", "responseHeadersMs"]);
 
 /**
  * Detects the exact pre-recovery baseline markers from 706f, while failing
@@ -668,6 +668,16 @@ function assertRecoveryReservationShape(
             receipt.status <= 599,
           true,
           "receipt.status must be a valid 3-digit HTTP status",
+        );
+      }
+      if (receipt.responseHeadersMs !== undefined) {
+        assert.equal(
+          typeof receipt.responseHeadersMs === "number" &&
+            Number.isSafeInteger(receipt.responseHeadersMs) &&
+            receipt.responseHeadersMs >= 0 &&
+            receipt.responseHeadersMs <= receipt.elapsedMs,
+          true,
+          "receipt.responseHeadersMs must be a safe integer in 0..elapsedMs",
         );
       }
       assertNoSensitiveText(

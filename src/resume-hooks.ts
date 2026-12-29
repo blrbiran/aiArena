@@ -16,11 +16,119 @@ export type ConfiguredAttemptOutcome =
 /**
  * Safe per-attempt receipt persisted after a reserved attempt settles.
  * `status` is a 3-digit HTTP status only; no raw response/header/prompt data.
+ * `elapsedMs` is the existing whole-attempt observed duration (not billed
+ * time). `responseHeadersMs` is optional recovery-mode telemetry measured
+ * monotonically only from actual fetch invocation to received response
+ * headers (excludes reservation/backoff); absent when headers were not
+ * observed or for non-recovery/old records.
  */
 export interface ConfiguredAttemptReceipt {
   readonly outcome: ConfiguredAttemptOutcome;
   readonly status?: number;
   readonly elapsedMs: number;
+  readonly responseHeadersMs?: number;
+}
+
+function isPlainReceiptObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Single canonical normalized-receipt boundary shared by core collection,
+ * durable store validation/serialization, and read-only diagnostics.
+ * Whitelisted fields only; old receipts without responseHeadersMs normalize
+ * unchanged (no migration). Returns null for any invalid/extra shape.
+ */
+export function normalizeConfiguredAttemptReceipt(
+  value: unknown,
+): ConfiguredAttemptReceipt | null {
+  if (!isPlainReceiptObject(value)) {
+    return null;
+  }
+  const allowedKeys = new Set([
+    "outcome",
+    "status",
+    "elapsedMs",
+    "responseHeadersMs",
+  ]);
+  const ownKeys = Reflect.ownKeys(value);
+  const keys = Object.keys(value);
+  if (ownKeys.length !== keys.length) {
+    return null;
+  }
+  for (const key of ownKeys) {
+    if (typeof key !== "string" || !allowedKeys.has(key)) {
+      return null;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (
+      descriptor === undefined ||
+      !("value" in descriptor) ||
+      !descriptor.enumerable
+    ) {
+      return null;
+    }
+  }
+  const outcome = value.outcome;
+  if (
+    typeof outcome !== "string" ||
+    !(CONFIGURED_ATTEMPT_OUTCOMES as readonly string[]).includes(outcome)
+  ) {
+    return null;
+  }
+  const elapsedMs = value.elapsedMs;
+  if (
+    typeof elapsedMs !== "number" ||
+    !Number.isSafeInteger(elapsedMs) ||
+    elapsedMs < 0
+  ) {
+    return null;
+  }
+  const hasStatus = Object.prototype.hasOwnProperty.call(value, "status");
+  if (hasStatus) {
+    const status = value.status;
+    if (
+      typeof status !== "number" ||
+      !Number.isSafeInteger(status) ||
+      status < 100 ||
+      status > 599
+    ) {
+      return null;
+    }
+  }
+  const hasResponseHeadersMs = Object.prototype.hasOwnProperty.call(
+    value,
+    "responseHeadersMs",
+  );
+  if (hasResponseHeadersMs) {
+    const responseHeadersMs = value.responseHeadersMs;
+    if (
+      typeof responseHeadersMs !== "number" ||
+      !Number.isSafeInteger(responseHeadersMs) ||
+      responseHeadersMs < 0 ||
+      responseHeadersMs > elapsedMs
+    ) {
+      return null;
+    }
+  }
+  return Object.freeze({
+    outcome: outcome as ConfiguredAttemptOutcome,
+    ...(hasStatus ? { status: value.status as number } : {}),
+    elapsedMs,
+    ...(hasResponseHeadersMs
+      ? { responseHeadersMs: value.responseHeadersMs as number }
+      : {}),
+  });
+}
+
+export function isConfiguredAttemptReceipt(
+  value: unknown,
+): value is ConfiguredAttemptReceipt {
+  return normalizeConfiguredAttemptReceipt(value) !== null;
 }
 
 export const DURABLE_MAX_ATTEMPTS_DEFAULT = 1;

@@ -32,6 +32,7 @@ interface TestReceiptRecord {
     readonly outcome: string;
     readonly status?: number;
     readonly elapsedMs: number;
+    readonly responseHeadersMs?: number;
   };
 }
 
@@ -47,6 +48,7 @@ interface TestLedger {
       readonly outcome: string;
       readonly status?: number;
       readonly elapsedMs: number;
+      readonly responseHeadersMs?: number;
     },
   ): void;
 }
@@ -66,6 +68,11 @@ function makeLedger(options: {
     actorId: string,
     attempt: number,
   ) => unknown;
+  readonly onReserve?: (
+    round: number,
+    actorId: string,
+    attempt: number,
+  ) => void;
   readonly failRecordAttempt?: number;
   readonly failRecordMessage?: string;
   readonly omitRecordAttempt?: boolean;
@@ -108,6 +115,7 @@ function makeLedger(options: {
       }
       reservations.push({ round, actorId, attempt });
       reserved += 1;
+      options.onReserve?.(round, actorId, attempt);
     },
     ...(options.omitRecordAttempt
       ? {}
@@ -263,13 +271,23 @@ function assertReceiptBase(
 ): void {
   assert.equal(Number.isSafeInteger(receipt.elapsedMs), true);
   assert.ok(receipt.elapsedMs >= 0);
-  const allowed = new Set(["outcome", "status", "elapsedMs"]);
+  const allowed = new Set([
+    "outcome",
+    "status",
+    "elapsedMs",
+    "responseHeadersMs",
+  ]);
   for (const key of Object.keys(receipt)) {
     assert.equal(allowed.has(key), true, `unexpected receipt key ${key}`);
   }
   if ("status" in receipt) {
     assert.equal(Number.isSafeInteger(receipt.status), true);
     assert.ok((receipt.status ?? 0) >= 100 && (receipt.status ?? 0) <= 599);
+  }
+  if ("responseHeadersMs" in receipt) {
+    assert.equal(Number.isSafeInteger(receipt.responseHeadersMs), true);
+    assert.ok((receipt.responseHeadersMs ?? -1) >= 0);
+    assert.ok((receipt.responseHeadersMs ?? 0) <= receipt.elapsedMs);
   }
 }
 
@@ -324,6 +342,69 @@ test("shared recovery API constants and outcomes are exported", () => {
     resumeHooksModule.isConfiguredReserveAdmissionClosed(new Error("other")),
     false,
   );
+  const hooks = resumeHooksModule as unknown as {
+    readonly normalizeConfiguredAttemptReceipt?: (value: unknown) => unknown;
+    readonly isConfiguredAttemptReceipt?: (value: unknown) => boolean;
+  };
+  assert.equal(typeof hooks.normalizeConfiguredAttemptReceipt, "function");
+  assert.equal(typeof hooks.isConfiguredAttemptReceipt, "function");
+  const normalizeReceipt = hooks.normalizeConfiguredAttemptReceipt!;
+  const oldReceipt = normalizeReceipt({
+    outcome: "http_error",
+    status: 429,
+    elapsedMs: 17,
+  });
+  assert.deepEqual(oldReceipt, {
+    outcome: "http_error",
+    status: 429,
+    elapsedMs: 17,
+  });
+  assert.equal(Object.hasOwn(oldReceipt as object, "responseHeadersMs"), false);
+  assert.equal(hooks.isConfiguredAttemptReceipt?.(oldReceipt), true);
+  const richReceipt = normalizeReceipt({
+    outcome: "response",
+    status: 200,
+    elapsedMs: 17,
+    responseHeadersMs: 12,
+  });
+  assert.deepEqual(richReceipt, {
+    outcome: "response",
+    status: 200,
+    elapsedMs: 17,
+    responseHeadersMs: 12,
+  });
+  assert.equal(Object.isFrozen(richReceipt), true);
+  assert.equal(
+    normalizeReceipt({
+      outcome: "response",
+      elapsedMs: 5,
+      responseHeadersMs: 0,
+    }) !== null,
+    true,
+  );
+  for (const bad of [
+    { outcome: "retry", elapsedMs: 1 },
+    { outcome: "response", status: 99, elapsedMs: 1 },
+    { outcome: "response", elapsedMs: -1 },
+    { outcome: "response", elapsedMs: 17, responseHeadersMs: 18 },
+    { outcome: "response", elapsedMs: 17, responseHeadersMs: -1 },
+    { outcome: "response", elapsedMs: 17, responseHeadersMs: 1.5 },
+    { outcome: "response", elapsedMs: 17, responseHeadersMs: "12" },
+    {
+      outcome: "response",
+      elapsedMs: 17,
+      responseHeadersMs: 12,
+      body: "RAW_BODY",
+    },
+    { outcome: "response", status: 200, elapsedMs: 17, headers: {} },
+    { outcome: "response", status: undefined, elapsedMs: 17 },
+    { outcome: "response", elapsedMs: 17, responseHeadersMs: undefined },
+    null,
+    [],
+  ]) {
+    assert.equal(normalizeReceipt(bad), null);
+    assert.equal(hooks.isConfiguredAttemptReceipt?.(bad), false);
+  }
 });
 
 test("429/503 recovery retries once with same prompt, durable receipts and merged metrics", async () => {
@@ -393,6 +474,8 @@ test("429/503 recovery retries once with same prompt, durable receipts and merge
     assert.equal(firstReceipt.receipt.status, status);
     assert.equal(secondReceipt.receipt.outcome, "response");
     assert.equal(secondReceipt.receipt.status, 200);
+    assert.equal("responseHeadersMs" in firstReceipt.receipt, true);
+    assert.equal("responseHeadersMs" in secondReceipt.receipt, true);
 
     const reserve1 = ledger.events.indexOf("reserve:1:p1:1");
     const record1 = ledger.events.indexOf("recordAttempt:1:p1:1");
@@ -505,18 +588,26 @@ test("recovery never retries non-429/503 statuses, malformed/invalid/oversized/n
     assert.deepEqual(completed.counters.failureCodes, { http_error: 1 });
   }
 
-  const nonHttpCases: readonly [string, FakeReply, string, number | undefined][] = [
+  const nonHttpCases: readonly [
+    string,
+    FakeReply,
+    string,
+    number | undefined,
+    boolean,
+  ][] = [
     [
       "malformed",
       { status: 200, chatContent: "not a json decision" },
       "malformed_reply",
       200,
+      true,
     ],
     [
       "invalid",
       { status: 200, rawBody: "not JSON chat body" },
       "invalid_response",
       200,
+      true,
     ],
     [
       "oversized",
@@ -529,15 +620,17 @@ test("recovery never retries non-429/503 statuses, malformed/invalid/oversized/n
       },
       "oversized",
       200,
+      true,
     ],
     [
       "network",
       { error: new TypeError(`NETWORK_${RAW_SECRET_MARKER}`) },
       "network_error",
       undefined,
+      false,
     ],
   ];
-  for (const [, reply, outcomeName, status] of nonHttpCases) {
+  for (const [, reply, outcomeName, status, headersObserved] of nonHttpCases) {
     const fake = sequenceFetch([reply]);
     const ledger = makeLedger();
     const outcome = await runOpenAiConfiguredMatch({
@@ -563,6 +656,11 @@ test("recovery never retries non-429/503 statuses, malformed/invalid/oversized/n
     } else {
       assert.equal(receipt.status, status);
     }
+    assert.equal(
+      "responseHeadersMs" in receipt,
+      headersObserved,
+      `${outcomeName} responseHeadersMs presence`,
+    );
     const serialized = JSON.stringify({ outcome, ledger });
     assert.equal(serialized.includes(RAW_SECRET_MARKER), false);
   }
@@ -596,6 +694,10 @@ test("recovery never retries non-429/503 statuses, malformed/invalid/oversized/n
     assert.equal(timeoutLedger.receipts.length, 1);
     assert.equal(timeoutLedger.receipts[0].receipt.outcome, "timeout");
     assert.equal("status" in timeoutLedger.receipts[0].receipt, false);
+    assert.equal(
+      "responseHeadersMs" in timeoutLedger.receipts[0].receipt,
+      false,
+    );
     mock.timers.tick(1);
     const timeoutOutcome = await timeoutRun;
     assert.equal(isOpenAiConfiguredPaused(timeoutOutcome), false);
@@ -605,6 +707,116 @@ test("recovery never retries non-429/503 statuses, malformed/invalid/oversized/n
   } finally {
     mock.timers.reset();
   }
+});
+
+test("responseHeadersMs measures only fetch-to-headers with monotonic clock and preserves whole-attempt elapsedMs", async () => {
+  const config = recoveryConfig();
+  const baseRules = rules(1);
+  const encoder = new TextEncoder();
+  const originalNow = performance.now;
+  const mutablePerformance = performance as unknown as { now: () => number };
+  let clock = 100;
+  mutablePerformance.now = () => clock;
+  try {
+    const ledger = makeLedger({
+      onReserve: () => {
+        // Simulated synchronous reservation work must count in elapsedMs but
+        // never in responseHeadersMs.
+        clock = 600;
+      },
+    });
+    const fetchImpl: ChatFetch = async () => {
+      clock = 650; // fetch resolves response headers 50ms after invocation
+      const body = JSON.stringify({
+        id: "chatcmpl-telemetry",
+        object: "chat.completion",
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: "assistant",
+              content: JSON.stringify({ type: "wait", reason: "telemetry wait" }),
+            },
+            finish_reason: "stop",
+          },
+        ],
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          await Promise.resolve();
+          clock = 900; // body/local processing completes 250ms after headers
+          controller.enqueue(encoder.encode(body));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const outcome = await runOpenAiConfiguredMatch({
+      config,
+      seed: 42,
+      rules: baseRules,
+      deadlineMs: 2000,
+      maxAttempts: 2,
+      maxResponseBytes: 4096,
+      maxRequests: 4,
+      deps: deps({ fetch: fetchImpl }),
+      resume: { requestLedger: ledger.ledger },
+    });
+    assert.equal(isOpenAiConfiguredPaused(outcome), false);
+    assert.equal(ledger.receipts.length, 1);
+    const receipt = ledger.receipts[0].receipt;
+    assert.equal(receipt.outcome, "response");
+    assert.equal(receipt.status, 200);
+    assert.equal(receipt.responseHeadersMs, 50);
+    assert.equal(receipt.elapsedMs, 800);
+    assert.ok(
+      (receipt.responseHeadersMs ?? 0) <= receipt.elapsedMs,
+    );
+  } finally {
+    mutablePerformance.now = originalNow;
+  }
+});
+
+test("headers observed before body failure carry responseHeadersMs without misleading status; before-header failures omit both", async () => {
+  const config = recoveryConfig();
+  const baseRules = rules(1);
+  const bodyErrorFetch: ChatFetch = async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error(`RAW_BODY_${RAW_SECRET_MARKER}`));
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  const ledger = makeLedger();
+  const outcome = await runOpenAiConfiguredMatch({
+    config,
+    seed: 42,
+    rules: baseRules,
+    deadlineMs: 2000,
+    maxAttempts: 2,
+    maxResponseBytes: 4096,
+    maxRequests: 4,
+    deps: deps({ fetch: bodyErrorFetch }),
+    resume: { requestLedger: ledger.ledger },
+  });
+  assert.equal(isOpenAiConfiguredPaused(outcome), false);
+  assert.equal(ledger.receipts.length, 1);
+  const receipt = ledger.receipts[0].receipt;
+  assert.equal(receipt.outcome, "network_error");
+  assert.equal("status" in receipt, false);
+  assert.equal("responseHeadersMs" in receipt, true);
+  assert.equal(Number.isSafeInteger(receipt.responseHeadersMs), true);
+  assert.ok((receipt.responseHeadersMs ?? -1) >= 0);
+  assert.ok((receipt.responseHeadersMs ?? 0) <= receipt.elapsedMs);
+  assert.equal(
+    JSON.stringify({ outcome, ledger }).includes(RAW_SECRET_MARKER),
+    false,
+  );
 });
 
 test("maxAttempts 1 stays exact single-attempt without receipts; legacy noncheckpoint path unchanged", async () => {

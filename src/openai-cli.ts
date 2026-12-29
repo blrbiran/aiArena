@@ -34,6 +34,7 @@ import {
   RECOVERY_DEFAULT_BACKOFF_MS,
   RECOVERY_MAX_WAIT_MS,
   RECOVERY_RETRYABLE_HTTP_STATUSES,
+  normalizeConfiguredAttemptReceipt,
   runSyncResumeHook,
   wrapResumeHookError,
 } from "./resume-hooks.ts";
@@ -464,9 +465,18 @@ function elapsedSafeMs(mark: ClockMark): number {
   return Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(elapsed));
 }
 
+function monotonicElapsedMs(startedAt: number): number {
+  const elapsed = performance.now() - startedAt;
+  if (!Number.isFinite(elapsed) || elapsed <= 0) {
+    return 0;
+  }
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(elapsed));
+}
+
 function buildAttemptReceipt(
   result: DriverBridgeResult,
   elapsedMs: number,
+  responseHeadersMs?: number,
 ): ConfiguredAttemptReceipt {
   const rawStatus = result.metrics.lastHttpStatus;
   const status =
@@ -505,11 +515,16 @@ function buildAttemptReceipt(
         );
     }
   }
-  return Object.freeze({
+  const normalized = normalizeConfiguredAttemptReceipt({
     outcome,
     ...(status === undefined ? {} : { status }),
     elapsedMs,
+    ...(responseHeadersMs === undefined ? {} : { responseHeadersMs }),
   });
+  if (normalized === null) {
+    throw new Error("configured attempt receipt failed normalization");
+  }
+  return normalized;
 }
 
 function mergeBridgeMetrics(
@@ -698,6 +713,7 @@ export async function runOpenAiConfiguredMatch(
     onReserved?: () => void,
     onResponse?: (response: Response) => void,
     slot?: DecisionSlot,
+    onResponseHeadersMs?: (responseHeadersMs: number) => void,
   ): ChatFetch => {
     return async (url, init) => {
       if (runAborted) {
@@ -751,7 +767,12 @@ export async function runOpenAiConfiguredMatch(
         requestsSent += 1;
       }
       onReserved?.();
+      const headersStartedAt =
+        onResponseHeadersMs === undefined ? null : performance.now();
       const response = await options.deps.fetch(url, init);
+      if (headersStartedAt !== null && onResponseHeadersMs !== undefined) {
+        onResponseHeadersMs(monotonicElapsedMs(headersStartedAt));
+      }
       if (runAborted) {
         throw new Error("run aborted after fatal local failure");
       }
@@ -854,6 +875,7 @@ export async function runOpenAiConfiguredMatch(
     }
     let reserved = false;
     let retryAfter: string | null = null;
+    let responseHeadersMs: number | undefined;
     const startedAt = startClock();
     const fetchForAttempt = guardedFetchForSlot(
       displayRound,
@@ -876,6 +898,9 @@ export async function runOpenAiConfiguredMatch(
         }
       },
       slot,
+      (observedHeadersMs) => {
+        responseHeadersMs = observedHeadersMs;
+      },
     );
     const slotBridge = createOpenAiChatDriverBridge({
       config,
@@ -915,7 +940,11 @@ export async function runOpenAiConfiguredMatch(
       // not call a storage hook or rewrite committed state. Leave the receipt
       // absent/unknown instead of failing an already successful game.
       try {
-        const receipt = buildAttemptReceipt(result, elapsedMs);
+        const receipt = buildAttemptReceipt(
+          result,
+          elapsedMs,
+          responseHeadersMs,
+        );
         runSyncResumeHook("requestLedger.recordAttempt", () =>
           recordAttempt.call(
             activeLedger,
