@@ -510,6 +510,56 @@ test("injected timeout is bounded and maps to static abstain/deadline", async ()
   assert.equal(result.match.logBytes.includes("deadline\""), true);
 });
 
+test("runner deadline preemption still settles timeout diagnostics, aborts requests and keeps static deadline logs", async () => {
+  const config = cliConfig("https://fixture.invalid/v1");
+  const signals: AbortSignal[] = [];
+  let aborted = 0;
+  const hangingFetch: ChatFetch = (_url, init) => {
+    const signal = init.signal;
+    assert.ok(signal instanceof AbortSignal);
+    signals.push(signal);
+    signal.addEventListener("abort", () => {
+      aborted += 1;
+    });
+    return new Promise<Response>(() => {});
+  };
+  const started = Date.now();
+  const result = await runOpenAiConfiguredMatch({
+    config,
+    seed: 42,
+    rules: smallRules(1),
+    deadlineMs: 1,
+    maxAttempts: 2,
+    maxResponseBytes: 4096,
+    maxRequests: 4,
+    deps: { fetch: hangingFetch, resolveCredential: fakeResolver() },
+  });
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 1000, `preempted timeout cleanup must stay bounded, took ${elapsed}ms`);
+  assert.equal(signals.length, 2, "one hanging request per actor");
+  assert.equal(aborted, 2, "runner-deadline preemption still aborts bridge requests");
+  assert.equal(result.counters.requestsSent, 2);
+  assert.equal(result.counters.maxRequests, 4);
+  assert.equal(result.counters.budgetRefused, 0);
+  assert.equal(result.counters.httpRequests, 2);
+  assert.equal(result.counters.attempts, 2);
+  assert.equal(result.counters.timeouts, 2);
+  assert.deepEqual(result.counters.failureCodes, { timeout: 2 });
+  const decisions = result.match.rounds[0].decisions;
+  assert.deepEqual(
+    decisions.map((decision) => [decision.actorId, decision.reason, decision.abstained]),
+    [
+      ["p1", "deadline", true],
+      ["p2", "deadline", true],
+    ],
+  );
+  assert.equal(
+    result.match.logBytes.split('"reason":"deadline"').length - 1,
+    2,
+  );
+  assert.equal(result.match.logBytes.includes("fixture-token"), false);
+});
+
 test("openai provider requirements reject configs without openai role/provider env names", async () => {
   const scriptOnly = cliConfig("https://fixture.invalid/v1", { scriptOnly: true });
   assert.throws(() => openAiProviderRequirements(scriptOnly), /at least one openai/i);
@@ -606,7 +656,7 @@ test("CLI --driver openai integrates a local fixture HTTP endpoint for valid set
         "--max-rounds",
         "2",
         "--timeout-ms",
-        "200",
+        "5000",
         "--max-attempts",
         "2",
         "--max-response-bytes",
@@ -628,7 +678,7 @@ test("CLI --driver openai integrates a local fixture HTTP endpoint for valid set
       assert.equal(counters.maxRequests, 8);
       assert.equal(counters.maxAttempts, 2);
       assert.equal(counters.maxResponseBytes, 8192);
-      assert.equal(counters.deadlineMs, 200);
+      assert.equal(counters.deadlineMs, 5000);
       assert.deepEqual(counters.failureCodes, {});
 
       const rawLog = readFileSync(outA, "utf8");
@@ -704,7 +754,7 @@ test("CLI --driver openai handles parse-error, 4xx and timeout fixture cases sta
           "--max-rounds",
           "1",
           "--timeout-ms",
-          "200",
+          "5000",
           "--max-attempts",
           "2",
           "--max-requests",
@@ -747,7 +797,7 @@ test("CLI --driver openai handles parse-error, 4xx and timeout fixture cases sta
           "--max-rounds",
           "1",
           "--timeout-ms",
-          "200",
+          "5000",
           "--max-attempts",
           "3",
           "--max-requests",
@@ -774,15 +824,9 @@ test("CLI --driver openai handles parse-error, 4xx and timeout fixture cases sta
       await unauthorizedServer.close();
     }
 
-    const slowServer = await startFixtureServer((request, response) => {
-      const timer = setTimeout(() => {
-        writeChat(
-          response,
-          JSON.stringify({ type: "wait", reason: "too late" }),
-        );
-      }, 500);
-      response.on("close", () => clearTimeout(timer));
-    });
+    // Deliberately hold the connection open without sleeping or guessing a
+    // response delay; the caller deadline must abort and classify timeout.
+    const slowServer = await startFixtureServer((_request, _response) => {});
     try {
       const configPath = path.join(dir, "slow-config.json");
       writeFileSync(configPath, JSON.stringify(cliConfig(slowServer.url)));

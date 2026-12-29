@@ -255,6 +255,13 @@ export async function runOpenAiConfiguredMatch(
     invalidResponses: 0,
   };
   const failureCounts = new Map<string, number>();
+  interface DecisionRecord {
+    readonly actorId: string;
+    readonly round: number;
+    result: DriverBridgeResult | null;
+  }
+  const decisionRecords: DecisionRecord[] = [];
+  const decisionPromises: Array<Promise<unknown>> = [];
 
   const mergeMetrics = (result: DriverBridgeResult): void => {
     aggregate.attempts += result.metrics.attempts;
@@ -275,20 +282,26 @@ export async function runOpenAiConfiguredMatch(
       return null;
     }
     // Keep the bridge's caller-supplied timeout a hair inside the runner's
-    // per-round deadline so bridge results/metrics settle deterministically
-    // before resolveModelRound's deadline timer fires.
+    // per-round deadline for the normal path. Under event-loop load the
+    // runner's hard deadline may still fire first; after the match we await
+    // the bounded in-flight bridge decisions below so cancellation, metrics
+    // and final deadline classification settle deterministically.
     const bridgeRequest =
       request.deadlineMs > 1
         ? { ...request, deadlineMs: request.deadlineMs - 1 }
         : request;
-    const result = await bridge.decide(bridgeRequest);
-    mergeMetrics(result);
-    if (result.status === "abstain") {
-      failureCounts.set(
-        result.code,
-        (failureCounts.get(result.code) ?? 0) + 1,
-      );
-    }
+    const record: DecisionRecord = {
+      actorId: request.actorId,
+      round: request.round,
+      result: null,
+    };
+    decisionRecords.push(record);
+    const decisionPromise = bridge.decide(bridgeRequest).then((result) => {
+      record.result = result;
+      return result;
+    });
+    decisionPromises.push(decisionPromise);
+    const result = await decisionPromise;
     return bridgeResultValue(result);
   };
 
@@ -299,6 +312,33 @@ export async function runOpenAiConfiguredMatch(
     deadlineMs: options.deadlineMs,
     provider,
   });
+
+  // The runner hard deadline may have resolved a decision before the bridge's
+  // own timer callback/microtasks finished. Await those bounded bridge
+  // decisions (aborting/canceling each request) and merge their metrics so
+  // counters are independent of timer scheduling. Failure codes describe the
+  // final recorded decision: a runner-classified "deadline" maps to the static
+  // "timeout" code, while driver-level timeout counts remain real metrics.
+  await Promise.allSettled(decisionPromises);
+  for (const record of decisionRecords) {
+    const result = record.result;
+    if (result === null) {
+      continue;
+    }
+    mergeMetrics(result);
+    let code: string | null =
+      result.status === "abstain" ? result.code : null;
+    const roundResult = match.rounds[record.round];
+    const decision = roundResult?.decisions.find(
+      (entry) => entry.actorId === record.actorId,
+    );
+    if (decision?.reason === "deadline") {
+      code = "timeout";
+    }
+    if (code !== null) {
+      failureCounts.set(code, (failureCounts.get(code) ?? 0) + 1);
+    }
+  }
 
   const sortedFailureCodes: string[] = [...failureCounts.keys()].sort();
   const failureCodes: Record<string, number> = {};
