@@ -2,10 +2,11 @@
 
 Offline CLI and local Web prototype for the signed v0.2 rules. Deterministic
 matches use the real `simulate` runner with the built-in `aggressive`/`cautious`
-scripts, or the accepted configured-runner CLI with the explicit offline
-`--driver fake` path. **The real HTTP/model endpoint path is INACTIVE**: no
-real model providers, network, credentials or paid fallback are used. The first
-slice is **not** full v0.2 and must not be used for official ratings.
+scripts, or the accepted configured-runner CLI with the offline deterministic
+`--driver fake` path or the explicit `--driver openai` path (caller-provided
+config and environment variable credential names only; no bundled credentials
+or paid fallback). The first slice is **not** full v0.2 and must not be used for
+official ratings.
 
 Requires Node >= 24 (native TypeScript type stripping; no build step for the
 CLI) and no CLI runtime dependencies. Install the cached root dev dependencies
@@ -66,18 +67,36 @@ CLI argument bounds (invalid usage exits 2):
 exit 1, and round-level divergences report the first diverging round (for
 example `replay failed at round 2: ...`).
 
-## Fake configured-runner CLI (offline; real endpoint INACTIVE)
+## Configured-runner CLI (`--driver fake` and explicit `--driver openai`)
 
-The accepted configured-runner CLI is exposed through `run --driver fake`. It
-validates a player config JSON (aliases, model labels and placeholder provider
-metadata) and runs deterministic fake decisions (`wait`/`reload`) through the
-accepted model-round seam, then writes a canonical `ai-arena-game-log/2` log
-that replays through the same `replay` command.
+The accepted configured-runner CLI is exposed through `run --driver fake` and
+`run --driver openai`. It validates a player config JSON (aliases, model labels
+and provider metadata) and runs decisions through the accepted model-round
+seam, then writes a canonical `ai-arena-game-log/2` log that replays through
+the same `replay` command.
 
-**Real HTTP/model endpoint path is INACTIVE in this CLI.** Only `--driver fake`
-is accepted; `--driver http` (or any other driver) is rejected with exit 2. It
-makes no real endpoint/provider/network call, reads no API key, and has no
-paid fallback. Provider fields in config are validated metadata only.
+`--driver fake` remains fully offline: deterministic fake decisions
+(`wait`/`reload`), no endpoint/provider/network call, no API-key read, no paid
+fallback. Its output bytes and replay bytes are unchanged by the explicit
+OpenAI path.
+
+`--driver openai` is an explicit opt-in driver bridge path. It is allowed only
+when the config includes at least one `openai` player, a declared provider, and
+an explicit `apiKeyEnv` environment variable NAME for each referenced provider.
+The CLI resolves credential values from the environment at the CLI boundary
+only and never logs keys or raw credential values. It uses the real
+`baseUrl + /chat/completions` endpoint with `redirect: "error"`, injects the
+accepted driver bridge, and builds chat messages from each viewer's decision
+context prompt. Bounds: `--timeout-ms` `1..600000` (default `600000`),
+`--max-attempts` `1..4` (default `2`), `--max-response-bytes`
+`128..1048576` (default `262144`), and `--max-requests` `1..1024` (default
+`64`) as a per-match total request cap that stops before making a call when
+exhausted. HTTP 4xx responses are never retried. Failures map to declared
+static abstain codes (no raw provider text); the CLI prints deterministic
+aggregate counters on a separate `openai counters: {...}` stdout line with no
+timestamps, while the game log remains deterministic with no volatile
+metadata. Automated tests use only a local `127.0.0.1` fixture HTTP endpoint,
+never a public model. No real credentials or paid fallback are bundled.
 
 A generic fake-only example fixture lives at
 `examples/fake-configured-runner.json` (printable demo aliases/model labels,
@@ -95,8 +114,10 @@ Expected: `run ok: wrote ... (3 round(s), ranking p2,p1, ... byte(s))` and
 `replay ok: 3 round(s), final state <sha256>, ranking p2,p1`, both exit 0. The
 `--out` path is exclusive-create and refuses pre-existing files (exit 1). Run
 bounds: `--seed` unsigned 32-bit, `--max-rounds` `1..1000`, `--timeout-ms`
-`1..600000` (default `600000`). Invalid player configs exit 1 without writing
-output; unknown/unsupported drivers exit 2. To run a fixed-team fixture, export
+`1..600000` (default `600000`), plus the openai-only `--max-attempts`,
+`--max-response-bytes` and `--max-requests` bounds above. Invalid player configs
+exit 1 without writing output; unknown/unsupported drivers exit 2. To run a
+fixed-team fixture, export
 or prepare a config with `teamMode: "fixed"` and assign every player to one of
 two distinct teams. Use the same `run --driver fake` command with that config;
 its `teamRanking` (also printed by `replay` for that log) is a team result, not a
@@ -247,10 +268,12 @@ verify the log reached elimination or the `maxRounds` cap.
 - Deterministic offline `simulate` and `replay` commands with fresh-output and
   canonical-log checks, plus `scripts/verify-aiarena.ts` (`verify-aiarena`
   skill) for one-command offline verification.
-- Accepted fake configured-runner CLI (`run --config <json> --driver fake
-  --seed ... --max-rounds ... [--timeout-ms ...] --out <fresh>`), validated
+- Accepted configured-runner CLI (`run --config <json> --driver fake` or
+  explicit `--driver openai` with caller config/env credential names), validated
   player configs, deterministic fake decisions, v2 logs and v1/v2 `replay`
-  support; real endpoint/provider calls are inactive.
+  support; openai path bounded by timeout attempts/response bytes/per-match
+  requests with deterministic counters and no bundled credentials or paid
+  fallback.
 - Local offline Web FFA replay demo: square Canvas backing scaled from CSS/Dpr,
   persistent turret headings from settled shot events, bilingual EN/简体中文 UI,
   current-round sidebar details, and terminal current-match **本局名次** results;
@@ -259,10 +282,11 @@ verify the log reached elimination or the `maxRounds` cap.
 
 ## Not covered (explicitly unsupported / gated)
 
-- **Real model runs / HTTP endpoint path** (INACTIVE / gated): only
-  `run --driver fake` exists; no real provider/endpoint requests, credentials,
-  API-key reads, network calls, paid fallback or real model matches. Model
-  providers and the real endpoint are not wired into this CLI.
+- **Automatic/default real model runs / paid fallback** (not included):
+  `run --driver openai` exists only as an explicit opt-in using caller-provided
+  config and environment variable credentials; there are no bundled real
+  credentials, no default provider selection, no automatic paid fallback, no
+  live model evaluation/benchmarking and no Web provider calls.
 - **Fixed teams in Web Play** (gated): edit and export their config in
   Settings and run it via the offline fake CLI; Web Play is still FFA. No
   shrinking electrical ring, airdrops, `rules.yml` file loading, or real player
