@@ -283,6 +283,105 @@ test("public History projects real manifest.createdAt/source and new practice cr
   });
 });
 
+test("previously readable legacy manifest ISO dates without millis or with offset stay listable and normalize publicly without rewriting manifests", async () => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "store");
+    const store = openMatchStore(storeDir);
+    const rules = normalizeNewMatchRuleset({
+      boardSize: 5,
+      map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+      maxRounds: 1,
+    });
+    const makeJob = (createdAt: string) => {
+      const job = createMatchJob(store, {
+        config: scriptConfig(),
+        rules,
+        seed: 42,
+        driverKind: "fake",
+        deadlineMs: 1000,
+        maxAttempts: 1,
+        maxResponseBytes: 4096,
+        maxRequests: 0,
+        now: () => new Date("2026-01-01T00:00:00.000Z"),
+      });
+      const mPath = path.join(storeDir, job.id, "manifest.json");
+      const sPath = path.join(storeDir, job.id, "snapshot.json");
+      const manifest = JSON.parse(readFileSync(mPath, "utf8")) as Record<string, unknown>;
+      manifest.createdAt = createdAt;
+      const manifestText = canonicalJson(manifest);
+      writeFileSync(mPath, manifestText, { mode: 0o600 });
+      const snapshot = JSON.parse(readFileSync(sPath, "utf8")) as Record<string, unknown>;
+      snapshot.manifestHash = sha256(manifestText);
+      writeFileSync(sPath, canonicalJson(snapshot), { mode: 0o600 });
+      return { id: job.id, mPath, sPath, manifestText };
+    };
+
+    const noMillis = makeJob("2026-02-03T04:05:06Z");
+    const withOffset = makeJob("2026-02-03T04:05:06+02:00");
+    const outOfPublicBounds = makeJob("1900-01-01T00:00:00.000Z");
+
+    const service = createCanonicalWebMatchJobsService({ storeDir });
+    const listed = await service.listJobs();
+    const byId = new Map(listed.map((job) => [job.id, job]));
+    assert.equal(
+      byId.get(noMillis.id)?.createdAt,
+      "2026-02-03T04:05:06.000Z",
+    );
+    assert.equal(
+      byId.get(withOffset.id)?.createdAt,
+      "2026-02-03T02:05:06.000Z",
+    );
+    assert.equal("createdAt" in (byId.get(outOfPublicBounds.id) ?? {}), false);
+    assert.equal(byId.get(noMillis.id)?.source, "script");
+    assert.equal(byId.get(withOffset.id)?.source, "script");
+    assert.equal(byId.get(outOfPublicBounds.id)?.source, "script");
+
+    // Historical manifest bytes remain untouched; public projection is strict.
+    for (const entry of [noMillis, withOffset, outOfPublicBounds]) {
+      assert.equal(readFileSync(entry.mPath, "utf8"), entry.manifestText);
+      assert.equal(
+        isStrictSerializedDate(JSON.parse(entry.manifestText).createdAt),
+        false,
+      );
+    }
+    assert.equal(
+      isStrictSerializedDate(byId.get(noMillis.id)?.createdAt),
+      true,
+    );
+    assert.equal(
+      isStrictSerializedDate(byId.get(withOffset.id)?.createdAt),
+      true,
+    );
+
+    const dist = path.join(dir, "dist");
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(path.join(dist, "index.html"), "<!doctype html>\n", "utf8");
+    const server = await startWebPreviewServer({
+      distDir: dist,
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      port: 0,
+      matchJobs: service,
+    });
+    try {
+      const response = await rawRequest(server.port, "/api/matches");
+      assert.equal(response.status, 200);
+      const payload = JSON.parse(response.body) as { matches: PublicMatchJob[] };
+      const publicById = new Map(payload.matches.map((job) => [job.id, job]));
+      assert.equal(
+        publicById.get(noMillis.id)?.createdAt,
+        "2026-02-03T04:05:06.000Z",
+      );
+      assert.equal(
+        publicById.get(withOffset.id)?.createdAt,
+        "2026-02-03T02:05:06.000Z",
+      );
+      assert.equal("createdAt" in (publicById.get(outOfPublicBounds.id) ?? {}), false);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 function readPracticeMeta(id: string, storeDir: string): string | undefined {
   if (!id.startsWith("practice_")) return undefined;
   const raw = JSON.parse(

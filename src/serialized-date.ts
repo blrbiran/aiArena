@@ -31,3 +31,43 @@ export function parsedSerializedDateMs(value: unknown): number | null {
 export function isStrictSerializedDate(value: unknown): value is string {
   return parsedSerializedDateMs(value) !== null;
 }
+
+/**
+ * Preserve the broad legacy manifest reader acceptance (Date.parse-compatible
+ * string). Writers still emit strict UTC; this helper only checks what old
+ * readers already accepted before display projection.
+ */
+export function isDateParseCompatibleSerializedDate(
+  value: unknown,
+): value is string {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value));
+}
+
+/**
+ * Project a legacy readable timestamp to strict public UTC form when it is
+ * bounded to the supported serialized range; otherwise omit (UI unknown).
+ */
+export function normalizePublicSerializedDate(
+  value: unknown,
+): string | undefined {
+  if (isStrictSerializedDate(value)) {
+    return value;
+  }
+  if (!isDateParseCompatibleSerializedDate(value)) {
+    return undefined;
+  }
+  const ms = Date.parse(value);
+  if (
+    !Number.isSafeInteger(ms) ||
+    ms < SERIALIZED_DATE_MIN_MS ||
+    ms > SERIALIZED_DATE_MAX_MS
+  ) {
+    return undefined;
+  }
+  try {
+    const normalized = new Date(ms).toISOString();
+    return isStrictSerializedDate(normalized) ? normalized : undefined;
+  } catch {
+    return undefined;
+  }
+}

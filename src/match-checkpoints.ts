@@ -50,7 +50,10 @@ import {
   type ConfiguredAttemptReceipt,
 } from "./resume-hooks.ts";
 import { normalizeRuleset } from "./rules.ts";
-import { isStrictSerializedDate } from "./serialized-date.ts";
+import {
+  isDateParseCompatibleSerializedDate,
+  isStrictSerializedDate,
+} from "./serialized-date.ts";
 import {
   MATCH_MANIFEST_SCHEMA_V1,
   MATCH_MANIFEST_SCHEMA_V2,
@@ -619,7 +622,7 @@ function validateManifest(
   if (value.engine !== GAME_LOG_ENGINE) {
     throw matchError("corrupted_record", "manifest engine mismatch", "manifest.engine");
   }
-  if (!isStrictSerializedDate(value.createdAt)) {
+  if (!isDateParseCompatibleSerializedDate(value.createdAt)) {
     throw matchError("corrupted_record", "manifest createdAt is invalid", "manifest.createdAt");
   }
   if (!isSafeInteger(value.seed, 0, 0xffffffff)) {

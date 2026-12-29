@@ -52,6 +52,7 @@ import {
   type ConfiguredRequestLedger,
 } from "./resume-hooks.ts";
 import { replayGameLog } from "./replay.ts";
+import { normalizePublicSerializedDate } from "./serialized-date.ts";
 import type { Action, Ruleset } from "./types.ts";
 
 export const MATCH_JOB_SCHEMA = "ai-arena-match-job/1";
@@ -288,11 +289,12 @@ function viewFromCheckpoint(
     resumeEligibility !== null && !resumeEligibility.resumable
       ? resumeEligibility.blockedReason
       : null;
+  const publicCreatedAt = normalizePublicSerializedDate(manifest.createdAt);
   return Object.freeze({
     schema: MATCH_JOB_SCHEMA,
     id: manifest.matchId,
     status,
-    createdAt: manifest.createdAt,
+    ...(publicCreatedAt === undefined ? {} : { createdAt: publicCreatedAt }),
     pauseRequested: snapshot.status === "completed" ? false : pauseRequested,
     committedRounds: snapshot.committedRounds,
     maxRounds: manifest.rules.maxRounds,
