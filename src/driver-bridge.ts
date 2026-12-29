@@ -445,6 +445,12 @@ export function createOpenAiChatDriverBridge(
       }
 
       previousFailure = driverResult.code;
+      if (driverResult.code === "timeout") {
+        // The attempt consumed the caller's remaining deadline; never retry a
+        // timeout (sub-millisecond Date.now rounding could otherwise make
+        // attempt/request counts depend on timer scheduling).
+        return abstainResult("timeout", counters);
+      }
       if (
         attempt >= resolved.maxAttempts ||
         !isRetryableFailure(driverResult.code, counters.lastHttpStatus)
