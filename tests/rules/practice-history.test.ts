@@ -35,6 +35,13 @@ import { simulate } from "../../src/simulate.ts";
 import { exportViewerLog } from "../../src/viewer-export.ts";
 import { createCanonicalWebMatchJobsService } from "../../src/web-match-jobs-adapter.ts";
 import {
+  PRACTICE_LIMITS,
+  PRACTICE_META_FILE,
+  PRACTICE_LOG_FILE,
+  PRACTICE_RECORD_SCHEMA,
+  PRACTICE_STORE_MAX_RECORDS,
+} from "../../src/practice-store.ts";
+import {
   WEB_MATCH_API_REQUEST_HEADER,
   WEB_MATCH_API_REQUEST_VALUE,
   WEB_MATCH_API_MAX_BODY_BYTES,
@@ -176,7 +183,7 @@ function practiceDir(storeDir: string): string {
   return path.join(storeDir, ".practice");
 }
 
-function practiceRecordFiles(storeDir: string): string[] {
+function practiceEntryNames(storeDir: string): string[] {
   const dir = practiceDir(storeDir);
   if (!existsSync(dir)) {
     return [];
@@ -184,20 +191,67 @@ function practiceRecordFiles(storeDir: string): string[] {
   return readdirSync(dir).filter((name) => !name.startsWith(".")).sort();
 }
 
-function readPracticeRecordFromStore(
+function readPracticeMeta(
   storeDir: string,
   id: string,
 ): Record<string, unknown> {
   return JSON.parse(
-    readFileSync(path.join(practiceDir(storeDir), `${id}.json`), "utf8"),
+    readFileSync(path.join(practiceDir(storeDir), id, PRACTICE_META_FILE), "utf8"),
   ) as Record<string, unknown>;
+}
+
+function readPracticeLog(storeDir: string, id: string): string {
+  return readFileSync(
+    path.join(practiceDir(storeDir), id, PRACTICE_LOG_FILE),
+    "utf8",
+  );
 }
 
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-test("POST /api/practice saves one write-once completed record, exposes it through History projection, and reuses export/scorecard", async (t) => {
+function writeSyntheticPracticeDirectory(
+  dirPath: string,
+  id: string,
+  options: {
+    readonly logBytes: number;
+    readonly logContent?: string;
+    readonly maxRounds?: number;
+  },
+): void {
+  const rules = practiceRules();
+  const recordDir = path.join(dirPath, id);
+  mkdirSync(recordDir, { mode: 0o700 });
+  chmodSync(recordDir, 0o700);
+  const maxRounds = options.maxRounds ?? rules.maxRounds;
+  const content = options.logContent ?? "x".repeat(options.logBytes);
+  const actualBytes = Buffer.byteLength(content, "utf8");
+  writeFileSync(path.join(recordDir, PRACTICE_LOG_FILE), content, { mode: 0o600 });
+  const meta = {
+    schema: PRACTICE_RECORD_SCHEMA,
+    id,
+    source: "offline-practice",
+    seed: 42,
+    playerCount: 4,
+    rules,
+    rulesetHash: sha256(canonicalJson(rules)),
+    rawLogHash: sha256(content),
+    rawLogBytes: actualBytes,
+    committedRounds: 1,
+    maxRounds,
+    ranking: ["p1", "p2", "p3", "p4"],
+    teamRanking: null,
+    finalStateHash: "0".repeat(64),
+  };
+  writeFileSync(
+    path.join(recordDir, PRACTICE_META_FILE),
+    canonicalJson(meta),
+    { mode: 0o600 },
+  );
+}
+
+test("POST /api/practice saves a private complete meta+log directory, exposes History projection, and reuses export/scorecard", async (t) => {
   await withTempDir(async (dir) => {
     const storeDir = path.join(dir, "matches");
     const server = await startPracticeServer(t, dir, storeDir);
@@ -234,16 +288,25 @@ test("POST /api/practice saves one write-once completed record, exposes it throu
       assert.equal(match.exportAvailable, true);
 
       assert.equal(fetchCalls, 0);
-      assert.deepEqual(practiceRecordFiles(storeDir), [`${match.id}.json`]);
-      const record = readPracticeRecordFromStore(storeDir, match.id);
-      assert.deepEqual(Object.keys(record).sort(), [
+      assert.deepEqual(practiceEntryNames(storeDir), [match.id]);
+      const recordDir = path.join(practiceDir(storeDir), match.id);
+      assert.equal(lstatSync(recordDir).mode & 0o077, 0);
+      assert.deepEqual(readdirSync(recordDir).sort(), [
+        PRACTICE_LOG_FILE,
+        PRACTICE_META_FILE,
+      ]);
+      for (const file of [PRACTICE_LOG_FILE, PRACTICE_META_FILE]) {
+        assert.equal(lstatSync(path.join(recordDir, file)).mode & 0o077, 0);
+      }
+      const meta = readPracticeMeta(storeDir, match.id);
+      assert.deepEqual(Object.keys(meta).sort(), [
         "committedRounds",
         "finalStateHash",
         "id",
         "maxRounds",
         "playerCount",
         "ranking",
-        "rawLog",
+        "rawLogBytes",
         "rawLogHash",
         "rules",
         "rulesetHash",
@@ -252,27 +315,29 @@ test("POST /api/practice saves one write-once completed record, exposes it throu
         "source",
         "teamRanking",
       ]);
-      assert.equal(record.schema, "ai-arena-practice-record/1");
-      assert.equal(record.id, match.id);
-      assert.equal(record.source, "offline-practice");
-      assert.equal(record.seed, 42);
-      assert.equal(record.playerCount, 4);
-      assert.deepEqual(record.rules, rules);
-      assert.equal(record.rulesetHash, sha256(canonicalJson(rules)));
-      assert.equal(record.rawLog, expectedRawLog);
-      assert.equal(record.rawLogHash, sha256(expectedRawLog));
-      assert.equal(record.committedRounds, 3);
-      assert.equal(record.maxRounds, 3);
+      assert.equal(meta.schema, PRACTICE_RECORD_SCHEMA);
+      assert.equal(meta.id, match.id);
+      assert.equal(meta.source, "offline-practice");
+      assert.equal(meta.seed, 42);
+      assert.equal(meta.playerCount, 4);
+      assert.deepEqual(meta.rules, rules);
+      assert.equal(meta.rulesetHash, sha256(canonicalJson(rules)));
+      assert.equal(meta.rawLogBytes, Buffer.byteLength(expectedRawLog, "utf8"));
+      assert.equal(meta.rawLogHash, sha256(expectedRawLog));
+      assert.equal(meta.committedRounds, 3);
+      assert.equal(meta.maxRounds, 3);
       const replay = simulate(42, 4, rules);
-      assert.deepEqual(record.ranking, replay.ranking);
-      assert.equal(record.teamRanking, null);
+      assert.deepEqual(meta.ranking, replay.ranking);
+      assert.equal(meta.teamRanking, null);
       assert.equal(
-        record.finalStateHash,
+        meta.finalStateHash,
         sha256(canonicalJson(replay.finalState)),
       );
+      assert.equal(readPracticeLog(storeDir, match.id), expectedRawLog);
 
-      const recordText = JSON.stringify(record);
+      const metaText = JSON.stringify(meta);
       for (const forbidden of [
+        "rawLog\":",
         "budget",
         "reservations",
         "requestsReserved",
@@ -284,19 +349,10 @@ test("POST /api/practice saves one write-once completed record, exposes it throu
         "model",
         "openai",
       ]) {
-        assert.equal(recordText.includes(forbidden), false, forbidden);
+        assert.equal(metaText.includes(forbidden), false, forbidden);
       }
-      const rootEntries = readdirSync(storeDir).sort();
-      assert.deepEqual(rootEntries, [".practice"]);
-      const practiceMode = lstatSync(practiceDir(storeDir)).mode & 0o777;
-      assert.equal(practiceMode & 0o077, 0);
+      assert.deepEqual(readdirSync(storeDir).sort(), [".practice"]);
       assert.equal(existsSync(path.join(storeDir, match.id)), false);
-      const practiceEntries = readdirSync(practiceDir(storeDir));
-      assert.deepEqual(practiceEntries, [`${match.id}.json`]);
-      const recordMode =
-        lstatSync(path.join(practiceDir(storeDir), `${match.id}.json`))
-          .mode & 0o777;
-      assert.equal(recordMode & 0o077, 0);
       assert.equal(
         listMatchJobs(openMatchStore(storeDir, { create: false })).length,
         0,
@@ -312,10 +368,7 @@ test("POST /api/practice saves one write-once completed record, exposes it throu
       assert.equal(listText.includes("rawLog"), false);
       assert.equal(listText.includes("rulesetHash"), false);
 
-      const get = await rawRequest(
-        server.port,
-        `/api/matches/${match.id}`,
-      );
+      const get = await rawRequest(server.port, `/api/matches/${match.id}`);
       assert.equal(get.status, 200);
       assert.deepEqual(jsonBody(get).match, match);
 
@@ -360,13 +413,6 @@ test("POST /api/practice saves one write-once completed record, exposes it throu
           action === "pause" ? "match_invalid_state" : "match_completed",
         );
       }
-      assert.equal(
-        readFileSync(
-          path.join(practiceDir(storeDir), `${match.id}.json`),
-          "utf8",
-        ),
-        canonicalJson(record),
-      );
 
       const second = await rawRequest(server.port, "/api/practice", {
         method: "POST",
@@ -376,10 +422,7 @@ test("POST /api/practice saves one write-once completed record, exposes it throu
       assert.equal(second.status, 201);
       const secondMatch = jsonBody(second).match as unknown as PublicMatchJob;
       assert.notEqual(secondMatch.id, match.id);
-      assert.equal(
-        readPracticeRecordFromStore(storeDir, secondMatch.id).rawLog,
-        expectedRawLog,
-      );
+      assert.equal(readPracticeLog(storeDir, secondMatch.id), expectedRawLog);
       assert.equal(fetchCalls, 0);
     } finally {
       globalThis.fetch = originalFetch;
@@ -387,11 +430,12 @@ test("POST /api/practice saves one write-once completed record, exposes it throu
   });
 });
 
-test("practice request rejects hostile/bounded inputs and publishes no partial record", async (t) => {
+test("practice request rejects hostile settings/compute caps and keeps hidden temp records invisible", async (t) => {
   await withTempDir(async (dir) => {
     const storeDir = path.join(dir, "matches");
     const server = await startPracticeServer(t, dir, storeDir);
     const valid = practiceRequest();
+    const baseRules = practiceRules();
 
     const post = (body: unknown, headers = securePostHeaders(server.port)) =>
       rawRequest(server.port, "/api/practice", {
@@ -439,7 +483,6 @@ test("practice request rejects hostile/bounded inputs and publishes no partial r
     );
     assert.equal(tooLarge.status, 413);
 
-    const badRules = practiceRules();
     const invalidJson = await post("{not-json");
     assert.equal(invalidJson.status, 400);
     assert.equal(
@@ -467,14 +510,56 @@ test("practice request rejects hostile/bounded inputs and publishes no partial r
       { ...valid, playerCount: 2.5 },
       { ...valid, rules: null },
       { ...valid, rules: { unknownField: true } },
-      { ...valid, rules: { ...badRules, maxRounds: 0 } },
-      { ...valid, rules: { ...badRules, maxRounds: 1001 } },
-      { ...valid, rules: { ...badRules, boardSize: 2 } },
-      { ...valid, rules: { ...badRules, rulesVersion: "legacy-wrong" } },
-      { ...valid, rules: { ...badRules, shield: {} } },
-      { ...valid, rules: { ...badRules, ultimate: {} } },
-      { ...valid, rules: { ...badRules, gameMode: "fixed-teams", players: { min: 2, max: 2, teams: ["red", "blue"] } } },
-      { ...valid, playerCount: 2, rules: { ...badRules, players: { min: 3, max: 4 } } },
+      { ...valid, rules: { ...baseRules, maxRounds: 0 } },
+      { ...valid, rules: { ...baseRules, maxRounds: 61 } },
+      { ...valid, rules: { ...baseRules, maxRounds: 1001 } },
+      { ...valid, rules: { ...baseRules, boardSize: 2 } },
+      { ...valid, rules: { ...baseRules, boardSize: 20 } },
+      { ...valid, rules: { ...baseRules, boardSize: 101 } },
+      { ...valid, rules: { ...baseRules, rulesVersion: "legacy-wrong" } },
+      { ...valid, rules: { ...baseRules, shield: {} } },
+      { ...valid, rules: { ...baseRules, ultimate: {} } },
+      {
+        ...valid,
+        rules: {
+          ...baseRules,
+          map: {
+            ...baseRules.map,
+            minSpawnDistance: PRACTICE_LIMITS.maxMinSpawnDistance + 1,
+          },
+        },
+      },
+      {
+        ...valid,
+        rules: {
+          ...baseRules,
+          map: { ...baseRules.map, minSpawnDistance: 1_000_000_000 },
+        },
+      },
+      {
+        ...valid,
+        rules: {
+          ...baseRules,
+          map: {
+            ...baseRules.map,
+            maxLayoutAttempts: PRACTICE_LIMITS.maxLayoutAttempts + 1,
+          },
+        },
+      },
+      {
+        ...valid,
+        rules: {
+          ...baseRules,
+          map: { ...baseRules.map, maxLayoutAttempts: 1_000_000_000 },
+        },
+      },
+      // Raw public rule patches are normalized then capped too.
+      { ...valid, rules: { boardSize: 20 } },
+      { ...valid, rules: { maxRounds: 61 } },
+      { ...valid, rules: { map: { minSpawnDistance: 1_000_000 } } },
+      { ...valid, rules: { map: { maxLayoutAttempts: 1_000_000 } } },
+      { ...valid, rules: { ...baseRules, gameMode: "fixed-teams", players: { min: 2, max: 2, teams: ["red", "blue"] } } },
+      { ...valid, playerCount: 2, rules: { ...baseRules, players: { min: 3, max: 4 } } },
     ];
     for (const body of invalidBodies) {
       const response = await post(body);
@@ -488,11 +573,14 @@ test("practice request rejects hostile/bounded inputs and publishes no partial r
     }
     assert.equal(existsSync(storeDir), false);
 
-    // A hidden interrupted temp file is never exposed as a partial record.
+    // Hidden interrupted staging directories/files are never exposed.
     mkdirSync(practiceDir(storeDir), { recursive: true, mode: 0o700 });
     chmodSync(practiceDir(storeDir), 0o700);
+    mkdirSync(path.join(practiceDir(storeDir), ".practice_partial.tmp-test"), {
+      mode: 0o700,
+    });
     writeFileSync(
-      path.join(practiceDir(storeDir), ".practice_partial.tmp-test"),
+      path.join(practiceDir(storeDir), ".practice_partial.tmp-test", "meta.json"),
       "{partial",
       { mode: 0o600 },
     );
@@ -503,7 +591,7 @@ test("practice request rejects hostile/bounded inputs and publishes no partial r
     const ok = await post(valid);
     assert.equal(ok.status, 201);
     const id = (jsonBody(ok).match as unknown as PublicMatchJob).id;
-    assert.deepEqual(practiceRecordFiles(storeDir), [`${id}.json`]);
+    assert.deepEqual(practiceEntryNames(storeDir), [id]);
     const afterList = await rawRequest(server.port, "/api/matches");
     assert.equal(afterList.status, 200);
     const matches = jsonBody(afterList).matches as Array<Record<string, unknown>>;
@@ -513,22 +601,37 @@ test("practice request rejects hostile/bounded inputs and publishes no partial r
       true,
     );
 
-    // A tampered record or symlinked practice directory fails closed.
-    const recordPath = path.join(practiceDir(storeDir), `${id}.json`);
-    const tampered = JSON.parse(readFileSync(recordPath, "utf8")) as Record<string, unknown>;
-    tampered.rawLog = `${String(tampered.rawLog)} `;
-    writeFileSync(recordPath, canonicalJson(tampered), { mode: 0o600 });
+    // Same-size payload tampering: list reads only bounded metadata and stays
+    // fast/valid; Watch/Export/Scorecard verify the full payload and fail closed.
+    const logPath = path.join(practiceDir(storeDir), id, PRACTICE_LOG_FILE);
+    const originalLog = readFileSync(logPath, "utf8");
+    const tamperedSameSize = `[${originalLog.slice(1)}`;
+    writeFileSync(logPath, tamperedSameSize, { mode: 0o600 });
+    assert.equal(
+      Buffer.byteLength(tamperedSameSize, "utf8"),
+      Buffer.byteLength(originalLog, "utf8"),
+    );
+    const metadataOnlyList = await rawRequest(server.port, "/api/matches");
+    assert.equal(metadataOnlyList.status, 200);
+    const corruptExport = await rawRequest(
+      server.port,
+      `/api/matches/${id}/export`,
+    );
+    assert.equal(corruptExport.status, 409);
+    const corruptScorecard = await rawRequest(
+      server.port,
+      `/api/matches/${id}/scorecard`,
+    );
+    assert.equal(corruptScorecard.status, 409);
+
+    // Size mismatch fails closed on metadata list too.
+    writeFileSync(logPath, `${originalLog} `, { mode: 0o600 });
     const corruptList = await rawRequest(server.port, "/api/matches");
     assert.equal(corruptList.status, 409);
     assert.equal(
       (jsonBody(corruptList).error as Record<string, unknown>).code,
       "match_corrupted",
     );
-    const corruptExport = await rawRequest(
-      server.port,
-      `/api/matches/${id}/export`,
-    );
-    assert.equal(corruptExport.status, 409);
   });
 
   await withTempDir(async (dir) => {
@@ -549,6 +652,124 @@ test("practice request rejects hostile/bounded inputs and publishes no partial r
     assert.deepEqual(readdirSync(outside), []);
     const list = await rawRequest(server.port, "/api/matches");
     assert.equal(list.status, 503);
+  });
+});
+
+test("list handles many large records without reading their payloads while write cap rejects new records without hiding existing history", async (t) => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "matches");
+    const pdir = practiceDir(storeDir);
+    mkdirSync(pdir, { recursive: true, mode: 0o700 });
+    chmodSync(pdir, 0o700);
+
+    // Large invalid payload files with matching metadata sizes/hashes: list
+    // must not read or parse them; only Watch/Export path does.
+    const largeIds: string[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      const id = `practice_${index.toString(16).padStart(24, "0")}`;
+      largeIds.push(id);
+      writeSyntheticPracticeDirectory(pdir, id, {
+        logBytes: 512 * 1024,
+        logContent: `not-a-log-${index}-${"x".repeat(512 * 1024 - 20)}`,
+      });
+    }
+    const server = await startPracticeServer(t, dir, storeDir);
+    const largeList = await rawRequest(server.port, "/api/matches");
+    assert.equal(largeList.status, 200);
+    const largeMatches = jsonBody(largeList).matches as TranscriptEntry[];
+    assert.deepEqual(
+      largeMatches.map((entry) => entry.id).sort(),
+      largeIds.slice().sort(),
+    );
+    const rejectedOpen = await rawRequest(
+      server.port,
+      `/api/matches/${largeIds[0]}/export`,
+    );
+    assert.equal(rejectedOpen.status, 409);
+
+    // Fill to the write cap with valid-metadata tiny records; list must still
+    // expose all existing history (no history break) while new POST is rejected
+    // at write before simulation.
+    const existing = new Set(largeIds);
+    while (existing.size < PRACTICE_STORE_MAX_RECORDS) {
+      const id = `practice_${existing.size.toString(16).padStart(24, "0")}`;
+      existing.add(id);
+      writeSyntheticPracticeDirectory(pdir, id, { logBytes: 1, logContent: "x" });
+    }
+    const fullList = await rawRequest(server.port, "/api/matches");
+    assert.equal(fullList.status, 200);
+    assert.equal(
+      (jsonBody(fullList).matches as TranscriptEntry[]).length,
+      PRACTICE_STORE_MAX_RECORDS,
+    );
+    const fullPost = await rawRequest(server.port, "/api/practice", {
+      method: "POST",
+      headers: securePostHeaders(server.port),
+      body: JSON.stringify(practiceRequest()),
+    });
+    assert.equal(fullPost.status, 409);
+    assert.equal(
+      (jsonBody(fullPost).error as Record<string, unknown>).code,
+      "practice_store_full",
+    );
+    assert.equal(practiceEntryNames(storeDir).length, PRACTICE_STORE_MAX_RECORDS);
+  });
+});
+
+test("legacy single-file practice records remain listable and fully verified on open without full read during list", async (t) => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "matches");
+    const pdir = practiceDir(storeDir);
+    mkdirSync(pdir, { recursive: true, mode: 0o700 });
+    chmodSync(pdir, 0o700);
+    const rules = practiceRules();
+    const simulation = simulate(42, 4, rules);
+    const rawLog = canonicalJsonl(createGameLog(simulation));
+    const id = "practice_abcdefabcdefabcdefabcdef";
+    const legacy = {
+      schema: "ai-arena-practice-record/1",
+      id,
+      source: "offline-practice",
+      seed: 42,
+      playerCount: 4,
+      rules,
+      rulesetHash: sha256(canonicalJson(rules)),
+      rawLog,
+      rawLogHash: sha256(rawLog),
+      committedRounds: simulation.rounds.length,
+      maxRounds: rules.maxRounds,
+      ranking: simulation.ranking,
+      teamRanking: null,
+      finalStateHash: sha256(canonicalJson(simulation.finalState)),
+    };
+    writeFileSync(path.join(pdir, `${id}.json`), canonicalJson(legacy), {
+      mode: 0o600,
+    });
+    const server = await startPracticeServer(t, dir, storeDir);
+    const list = await rawRequest(server.port, "/api/matches");
+    assert.equal(list.status, 200);
+    const matches = jsonBody(list).matches as TranscriptEntry[];
+    assert.deepEqual(matches.map((entry) => entry.id), [id]);
+    assert.equal(matches[0].phase, "completed");
+    assert.equal(matches[0].settledRounds, simulation.rounds.length);
+    const exported = await rawRequest(
+      server.port,
+      `/api/matches/${id}/export`,
+    );
+    assert.equal(exported.status, 200);
+    assert.equal(
+      exported.body.toString("utf8"),
+      exportViewerLog(rawLog, { knownDriverKind: "script" }).json,
+    );
+    const scorecard = await rawRequest(
+      server.port,
+      `/api/matches/${id}/scorecard`,
+    );
+    assert.equal(scorecard.status, 200);
+    assert.deepEqual(
+      jsonBody(scorecard),
+      buildMatchScorecard(rawLog) as unknown as Record<string, unknown>,
+    );
   });
 });
 
@@ -579,8 +800,6 @@ test("legacy completed match records in matches remain readable alongside saved 
     assert.equal(completed.outcome, "completed");
     assert.ok(completed.logBytes !== null);
 
-    // Downgrade the existing compatible fake record to the legacy /1 shape
-    // already present in adopted stores.
     const manifestPath = path.join(storeDir, job.id, "manifest.json");
     const snapshotPath = path.join(storeDir, job.id, "snapshot.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
@@ -604,8 +823,11 @@ test("legacy completed match records in matches remain readable alongside saved 
     const practiceMatch = jsonBody(practiceResponse).match as unknown as PublicMatchJob;
     const list = await rawRequest(server.port, "/api/matches");
     assert.equal(list.status, 200);
-    const matches = jsonBody(list).matches as Array<Record<string, unknown>>;
-    assert.deepEqual(matches.map((entry) => entry.id).sort(), [job.id, practiceMatch.id].sort());
+    const matches = jsonBody(list).matches as TranscriptEntry[];
+    assert.deepEqual(
+      matches.map((entry) => entry.id).sort(),
+      [job.id, practiceMatch.id].sort(),
+    );
 
     const legacyExport = await rawRequest(
       server.port,
@@ -635,11 +857,21 @@ test("legacy completed match records in matches remain readable alongside saved 
     assert.equal(practiceRead.driverKind, "script");
     assert.equal(
       practiceRead.rawLog,
-      canonicalJsonl(createGameLog(simulate(
-        practiceRequest().seed as number,
-        practiceRequest().playerCount as number,
-        practiceRequest().rules as ReturnType<typeof normalizeNewMatchRuleset>,
-      ))),
+      canonicalJsonl(
+        createGameLog(
+          simulate(
+            practiceRequest().seed as number,
+            practiceRequest().playerCount as number,
+            practiceRequest().rules as ReturnType<typeof normalizeNewMatchRuleset>,
+          ),
+        ),
+      ),
     );
   });
 });
+
+interface TranscriptEntry {
+  readonly id: string;
+  readonly phase: string;
+  readonly settledRounds: number;
+}

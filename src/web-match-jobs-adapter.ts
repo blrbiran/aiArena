@@ -17,6 +17,7 @@ import {
   readPracticeRecord,
   type NormalizedPracticeSettings,
   type PracticeRecord,
+  type PracticeRecordSummary,
 } from "./practice-store.ts";
 import { buildWebMatchTemplateCreateOptionsRaw } from "./web-match-template.ts";
 import {
@@ -81,6 +82,12 @@ function mapCanonicalError(error: unknown): WebMatchApiError {
         "practice_too_large",
         413,
         "Practice record exceeds storage limit",
+      );
+    case "practice_store_full":
+      return new WebMatchApiError(
+        "practice_store_full",
+        409,
+        "Practice history is full",
       );
     case "too_many_records":
       return new WebMatchApiError(
@@ -318,7 +325,9 @@ export function mapCanonicalJobViewToPublic(value: unknown): PublicMatchJob {
   };
 }
 
-function mapPracticeRecordToPublic(record: PracticeRecord): PublicMatchJob {
+function mapPracticeRecordToPublic(
+  record: PracticeRecordSummary,
+): PublicMatchJob {
   return {
     id: record.id,
     templateId: null,
@@ -391,7 +400,7 @@ export function createCanonicalWebMatchJobsService(
         throw error;
       }
       let views: readonly unknown[];
-      let practiceRecords: readonly PracticeRecord[];
+      let practiceRecords: readonly PracticeRecordSummary[];
       try {
         views = listMatchJobs(store);
         practiceRecords = listPracticeRecords(store);
