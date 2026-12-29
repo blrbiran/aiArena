@@ -22,6 +22,12 @@ export const MATCH_SCORECARD_SCHEMA_VERSION = 1;
 export const MATCH_SCORECARD_SCORE_METHOD = "pairwise-wins-ties-losses/1";
 export const MATCH_SCORECARD_SCORE_FORMULA =
   "100 * pairwisePoints / opponents";
+export const UNRESOLVED_FAILURE_DECISION_REASON_CODE =
+  "explicit_unresolved_failure_decision";
+export const UNRESOLVED_FAILURE_ABSTAIN_REASONS = Object.freeze([
+  "no_response",
+  "deadline",
+] as const);
 
 export interface RawMetric {
   readonly numerator: number;
@@ -785,6 +791,10 @@ export function buildMatchScorecard(rawLog: string): MatchScorecard {
   );
   const allAbstained =
     decisions.decisionOpportunities > 0 && decisions.actionDecisions === 0;
+  const unresolvedFailureDecisions = UNRESOLVED_FAILURE_ABSTAIN_REASONS.reduce(
+    (sum, reason) => sum + (decisions.abstainReasons[reason] ?? 0),
+    0,
+  );
 
   const unscoredReasonList: UnscoredReason[] = [];
   if (decisions.decisionOpportunities === 0) {
@@ -811,6 +821,15 @@ export function buildMatchScorecard(rawLog: string): MatchScorecard {
       Object.freeze({
         code: "all_abstained",
         message: "all decision opportunities were abstained; no valid match score",
+      }),
+    );
+  }
+  if (unresolvedFailureDecisions > 0) {
+    unscoredReasonList.push(
+      Object.freeze({
+        code: UNRESOLVED_FAILURE_DECISION_REASON_CODE,
+        message:
+          "explicit unresolved failure decision(s) present (no_response/deadline); conservative policy keeps official rank, coverage and pairwise records but withholds score until a future trusted per-seat cause is supplied",
       }),
     );
   }

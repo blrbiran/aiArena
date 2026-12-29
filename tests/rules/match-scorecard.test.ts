@@ -632,6 +632,146 @@ test("reloading opportunities and compliance are exposed as raw numerators/denom
   });
 });
 
+test("partial explicit no_response/deadline failures preserve rank, coverage and pairwise but withhold score", () => {
+  const partialRaw = (reason: AbstainDecisionReason): string =>
+    buildVerifiedLog({
+      seed: 42,
+      playerCount: 4,
+      rules: openSevenRules({
+        maxRounds: 1,
+        energy: { starting: 0, max: 2 },
+      }),
+      schema: GAME_LOG_SCHEMA_V2,
+      rounds: [
+        {
+          decisions: [
+            fire("p1", 4, 5),
+            abstain("p2", reason),
+            wait("p3"),
+            wait("p4"),
+          ],
+        },
+      ],
+    });
+  for (const reason of ["no_response", "deadline"] as const) {
+    const raw = partialRaw(reason);
+    const report = replayGameLog(raw);
+    const card = buildMatchScorecard(raw);
+    assert.equal(card.scored, false);
+    assert.equal(card.scoreStatus, "unscored");
+    assert.deepEqual(
+      card.unscoredReasons.map((entry) => entry.code),
+      ["explicit_unresolved_failure_decision"],
+    );
+    assert.match(
+      card.unscoredReasons[0].message,
+      /no_response|deadline|unresolved|conservative/i,
+    );
+    assert.deepEqual(card.officialRanking, report.ranking);
+    assert.equal(card.coverage.decisionOpportunities, 4);
+    assert.equal(card.coverage.matchedDecisionRecords, 4);
+    assert.equal(card.coverage.missingDecisionRecords, 0);
+    assert.equal(card.coverage.actionDecisions, 3);
+    assert.equal(card.coverage.explicitAbstainDecisions, 1);
+    assert.deepEqual(card.coverage.decisionCoverage, {
+      numerator: 4,
+      denominator: 4,
+    });
+    assert.deepEqual(card.coverage.actionCoverage, {
+      numerator: 3,
+      denominator: 4,
+    });
+    assert.deepEqual(card.coverage.abstainReasons, { [reason]: 1 });
+    // Rank and pairwise records remain intact and usable for inspection.
+    assert.equal(card.participants.length, 4);
+    assert.deepEqual(
+      card.participants.map((participant) => participant.id),
+      report.ranking,
+    );
+    assert.deepEqual(
+      card.participants.map((participant) => participant.officialRank),
+      [1, 2, 3, 4],
+    );
+    const p1 = card.participants.find((participant) => participant.id === "p1")!;
+    const p2 = card.participants.find((participant) => participant.id === "p2")!;
+    const p3 = card.participants.find((participant) => participant.id === "p3")!;
+    assert.equal(p1.pairwise.wins, 3);
+    assert.equal(p3.pairwise.losses, 3);
+    assert.equal(p2.pairwise.opponents, 3);
+    for (const participant of card.participants) {
+      assert.equal(participant.score, null);
+      assert.equal(participant.scoreDisplay, null);
+    }
+    // The failed line is not counted as a normal action decision.
+    assert.deepEqual(p1.metrics.legalActions, { numerator: 1, denominator: 1 });
+    assert.deepEqual(p2.metrics.legalActions, { numerator: 0, denominator: 1 });
+    assert.deepEqual(p3.metrics.legalActions, { numerator: 1, denominator: 1 });
+  }
+
+  const completeRaw = buildVerifiedLog({
+    seed: 42,
+    playerCount: 4,
+    rules: openSevenRules({
+      maxRounds: 1,
+      energy: { starting: 0, max: 2 },
+    }),
+    schema: GAME_LOG_SCHEMA_V2,
+    rounds: [
+      {
+        decisions: [
+          fire("p1", 4, 5),
+          wait("p2"),
+          wait("p3"),
+          wait("p4"),
+        ],
+      },
+    ],
+  });
+  const complete = buildMatchScorecard(completeRaw);
+  assert.equal(complete.scored, true);
+  assert.equal(complete.scoreStatus, "scored");
+  assert.deepEqual(complete.unscoredReasons, []);
+  assert.equal(
+    complete.participants.find((participant) => participant.id === "p1")!.score,
+    100,
+  );
+  assert.equal(
+    complete.participants.find((participant) => participant.id === "p3")!.score,
+    0,
+  );
+  for (const participant of complete.participants) {
+    assert.notEqual(participant.score, null);
+  }
+});
+
+test("malformed_decision_reply alone is action-level, not the unresolved-failure policy", () => {
+  const raw = buildVerifiedLog({
+    seed: 42,
+    playerCount: 4,
+    rules: openSevenRules({ maxRounds: 1 }),
+    schema: GAME_LOG_SCHEMA_V2,
+    rounds: [
+      {
+        decisions: [
+          fire("p1", 4, 5),
+          abstain("p2", "malformed_decision_reply"),
+          wait("p3"),
+          wait("p4"),
+        ],
+      },
+    ],
+  });
+  const card = buildMatchScorecard(raw);
+  assert.equal(card.scored, true);
+  assert.deepEqual(card.unscoredReasons, []);
+  assert.deepEqual(card.coverage.abstainReasons, { malformed_decision_reply: 1 });
+  assert.equal(
+    card.participants.find((participant) => participant.id === "p2")!.metrics
+      .legalActions.numerator,
+    0,
+  );
+});
+
 test("all-abstained, zero-valid-action, and incomplete-decision matches are unscored with reasons, coverage, and raw metrics", () => {
   const allAbstainedRules = openSevenRules({ maxRounds: 1 });
   const allAbstainedRaw = buildVerifiedLog({
@@ -656,7 +796,7 @@ test("all-abstained, zero-valid-action, and incomplete-decision matches are unsc
   assert.equal(allAbstained.scoreStatus, "unscored");
   assert.deepEqual(
     allAbstained.unscoredReasons.map((reason) => reason.code),
-    ["all_abstained"],
+    ["all_abstained", "explicit_unresolved_failure_decision"],
   );
   assert.match(allAbstained.unscoredReasons[0].message, /all.*abstain/i);
   assert.equal(allAbstained.coverage.decisionOpportunities, 4);

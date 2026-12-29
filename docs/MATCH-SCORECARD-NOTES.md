@@ -1,11 +1,25 @@
 # Match scorecard notes (`ai-arena-match-scorecard/1`)
 
 This is the design note for the pure offline helper
-`buildMatchScorecard(rawLog)` in `src/match-scorecard.ts`. It verifies the
-canonical JSONL with the existing `replayGameLog(rawLog)` and returns a frozen,
-deterministic scorecard document. It performs no model/network/file I/O and
-does not expose raw decision reasons, raw response bodies, provider addresses,
-or credentials.
+`buildMatchScorecard(rawLog)` in `src/match-scorecard.ts` and the offline
+command `node scripts/score-match.ts <completed.jsonl>`. The helper verifies
+the canonical JSONL with the existing `replayGameLog(rawLog)` and returns a
+frozen, deterministic scorecard document. It performs no model/network/file
+I/O and does not expose raw decision reasons, raw response bodies, provider
+addresses, or credentials.
+
+## Offline command
+
+`node scripts/score-match.ts <completed.jsonl>` reuses
+`readViewerExportInputFile` from `src/viewer-export.ts` for a bounded,
+single-fd, non-following regular-file read (same 4 MiB input bound; symlinks,
+directories, FIFOs/devices/sockets, unreadable and oversized files rejected
+without blocking or path echoes). On success it prints only the versioned
+scorecard JSON (`schema: "ai-arena-match-scorecard/1"`) to stdout and exits
+0. All failures write one static error line to stderr and nothing to stdout:
+exit 1 for input/read/verification/score failures and exit 2 for wrong
+argument count. Errors never echo input content, file paths, prompts, secrets
+or provider identities. `src/cli.ts` is intentionally untouched.
 
 ## Scoring
 
@@ -71,11 +85,23 @@ metrics and coverage remain exposed:
   were illegal) and not an all-abstained match.
 - `all_abstained`: decision opportunities exist and no action decision was
   recorded; explicit static abstain reasons and missing records are counted.
+  When such a log also contains explicit `no_response`/`deadline` decisions,
+  `explicit_unresolved_failure_decision` is reported in addition.
 - `incomplete_decision_data_unknown_attribution`: expected alive decision
   opportunities are missing decision records (unknown attribution) or
   unexpected records exist. Coverage reports matched/missing/unexpected
   counts, decision and action coverage fractions, and static abstain-reason
   counts.
+- `explicit_unresolved_failure_decision`: any explicit v2 abstain decision
+  with static reason `no_response` or `deadline`. Under the conservative
+  partial-failure policy, official rank, coverage and pairwise records remain
+  exposed/intact, but every `score`/`scoreDisplay` is `null` and the match is
+  unscored. The failed line is not counted as a normal action decision or a
+  legal action (it is counted only in explicit-abstain/abstain-reason coverage
+  and as an opportunity denominator), and it is not attributed as a bad model
+  or provider failure. A future trusted per-seat cause is not implemented or
+  inferred. `malformed_decision_reply` is an action-level failure and does not
+  by itself invoke this unresolved-failure policy.
 - `no_decision_opportunities` / `no_opponents`: degenerate fixtures.
 
 ## Metrics not computed from existing verified data
@@ -85,8 +111,9 @@ These are intentionally omitted (not fabricated, not zero-filled):
 - **HTTP/service failure attribution, timeouts, latency, token/cost usage**:
   the verified game log has no per-seat HTTP status, provider identity,
   latency, token, or cost fields. A single CLI status cannot be attributed to
-  a seat, and `no_response` is a static action abstain code, not service
-  failure proof.
+  a seat, and `no_response`/`deadline` are static action abstain codes, not
+  service-failure proof. They trigger the conservative unscored policy above,
+  not a guessed per-seat cause.
 - **Reply parse-failure/retry counts**: the log stores materialized actions
   or static abstain decisions, not malformed raw responses or retry counts;
   `malformed_decision_reply` is reported only as a static abstain reason.
