@@ -1,7 +1,11 @@
 import type { Decision } from "./actions.ts";
 import { buildDecisionContext } from "./decision-context.ts";
 import type { PriorSettledRoundInput } from "./decision-context.ts";
-import { parseDecisionReply } from "./decision-reply.ts";
+import { isActionEnabledByRules } from "./actions.ts";
+import {
+  MALFORMED_DECISION_REPLY,
+  parseDecisionReply,
+} from "./decision-reply.ts";
 import { resolveRound } from "./engine.ts";
 import { ABSTAIN_DECISION_REASONS } from "./events.ts";
 import type { Observation } from "./observation.ts";
@@ -10,7 +14,7 @@ import {
   isConfiguredResumeHookError,
   runSyncResumeHook,
 } from "./resume-hooks.ts";
-import type { Action, GameEvent, State } from "./types.ts";
+import type { Action, GameEvent, Ruleset, State } from "./types.ts";
 
 export const DEFAULT_ROUND_DEADLINE_MS = 5_000;
 export const ABSTAIN_REASON_NO_RESPONSE = "no_response";
@@ -127,6 +131,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function validatePendingRecord(
   actorId: string,
   value: unknown,
+  rules: Ruleset,
 ): ModelDecisionRecord {
   if (!isPlainRecord(value)) {
     throw new Error(`pending decision for ${actorId} must be a plain object`);
@@ -197,6 +202,11 @@ function validatePendingRecord(
   if (!parsed.ok || parsed.reason !== value.reason) {
     throw new Error(`pending decision is not a normalized valid action for ${actorId}`);
   }
+  if (!isActionEnabledByRules(rules, parsed.action.type)) {
+    throw new Error(
+      `pending decision action type ${parsed.action.type} is not enabled by rules for ${actorId}`,
+    );
+  }
   return Object.freeze({
     actorId,
     action: Object.freeze(parsed.action),
@@ -232,7 +242,7 @@ export function validatePendingModelDecisions(
     }
     entries.push([
       actorId,
-      validatePendingRecord(actorId, pendingDecisions[actorId]),
+      validatePendingRecord(actorId, pendingDecisions[actorId], state.rules),
     ]);
   }
   return Object.freeze(Object.fromEntries(entries));
@@ -241,6 +251,7 @@ export function validatePendingModelDecisions(
 function recordForOutcome(
   actorId: string,
   outcome: RawOutcome,
+  rules: Ruleset,
 ): ModelDecisionRecord {
   if (outcome.kind === "timeout") {
     return abstainRecord(actorId, ABSTAIN_REASON_DEADLINE);
@@ -258,6 +269,9 @@ function recordForOutcome(
   const parsed = parseDecisionReply(value);
   if (!parsed.ok) {
     return abstainRecord(actorId, parsed.code);
+  }
+  if (!isActionEnabledByRules(rules, parsed.action.type)) {
+    return abstainRecord(actorId, MALFORMED_DECISION_REPLY);
   }
   return Object.freeze({
     actorId,
@@ -338,7 +352,7 @@ export async function resolveModelRound(
         fatalError = outcome.error;
         throw outcome.error;
       }
-      const record = recordForOutcome(context.actorId, outcome);
+      const record = recordForOutcome(context.actorId, outcome, state.rules);
       if (input.onDecision !== undefined) {
         try {
           runSyncResumeHook("onDecision", () =>

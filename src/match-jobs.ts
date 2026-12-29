@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import { isActionEnabledByRules } from "./actions.ts";
+
 import {
   createFakeDecisionProvider,
   runConfiguredMatch,
@@ -348,6 +350,7 @@ function normalizeStoredDecision(
   value: unknown,
   expectedRound: number,
   playerCount: number,
+  rules: Ruleset,
 ): ModelDecisionRecord {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new MatchStoreError("invalid_state", "decision record must be an object", "decision");
@@ -407,6 +410,13 @@ function normalizeStoredDecision(
   });
   if (!parsed.ok || parsed.reason !== record.reason) {
     throw new MatchStoreError("invalid_state", "decision is not a parsed action plus public reason", "decision");
+  }
+  if (!isActionEnabledByRules(rules, parsed.action.type)) {
+    throw new MatchStoreError(
+      "invalid_state",
+      "decision action type is not enabled by rules",
+      "decision.action",
+    );
   }
   if (canonicalJson(parsed.action) !== canonicalJson(action)) {
     throw new MatchStoreError("invalid_state", "decision action is not normalized", "decision.action");
@@ -517,6 +527,7 @@ function parseLastRoundLoggedDecisions(
         },
         parsed.round,
         manifest.playerCount,
+        manifest.rules,
       );
       if (decisions.has(normalized.actorId)) {
         throw new MatchStoreError("invalid_state", "duplicate logged decision actor", "prefix");
@@ -532,6 +543,7 @@ function parseLastRoundLoggedDecisions(
         },
         parsed.round,
         manifest.playerCount,
+        manifest.rules,
       );
       if (decisions.has(normalized.actorId)) {
         throw new MatchStoreError("invalid_state", "duplicate logged decision actor", "prefix");
@@ -1091,6 +1103,7 @@ export async function runMatchJob(
             record,
             displayRound,
             manifest.playerCount,
+            manifest.rules,
           );
           const roundKey = String(displayRound);
           const existing = snapshot.decisionsByRound[roundKey]?.[normalized.actorId];

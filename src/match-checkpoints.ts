@@ -33,6 +33,7 @@ import {
   MIN_DEADLINE_MS,
   deriveConfiguredRuleset,
 } from "./configured-runner.ts";
+import { isActionEnabledByRules } from "./actions.ts";
 import { parseDecisionReply } from "./decision-reply.ts";
 import type { ModelDecisionRecord } from "./model-round.ts";
 import {
@@ -729,6 +730,7 @@ function validateDecisionRecord(
   value: unknown,
   expectedActorId: string,
   allowedActorIds: ReadonlySet<string>,
+  rules: Ruleset,
 ): ModelDecisionRecord {
   if (!isPlainObject(value)) {
     throw matchError("corrupted_record", "stored decision must be an object", "snapshot.decisionsByRound");
@@ -766,6 +768,13 @@ function validateDecisionRecord(
   const parsed = parseDecisionReply({ ...value.action, reason: value.reason });
   if (!parsed.ok || parsed.reason !== value.reason) {
     throw matchError("corrupted_record", "stored decision is not a parsed public action+reason", "snapshot.decisionsByRound");
+  }
+  if (!isActionEnabledByRules(rules, parsed.action.type)) {
+    throw matchError(
+      "corrupted_record",
+      "stored decision action type is not enabled by rules",
+      "snapshot.decisionsByRound",
+    );
   }
   try {
     if (canonicalJson(parsed.action) !== canonicalJson(value.action)) {
@@ -1008,7 +1017,12 @@ function validateSnapshot(
     }
     const validatedRound: Record<string, ModelDecisionRecord> = {};
     for (const [actorId, record] of Object.entries(roundDecisions)) {
-      validatedRound[actorId] = validateDecisionRecord(record, actorId, allowedActorIds);
+      validatedRound[actorId] = validateDecisionRecord(
+        record,
+        actorId,
+        allowedActorIds,
+        manifest.rules,
+      );
     }
     decisionsByRound[roundKey] = validatedRound;
   }

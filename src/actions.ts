@@ -35,6 +35,27 @@ export const ILLEGAL_PRECEDENCE: readonly IllegalReason[] = [
   "ultimate_cooldown",
 ];
 
+/**
+ * Single source of truth for which action types the recorded rules admit.
+ * Shield/ultimate are available only when their explicit opt-in rules exist.
+ */
+export function isActionEnabledByRules(
+  rules: Ruleset,
+  actionType: Action["type"],
+): boolean {
+  switch (actionType) {
+    case "move":
+    case "fire":
+    case "reload":
+    case "wait":
+      return true;
+    case "shield":
+      return rules.shield !== undefined;
+    case "ultimate":
+      return rules.ultimate !== undefined;
+  }
+}
+
 export type ActionValidation =
   | Readonly<{ status: "ok"; action: Action }>
   | Readonly<{ status: "illegal"; reason: IllegalReason; action: Action }>
