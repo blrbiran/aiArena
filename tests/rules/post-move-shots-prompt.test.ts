@@ -235,7 +235,7 @@ test("legacy FFA and fixed-team prompt bytes and versions stay unchanged", () =>
   });
   assert.equal(
     createHash("sha256").update(ffaPrompt).digest("hex"),
-    "4aa6f1b6dec8e55a066f173a41a074fb189f82826d283f805871b320c08cd4f1",
+    "d0fc91ef3d329fb110b3bedf76d8b7618eb46cd9b77ede3f5699c522c8a0c2b3",
   );
   assert.equal(
     ffaPrompt.includes(`PROMPT_VERSION: ${DECISION_PROMPT_VERSION}\n`),
@@ -255,7 +255,7 @@ test("legacy FFA and fixed-team prompt bytes and versions stay unchanged", () =>
   });
   assert.equal(
     createHash("sha256").update(fixedPrompt).digest("hex"),
-    "e47a66b65c7f8a87c3856f0b3298c1ffa61695a8573a3e21619eb3c9db87b292",
+    "decc9fe95597d0ee5023ec088cf525e0b82df24bde0b045c3f51e780397b71c8",
   );
   assert.equal(
     fixedPrompt.includes(`PROMPT_VERSION: ${FIXED_TEAM_DECISION_PROMPT_VERSION}\n`),

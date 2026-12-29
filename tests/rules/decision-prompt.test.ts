@@ -375,7 +375,7 @@ test("legacy FFA prompt bytes and version stay unchanged", () => {
   });
   assert.equal(
     createHash("sha256").update(prompt).digest("hex"),
-    "4aa6f1b6dec8e55a066f173a41a074fb189f82826d283f805871b320c08cd4f1",
+    "d0fc91ef3d329fb110b3bedf76d8b7618eb46cd9b77ede3f5699c522c8a0c2b3",
   );
   assert.ok(prompt.includes(`PROMPT_VERSION: ${DECISION_PROMPT_VERSION}\n`));
   assert.equal(prompt.includes("gameMode=fixed-teams"), false);
@@ -412,7 +412,7 @@ test("fixed-team prompt states effective team rules, uses a fixed version marker
   const prompt = promptFor({ observation, rules, feedback: null });
   assert.match(
     prompt,
-    /PROMPT_VERSION: ai-arena-decision-prompt\/fixed-teams\/2\n/,
+    /PROMPT_VERSION: ai-arena-decision-prompt\/fixed-teams\/6\n/,
   );
   assert.equal(
     prompt.includes(`PROMPT_VERSION: ${DECISION_PROMPT_VERSION}\n`),
@@ -473,4 +473,232 @@ test("fixed-team illegal friendly-fire prompt wording covers visible and hidden 
   assert.match(prompt, /does not hurt|not hurt/i);
   assert.match(prompt, /does not pass through/i);
   assert.match(prompt, /attack energy/i);
+});
+
+test("prompt versions advance for the instruction revision and post-move prompt explains cannon geometry, phases, costs and ranking", async () => {
+  const {
+    FIXED_TEAM_DECISION_PROMPT_VERSION,
+    FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION,
+    FIXED_TEAM_RING_DECISION_PROMPT_VERSION,
+    FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION,
+    POST_MOVE_SHOT_DECISION_PROMPT_VERSION,
+    RING_DECISION_PROMPT_VERSION,
+    SHOT_DAMAGE_DECISION_PROMPT_VERSION,
+  } = await import("../../src/decision-prompt.ts");
+  const { normalizeNewMatchRuleset, POST_MOVE_SHOT_RULES_VERSION } =
+    await import("../../src/rules.ts");
+  const { ray } = await import("../../src/geometry.ts");
+
+  for (const version of [
+    DECISION_PROMPT_VERSION,
+    FIXED_TEAM_DECISION_PROMPT_VERSION,
+    POST_MOVE_SHOT_DECISION_PROMPT_VERSION,
+    FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION,
+    SHOT_DAMAGE_DECISION_PROMPT_VERSION,
+    FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION,
+    RING_DECISION_PROMPT_VERSION,
+    FIXED_TEAM_RING_DECISION_PROMPT_VERSION,
+  ]) {
+    assert.match(version, /\/6$/);
+  }
+
+  const rules = normalizeRuleset({
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    maxRounds: 4,
+  });
+  const prompt = buildDecisionPrompt({
+    observation: makeObservation({ round: 1 }),
+    rules,
+    feedback: null,
+  });
+
+  assert.match(prompt, /synchronous snapshot/i);
+  assert.match(prompt, /simultaneous|at the same time/i);
+  assert.match(prompt, /decision order.*never matters|response arrival order/i);
+  assert.match(prompt, /post-move positions/i);
+  assert.match(prompt, /fixed target cell|committed target/i);
+  assert.match(prompt, /zero-based/i);
+  assert.match(prompt, /Chebyshev/i);
+  assert.match(prompt, /max\(\|row|maximum of absolute|absolute difference/i);
+  assert.match(prompt, /supercover/i);
+  assert.match(prompt, /center-to-center|cell center/i);
+  assert.match(prompt, /inclusive/i);
+  assert.match(prompt, /corner.*(tie|group)/i);
+  assert.match(prompt, /obstacle.*(before|precedence|outrank)/i);
+  assert.match(prompt, /first (living )?tank.*stop|stops? at the first/i);
+  assert.match(prompt, /does not pass through/i);
+  assert.match(prompt, /\(row=0,col=0\).*\(row=2,col=2\)/);
+  assert.match(prompt, /\(row=1,col=0\).*\(row=0,col=1\)/);
+  assert.match(prompt, /stopFraction=1\/4/);
+  assert.match(prompt, /tank at \(row=1,col=1\) is not hit/i);
+  assert.match(prompt, /distance 1.*table\[0\]|table\[0\].*distance 1/i);
+  assert.match(prompt, /distance\s*-\s*1|distance minus one|index.*distance/i);
+  assert.match(prompt, /miss.*blocked|blocked.*miss/i);
+  assert.match(prompt, /legal fire.*consumes 1 ammo|consumes 1 ammo.*energy/i);
+  assert.match(prompt, /forced reload/i);
+  assert.match(prompt, /shotsSinceReload/);
+  assert.match(prompt, /only reload|reload only while reloading/i);
+  assert.match(prompt, /attack energy/i);
+  assert.match(prompt, /roundSurvived/);
+  assert.match(prompt, /ranking/i);
+  assert.match(prompt, /HP.*energy.*seed|hp,energy,seed/i);
+  assert.match(prompt, /collision.*(stay|remain)/i);
+  assert.match(prompt, /collision damage is applied after|collision damage.*after shot/i);
+  assert.match(prompt, /unknown/i);
+  assert.match(prompt, /predict|destination cells/i);
+
+  const ringPrompt = buildDecisionPrompt({
+    observation: makeObservation({ round: 7 }),
+    rules: normalizeNewMatchRuleset({
+      boardSize: 9,
+      map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+      maxRounds: 20,
+    }),
+    feedback: null,
+  });
+  assert.match(ringPrompt, /PROMPT_VERSION: ai-arena-decision-prompt\/post-move-shots\/ring\/6\n/);
+  assert.match(ringPrompt, /current round/i);
+  assert.match(ringPrompt, /next round/i);
+  assert.match(ringPrompt, /final position|post-move position/i);
+  assert.match(ringPrompt, /cannot be absorbed by shield/i);
+  assert.match(ringPrompt, /does not grant attack energy/i);
+
+  const groups = ray(coord(0, 0), coord(2, 2));
+  assert.deepEqual(groups[1].cells, [coord(1, 0), coord(0, 1)]);
+  assert.equal(groups[1].fraction.numerator, 1);
+  assert.equal(groups[1].fraction.denominator, 4);
+  assert.deepEqual(groups[2].cells, [coord(1, 1)]);
+});
+
+test("prompt conditionally documents shield and ultimate rules, strict shapes, self cooldowns and legacy disabled behavior", async () => {
+  const legacyObservation = makeObservation({
+    self: {
+      shieldCooldownRemaining: 7,
+      ultimateCooldownRemaining: 8,
+    } as Partial<SelfObservation>,
+  });
+  const legacy = buildDecisionPrompt({
+    observation: legacyObservation,
+    rules: normalizeRuleset(),
+    feedback: null,
+  });
+  assert.ok(legacy.includes('including "shield" and "ultimate" in this version'));
+  assert.equal(legacy.includes('{"type":"shield"'), false);
+  assert.equal(legacy.includes('{"type":"ultimate"'), false);
+  assert.equal(legacy.includes("shieldCooldownRemaining"), false);
+  assert.equal(legacy.includes("ultimateCooldownRemaining"), false);
+  assert.equal(legacy.includes("shield (enabled)"), false);
+  assert.equal(legacy.includes("ultimate (enabled)"), false);
+
+  const shieldOnlyRules = normalizeRuleset({
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    shield: { energyCost: 1, cooldownRounds: 3, absorptionPool: 25 },
+  });
+  const shieldObservation = makeObservation({
+    self: {
+      energy: 4,
+      shieldCooldownRemaining: 2,
+      ultimateCooldownRemaining: 9,
+    } as Partial<SelfObservation>,
+  });
+  const shieldPrompt = buildDecisionPrompt({
+    observation: shieldObservation,
+    rules: shieldOnlyRules,
+    feedback: null,
+  });
+  assert.ok(shieldPrompt.includes('{"type":"shield","reason":"..."}'));
+  assert.equal(shieldPrompt.includes('{"type":"ultimate"'), false);
+  assert.ok(shieldPrompt.includes('including "ultimate" in this version'));
+  assert.match(shieldPrompt, /shield \(enabled\)/i);
+  assert.match(shieldPrompt, /energyCost=1/);
+  assert.match(shieldPrompt, /cooldownRounds=3/);
+  assert.match(shieldPrompt, /absorptionPool=25/);
+  assert.match(shieldPrompt, /shared/i);
+  assert.match(shieldPrompt, /overflow.*HP|HP.*overflow/i);
+  assert.match(shieldPrompt, /only.*(caster|acting tank)|not.*teammates/i);
+  assert.match(shieldPrompt, /ring/i);
+  assert.match(shieldPrompt, /collision/i);
+  assert.match(shieldPrompt, /counter|penalt/i);
+  assert.match(shieldPrompt, /fully absorbed.*no attack energy|no attack energy.*fully absorbed/i);
+  assert.match(shieldPrompt, /next 3 rounds|blocks.*3/i);
+  assert.match(lineStartingWith(shieldPrompt, "SELF: "), /shieldCooldownRemaining=2/);
+  assert.equal(shieldPrompt.includes("ultimateCooldownRemaining="), false);
+  assert.equal(shieldPrompt.includes('{"type":"ultimate"'), false);
+
+  const ultimateOnlyRules = normalizeRuleset({
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    ultimate: { energyCost: 2, cooldownRounds: 1, damage: 30, radius: 2 },
+  });
+  const ultimateObservation = makeObservation({
+    self: {
+      energy: 4,
+      shieldCooldownRemaining: 9,
+      ultimateCooldownRemaining: 1,
+    } as Partial<SelfObservation>,
+  });
+  const ultimatePrompt = buildDecisionPrompt({
+    observation: ultimateObservation,
+    rules: ultimateOnlyRules,
+    feedback: null,
+  });
+  assert.ok(
+    ultimatePrompt.includes(
+      '{"type":"ultimate","target":{"row":R,"col":C},"reason":"..."}',
+    ),
+  );
+  assert.equal(ultimatePrompt.includes('{"type":"shield"'), false);
+  assert.ok(ultimatePrompt.includes('including "shield" in this version'));
+  assert.match(ultimatePrompt, /ultimate \(enabled\)/i);
+  assert.match(ultimatePrompt, /energyCost=2/);
+  assert.match(ultimatePrompt, /cooldownRounds=1/);
+  assert.match(ultimatePrompt, /damage=30/);
+  assert.match(ultimatePrompt, /radius=2/);
+  assert.match(ultimatePrompt, /round-start positions/i);
+  assert.match(ultimatePrompt, /Chebyshev/i);
+  assert.match(ultimatePrompt, /own cell/i);
+  assert.match(ultimatePrompt, /no (line-of-sight|LOS)|obstacles do not block/i);
+  assert.match(ultimatePrompt, /self-hit|hitsCaster/i);
+  assert.match(ultimatePrompt, /costs?.*even if|cost.*empty/i);
+  assert.match(ultimatePrompt, /shield/i);
+  assert.match(ultimatePrompt, /teammate/i);
+  assert.match(ultimatePrompt, /friendlyFirePolicy=illegal|friendly fire/i);
+  assert.match(ultimatePrompt, /hidden.*teammate|unauthorized.*teammate/i);
+  assert.match(ultimatePrompt, /next 1 round|blocks.*1/i);
+  assert.match(
+    lineStartingWith(ultimatePrompt, "SELF: "),
+    /ultimateCooldownRemaining=1/,
+  );
+  assert.equal(ultimatePrompt.includes("shieldCooldownRemaining="), false);
+
+  const bothRules = normalizeRuleset({
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    shield: { energyCost: 0, cooldownRounds: 2, absorptionPool: 30 },
+    ultimate: { energyCost: 2, cooldownRounds: 0, damage: 35, radius: 1 },
+  });
+  const bothPrompt = buildDecisionPrompt({
+    observation: makeObservation({
+      self: {
+        energy: 4,
+        shieldCooldownRemaining: 0,
+        ultimateCooldownRemaining: 0,
+      } as Partial<SelfObservation>,
+    }),
+    rules: bothRules,
+    feedback: null,
+  });
+  assert.ok(bothPrompt.includes('{"type":"shield","reason":"..."}'));
+  assert.ok(bothPrompt.includes('{"type":"ultimate","target":{"row":R,"col":C},"reason":"..."}'));
+  assert.match(ultimatePrompt, /round-start positions/i);
+  assert.match(
+    lineStartingWith(bothPrompt, "SELF: "),
+    /shieldCooldownRemaining=0.*ultimateCooldownRemaining=0|ultimateCooldownRemaining=0.*shieldCooldownRemaining=0/,
+  );
+  assert.match(bothPrompt, /shield \(enabled\)/i);
+  assert.match(bothPrompt, /ultimate \(enabled\)/i);
+  assert.match(bothPrompt, /unknown extra fields|extra fields are rejected/i);
 });

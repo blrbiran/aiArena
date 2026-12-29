@@ -111,7 +111,7 @@ test("legacy and pre-damage-options prompt bytes and versions stay unchanged", (
   });
   assert.equal(
     hash(legacyFfa),
-    "4aa6f1b6dec8e55a066f173a41a074fb189f82826d283f805871b320c08cd4f1",
+    "d0fc91ef3d329fb110b3bedf76d8b7618eb46cd9b77ede3f5699c522c8a0c2b3",
   );
   assert.ok(legacyFfa.includes(`PROMPT_VERSION: ${DECISION_PROMPT_VERSION}\n`));
 
@@ -127,7 +127,7 @@ test("legacy and pre-damage-options prompt bytes and versions stay unchanged", (
   });
   assert.equal(
     hash(legacyFixed),
-    "e47a66b65c7f8a87c3856f0b3298c1ffa61695a8573a3e21619eb3c9db87b292",
+    "decc9fe95597d0ee5023ec088cf525e0b82df24bde0b045c3f51e780397b71c8",
   );
   assert.ok(
     legacyFixed.includes(
@@ -142,7 +142,7 @@ test("legacy and pre-damage-options prompt bytes and versions stay unchanged", (
   });
   assert.equal(
     hash(postFfa),
-    "bc7f1798c7ecfd300ee8ac5d2bb5b921850259cf94aa912de19c0353b6fc9a7f",
+    "525f0a3e0be46d44f0a2d189f7efe6871e180e0cfccb0d5ac4f3f5979693db7e",
   );
   assert.ok(
     postFfa.includes(
@@ -157,7 +157,7 @@ test("legacy and pre-damage-options prompt bytes and versions stay unchanged", (
   });
   assert.equal(
     hash(postFixed),
-    "7a48c6ec9eb48e37a4fd78c66574015845d684d499ad67e1547bd718f59f2629",
+    "a98c2537def94275dbe97de94e456f68405a5a7036012cf60d4a55883175e504",
   );
   assert.ok(
     postFixed.includes(
@@ -361,7 +361,7 @@ test("enabled damage fields on a legacy rulesVersion keep legacy prompt bytes un
   });
   assert.equal(
     hash(prompt),
-    "4aa6f1b6dec8e55a066f173a41a074fb189f82826d283f805871b320c08cd4f1",
+    "d0fc91ef3d329fb110b3bedf76d8b7618eb46cd9b77ede3f5699c522c8a0c2b3",
   );
   assert.ok(prompt.includes(`PROMPT_VERSION: ${DECISION_PROMPT_VERSION}\n`));
   assert.equal(prompt.includes("flatDamage="), false);

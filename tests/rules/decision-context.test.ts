@@ -474,7 +474,7 @@ test("fixed-team decision context exposes team rules and authorized team labels 
   assert.match(context.prompt, /withinTeamRanking=ordered/);
   assert.match(
     context.prompt,
-    /PROMPT_VERSION: ai-arena-decision-prompt\/fixed-teams\/2\n/,
+    /PROMPT_VERSION: ai-arena-decision-prompt\/fixed-teams\/6\n/,
   );
   assert.ok(
     context.prompt
