@@ -50,7 +50,7 @@ const EN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
   startLocalNote:
     "Start on the Play page still runs only the built-in local script simulation; it does not run this draft, teams, or models.",
   fixedTeamNote:
-    "Export a fixed-team draft to run it with the offline fake CLI. The Play page still runs the local free-for-all demo.",
+    "Export a fixed-team draft (2 to 4 players, 2 to player-count distinct user-defined team labels including 3 teams or 4 singleton teams) to run it with the offline fake CLI. The Play page still runs the local free-for-all demo.",
   privacyNote:
     "Do not enter secrets here. Provider setup accepts only an environment variable name. Match logs record team assignments for replay, not provider endpoints, environment variable names, or model credentials.",
   jsonLegend: "JSON paste / import / export",
@@ -80,7 +80,7 @@ const ZH_CN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
   startLocalNote:
     "对局页的「开始」仍只运行内置的本地脚本模拟；不会运行此草稿、队伍或模型。",
   fixedTeamNote:
-    "导出固定队伍草稿后，可用离线假 CLI 跑对局。网页对局页仍只运行本地混战演示。",
+    "导出固定队伍草稿（2 到 4 名玩家、2 到玩家人数支不同自定义队伍标签，包括 3 支队伍或 4 支单人队）后，可用离线假 CLI 跑对局。网页对局页仍只运行本地混战演示。",
   privacyNote:
     "请勿在这里填写密钥：提供商设置只接受环境变量名称。对局日志会保留回放所需的队伍分组，不记录提供商端点、环境变量名称或模型凭证。",
   jsonLegend: "JSON 粘贴 / 导入 / 导出",
@@ -126,7 +126,8 @@ const EN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   invalid_length: "Player count must be between 2 and 4.",
   invalid_alias: "Alias must be a non-empty string.",
   duplicate_alias: "Alias must be unique (case-insensitive).",
-  invalid_team: "Team must be a non-empty string or null.",
+  invalid_team:
+    "Team must be a non-empty string of at most 64 characters (or null), without control characters.",
   invalid_driver: "Driver must be script or openai.",
   invalid_model: "Model must be a non-empty string or null.",
   invalid_provider_ref: "Provider reference must be a non-empty string or null.",
@@ -134,7 +135,10 @@ const EN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   missing_provider: "OpenAI driver requires a providerId.",
   unknown_provider: "ProviderId must reference a declared provider.",
   fixed_team_missing: "Fixed team mode requires a team for every player.",
-  fixed_team_count: "Fixed team mode requires exactly two distinct teams.",
+  fixed_team_count:
+    "Fixed team mode requires 2 to player-count distinct teams (including 3 teams or 4 singleton teams).",
+  inconsistent_team_label:
+    "Team labels must use consistent letter case for the same case-insensitive team.",
   generic: "Value failed shared player-config validation.",
 });
 
@@ -151,7 +155,8 @@ const ZH_CN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   invalid_length: "玩家人数必须在 2 到 4 之间。",
   invalid_alias: "别名必须是非空字符串。",
   duplicate_alias: "别名必须唯一（不区分大小写）。",
-  invalid_team: "队伍必须是非空字符串或 null。",
+  invalid_team:
+    "队伍必须是不超过 64 个字符的非空字符串（或 null），且不能包含控制字符。",
   invalid_driver: "驱动必须是 script 或 openai。",
   invalid_model: "模型必须是非空字符串或 null。",
   invalid_provider_ref: "提供商引用必须是非空字符串或 null。",
@@ -159,7 +164,10 @@ const ZH_CN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   missing_provider: "OpenAI 驱动需要填写 providerId。",
   unknown_provider: "providerId 必须引用已声明的提供商。",
   fixed_team_missing: "固定队伍模式下每位玩家都需要填写队伍。",
-  fixed_team_count: "固定队伍模式需要恰好两个不同队伍。",
+  fixed_team_count:
+    "固定队伍模式需要 2 到玩家人数支不同队伍（包括 3 支队伍或 4 支单人队）。",
+  inconsistent_team_label:
+    "同一支队伍（不区分大小写）的队伍标签必须保持一致的大小写。",
   generic: "该值未通过共享 player-config 校验。",
 });
 

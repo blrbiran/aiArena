@@ -116,7 +116,7 @@ test("valid FFA config normalizes canonically", () => {
   assert.ok(config.providers.every((entry) => Object.isFrozen(entry)));
 });
 
-test("valid fixed-team config normalizes canonically with exactly two teams", () => {
+test("valid fixed-team config normalizes canonically with two teams", () => {
   const input = {
     teamMode: "fixed",
     players: [
@@ -339,7 +339,7 @@ test("apiKeyEnv is an env var name only and the module never reads environment",
   }
 });
 
-test("fixed-team mode requires exactly two distinct teams", () => {
+test("fixed-team mode requires 2..playerCount distinct teams", () => {
   const sameTeam = expectIssues({
     teamMode: "fixed",
     players: [
@@ -353,7 +353,7 @@ test("fixed-team mode requires exactly two distinct teams", () => {
     [{ path: "teamMode", code: "fixed_team_count" }],
   );
 
-  const threeTeams = expectIssues({
+  const threeTeams = expectValid({
     teamMode: "fixed",
     players: [
       player({ alias: "A", team: "Red" }),
@@ -363,8 +363,38 @@ test("fixed-team mode requires exactly two distinct teams", () => {
     providers: [],
   });
   assert.deepEqual(
-    threeTeams.map((issue) => ({ path: issue.path, code: issue.code })),
-    [{ path: "teamMode", code: "fixed_team_count" }],
+    threeTeams.players.map((entry) => entry.team),
+    ["Red", "Blue", "Green"],
+  );
+
+  const fourSingleton = expectValid({
+    teamMode: "fixed",
+    players: [
+      player({ alias: "A", team: "North" }),
+      player({ alias: "B", team: "East" }),
+      player({ alias: "C", team: "South" }),
+      player({ alias: "D", team: "West" }),
+    ],
+    providers: [],
+  });
+  assert.deepEqual(
+    fourSingleton.players.map((entry) => entry.team),
+    ["North", "East", "South", "West"],
+  );
+
+  const fourWithThreeTeams = expectValid({
+    teamMode: "fixed",
+    players: [
+      player({ alias: "A", team: "Red" }),
+      player({ alias: "B", team: "Red" }),
+      player({ alias: "C", team: "Blue" }),
+      player({ alias: "D", team: "Green" }),
+    ],
+    providers: [],
+  });
+  assert.deepEqual(
+    fourWithThreeTeams.players.map((entry) => entry.team),
+    ["Red", "Red", "Blue", "Green"],
   );
 
   const missingTeam = expectIssues({
@@ -379,6 +409,77 @@ test("fixed-team mode requires exactly two distinct teams", () => {
   assert.deepEqual(
     missingTeam.map((issue) => ({ path: issue.path, code: issue.code })),
     [{ path: "players[2].team", code: "fixed_team_missing" }],
+  );
+});
+
+test("fixed-team labels reject invalid, overlong, and case-inconsistent values; FFA stays permissive", () => {
+  const invalidType = expectIssues({
+    teamMode: "fixed",
+    players: [
+      player({ alias: "A", team: { label: "Red" } }),
+      player({ alias: "B", team: "Blue" }),
+      player({ alias: "C", team: "Green" }),
+    ],
+    providers: [],
+  });
+  assert.deepEqual(
+    invalidType.map((issue) => ({ path: issue.path, code: issue.code })),
+    [{ path: "players[0].team", code: "invalid_team" }],
+  );
+
+  const overlong = expectIssues({
+    teamMode: "fixed",
+    players: [
+      player({ alias: "A", team: "X".repeat(65) }),
+      player({ alias: "B", team: "Blue" }),
+      player({ alias: "C", team: "Green" }),
+    ],
+    providers: [],
+  });
+  assert.deepEqual(
+    overlong.map((issue) => ({ path: issue.path, code: issue.code })),
+    [{ path: "players[0].team", code: "invalid_team" }],
+  );
+
+  const inconsistent = expectIssues({
+    teamMode: "fixed",
+    players: [
+      player({ alias: "A", team: "Red" }),
+      player({ alias: "B", team: "red" }),
+      player({ alias: "C", team: "Blue" }),
+    ],
+    providers: [],
+  });
+  assert.deepEqual(
+    inconsistent.map((issue) => ({ path: issue.path, code: issue.code })),
+    [{ path: "players[1].team", code: "inconsistent_team_label" }],
+  );
+
+  const duplicateAlias = expectIssues({
+    teamMode: "fixed",
+    players: [
+      player({ alias: "Ace", team: "Red" }),
+      player({ alias: " ace ", team: "Blue" }),
+    ],
+    providers: [],
+  });
+  assert.deepEqual(
+    duplicateAlias.map((issue) => ({ path: issue.path, code: issue.code })),
+    [{ path: "players[1].alias", code: "duplicate_alias" }],
+  );
+
+  const ffa = expectValid({
+    teamMode: "ffa",
+    players: [
+      player({ alias: "A", team: " Red " }),
+      player({ alias: "B", team: "red" }),
+      player({ alias: "C", team: "X".repeat(65) }),
+    ],
+    providers: [],
+  });
+  assert.deepEqual(
+    ffa.players.map((entry) => entry.team),
+    ["Red", "red", "X".repeat(65)],
   );
 });
 

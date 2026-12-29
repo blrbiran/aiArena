@@ -158,9 +158,55 @@ test("fixed teams: deterministic 2+ team rules/state inputs and validation", () 
   assert.equal(configured.friendlyFirePolicy, "allow");
   assert.equal(configured.withinTeamRanking, "draw");
 
+  const threeTeams = normalizeRuleset({
+    gameMode: "fixed-teams",
+    players: { teams: ["red", "blue", "green"] },
+  });
+  assert.deepEqual(threeTeams.players.teams, ["red", "blue", "green"]);
+  const threeState = createInitialState(42, 3, threeTeams);
+  assert.deepEqual(
+    threeState.players.map((player) => player.team),
+    ["red", "blue", "green"],
+  );
+
+  const fourSingletons = normalizeRuleset({
+    gameMode: "fixed-teams",
+    players: { teams: ["north", "east", "south", "west"] },
+  });
+  const fourState = createInitialState(42, 4, fourSingletons);
+  assert.deepEqual(
+    fourState.players.map((player) => player.team),
+    ["north", "east", "south", "west"],
+  );
+  assert.equal(new Set(rankFixedTeams(fourState, fourSingletons).ranking).size, 4);
+
   assert.throws(
     () => normalizeRuleset({ gameMode: "fixed-teams" }),
     /team/i,
+  );
+  assert.throws(
+    () =>
+      normalizeRuleset({
+        gameMode: "fixed-teams",
+        players: { teams: ["red", " "] },
+      }),
+    /non-empty/i,
+  );
+  assert.throws(
+    () =>
+      normalizeRuleset({
+        gameMode: "fixed-teams",
+        players: { teams: ["red", "red\u0000"] },
+      }),
+    /control|non-empty/i,
+  );
+  assert.throws(
+    () =>
+      normalizeRuleset({
+        gameMode: "fixed-teams",
+        players: { teams: ["Red", "red"] },
+      }),
+    /consistent|inconsistent|spelling/i,
   );
   assert.throws(
     () =>
