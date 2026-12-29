@@ -302,7 +302,7 @@ test("progress polls only active IDs without overlap; completion reconciles full
   assert.ok(snapshots.length > 0);
 });
 
-test("multiple active IDs poll individually; terminal reconciliation discovers CLI job and next tick polls only remaining active", async () => {
+test("multiple active IDs poll individually; final terminal transition triggers one full reconciliation", async () => {
   const timer = createManualTimer();
   const activeA = active("active-a", {
     createdAt: "2026-01-04T00:00:00.000Z",
@@ -335,11 +335,11 @@ test("multiple active IDs poll individually; terminal reconciliation discovers C
           settledRounds: 2,
         }),
         idleC,
-        active("active-b", {
-          phase: "in_progress",
-          canResume: false,
-          canPause: true,
-          settledRounds: 2,
+        summary("active-b", {
+          phase: "paused",
+          canResume: true,
+          canPause: false,
+          settledRounds: 3,
           createdAt: "2026-01-02T00:00:00.000Z",
         }),
       ]);
@@ -363,13 +363,21 @@ test("multiple active IDs poll individually; terminal reconciliation discovers C
       const current = tickB;
       tickB += 1;
       return matchResponse(
-        active("active-b", {
-          phase: "in_progress",
-          canResume: false,
-          canPause: true,
-          settledRounds: current,
-          createdAt: "2026-01-02T00:00:00.000Z",
-        }),
+        current <= 2
+          ? active("active-b", {
+              phase: "in_progress",
+              canResume: false,
+              canPause: true,
+              settledRounds: current,
+              createdAt: "2026-01-02T00:00:00.000Z",
+            })
+          : summary("active-b", {
+              phase: "paused",
+              canResume: true,
+              canPause: false,
+              settledRounds: 3,
+              createdAt: "2026-01-02T00:00:00.000Z",
+            }),
       );
     }
     throw new Error(`unexpected request ${input}`);
@@ -397,25 +405,32 @@ test("multiple active IDs poll individually; terminal reconciliation discovers C
   assert.equal(listCount, 1);
   assert.equal(timer.pendingCount(), 1);
 
-  // Tick 2: A completes, B remains active; one reconciliation list discovers
-  // cli-new; subsequent tick polls only B (A completed, idle C, cli-new done).
+  // Tick 2: A completes while B remains active -> NO full-list reconciliation.
   timer.fireNext();
   await flushAsync();
+  assert.equal(listCount, 1);
+  assert.deepEqual(
+    controller.getSnapshot().matches.map((match) => match.id),
+    ["active-a", "idle-c", "active-b"],
+  );
+  assert.equal(timer.pendingCount(), 1);
+
+  // Tick 3 polls only the remaining active B; B now completes -> exactly one
+  // full reconciliation discovers cli-new and stops idle polling.
+  const beforeFinalTick = calls.length;
+  timer.fireNext();
+  await flushAsync();
+  assert.deepEqual(
+    calls.slice(beforeFinalTick).map((call) => call.input),
+    ["/api/matches/active-b", RESUMABLE_MATCHES_ENDPOINT],
+  );
   assert.equal(listCount, 2);
   assert.deepEqual(
     controller.getSnapshot().matches.map((match) => match.id),
     ["cli-new", "active-a", "idle-c", "active-b"],
   );
-  const beforeNextTick = calls.length;
-  timer.fireNext();
-  await flushAsync();
-  assert.deepEqual(
-    calls.slice(beforeNextTick).map((call) => call.input),
-    ["/api/matches/active-b"],
-  );
-  assert.equal(listCount, 2);
+  assert.equal(timer.pendingCount(), 0);
 });
-
 test("manual refresh invalidates an in-flight poll so a stale response cannot regress status", async () => {
   const timer = createManualTimer();
   const initialA = active("active-a", {

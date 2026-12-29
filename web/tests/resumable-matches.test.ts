@@ -137,6 +137,25 @@ test("client uses only fixed same-origin match routes and secure POST headers", 
   assert.equal(resumableMatchExportHref("match-0001"), "/api/matches/match-0001/export");
 });
 
+test("getResumableMatch rejects a response whose match id differs from the requested id", async () => {
+  const wrongIdCalls: RecordedCall[] = [];
+  const fetcher: ResumableMatchesFetcher = async (input, init) => {
+    wrongIdCalls.push({ input, init });
+    return jsonResponse({
+      match: { ...MATCH, id: "match-0002" },
+    });
+  };
+  await assert.rejects(
+    () => getResumableMatch("match-0001", fetcher),
+    (error: unknown) =>
+      error instanceof ResumableMatchesClientError &&
+      error.code === "invalid_response",
+  );
+  assert.equal(wrongIdCalls.length, 1);
+  assert.equal(wrongIdCalls[0]?.input, "/api/matches/match-0001");
+  assert.equal(wrongIdCalls[0]?.init?.method, "GET");
+});
+
 test("client rejects arbitrary path/URL-like IDs before any request", async () => {
   const { calls, fetcher } = recordingFetcher({ match: MATCH });
   const badIds = [

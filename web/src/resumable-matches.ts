@@ -487,7 +487,11 @@ export async function getResumableMatch(
       ...(signal === undefined ? {} : { signal }),
     },
   );
-  return parseMatchEnvelope(payload);
+  const match = parseMatchEnvelope(payload);
+  if (match.id !== matchId) {
+    throw invalidResponse();
+  }
+  return match;
 }
 
 export interface PracticeStartConfig {
@@ -917,16 +921,16 @@ function resumableMatchesReadErrorKey(error: unknown): MessageKey {
 
 /**
  * Bounded History read controller:
- * - one full `/api/matches` list on start/manual refresh/terminal reconciliation;
+ * - one full `/api/matches` list on start/manual refresh/final terminal transition;
  * - active ticks read only current active IDs via `/api/matches/:id`;
  * - ticks never overlap; the next timer is scheduled only after a tick settles;
- * - a manual full refresh aborts/supersedes an in-flight poll, and stale
- *   responses are discarded by cycle/sequence guards;
+ * - full refreshes are serialized, and a manual refresh aborts/supersedes an
+ *   in-flight poll generation so stale poll responses are discarded;
  * - errors preserve the current list/templates, and `dispose` aborts/discards
  *   all late responses after navigation.
  * Idle History does not poll; CLI-started jobs are discovered by manual
- * Refresh or the one full reconciliation when an active job reaches a terminal
- * projection.
+ * Refresh or the one full reconciliation after the last tracked active job
+ * becomes inactive.
  */
 export function createResumableMatchesReadController(
   options: ResumableMatchesReadControllerOptions,
@@ -952,9 +956,6 @@ export function createResumableMatchesReadController(
     loading,
     errorKey,
   });
-  let requestSeq = 0;
-  let lastFullListSeq = 0;
-  const appliedSeqByMatch = new Map<string, number>();
   let pendingFullRefreshes = 0;
   let fullRefreshChain: Promise<void> = Promise.resolve();
 
@@ -1025,7 +1026,6 @@ export function createResumableMatchesReadController(
     if (disposed) {
       return;
     }
-    const seq = ++requestSeq;
     if (showLoading) {
       loading = true;
       publish();
@@ -1037,7 +1037,7 @@ export function createResumableMatchesReadController(
       next = await listResumableMatches(fetcher, aborter.signal);
     } catch (error) {
       activeAborters.delete(aborter);
-      if (disposed || seq <= lastFullListSeq) {
+      if (disposed) {
         return;
       }
       loading = false;
@@ -1047,32 +1047,11 @@ export function createResumableMatchesReadController(
       return;
     }
     activeAborters.delete(aborter);
-    if (disposed || seq <= lastFullListSeq) {
+    if (disposed) {
       return;
     }
-    lastFullListSeq = seq;
     templates = next.templates;
-    const currentById = new Map(matches.map((match) => [match.id, match]));
-    const merged = new Map<string, ResumableMatchSummary>();
-    for (const nextMatch of next.matches) {
-      const appliedSeq = appliedSeqByMatch.get(nextMatch.id) ?? 0;
-      const current = currentById.get(nextMatch.id);
-      if (current !== undefined && appliedSeq > seq) {
-        merged.set(nextMatch.id, current);
-      } else {
-        merged.set(nextMatch.id, nextMatch);
-        appliedSeqByMatch.set(nextMatch.id, seq);
-      }
-    }
-    for (const current of matches) {
-      if (
-        !merged.has(current.id) &&
-        (appliedSeqByMatch.get(current.id) ?? 0) > seq
-      ) {
-        merged.set(current.id, current);
-      }
-    }
-    matches = sortHistoryEntries([...merged.values()]);
+    matches = next.matches;
     loaded = true;
     loading = false;
     errorKey = null;
@@ -1118,12 +1097,11 @@ export function createResumableMatchesReadController(
     activeAborters.add(aborter);
     const results = await Promise.all(
       activeIds.map(async (id) => {
-        const seq = ++requestSeq;
         try {
           const match = await getResumableMatch(id, fetcher, aborter.signal);
-          return { id, seq, ok: true as const, match };
+          return { id, ok: true as const, match };
         } catch (error) {
-          return { id, seq, ok: false as const, error };
+          return { id, ok: false as const, error };
         }
       }),
     );
@@ -1143,9 +1121,6 @@ export function createResumableMatchesReadController(
     let sawError = false;
     let terminalTransition = false;
     for (const result of results) {
-      if (result.seq <= (appliedSeqByMatch.get(result.id) ?? 0)) {
-        continue;
-      }
       if (!result.ok) {
         if (!sawError) {
           sawError = true;
@@ -1158,7 +1133,6 @@ export function createResumableMatchesReadController(
         continue;
       }
       const wasActive = isResumableMatchActive(current);
-      appliedSeqByMatch.set(result.id, result.seq);
       matches = mergeResumableMatchSummary(matches, result.match);
       appliedAny = true;
       if (wasActive && !isResumableMatchActive(result.match)) {
@@ -1172,7 +1146,13 @@ export function createResumableMatchesReadController(
       errorKey = null;
       publish();
     }
-    if (terminalTransition && !disposed && generation === pollGeneration) {
+    const activeRemaining = shouldRefreshResumableMatches(matches);
+    if (
+      terminalTransition &&
+      !activeRemaining &&
+      !disposed &&
+      generation === pollGeneration
+    ) {
       await enqueueFullRefresh(false, false);
     }
     pollCycleRunning = false;
