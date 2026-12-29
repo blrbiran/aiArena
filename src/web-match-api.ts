@@ -2,6 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { canonicalJson } from "./canonical-json.ts";
+import {
+  isStaticMatchResumeBlockedReason,
+  type MatchResumeBlockedReason,
+} from "./match-protocol.ts";
 import { buildMatchScorecard } from "./match-scorecard.ts";
 import {
   DURABLE_MAX_ATTEMPTS_DEFAULT,
@@ -13,6 +17,10 @@ import {
 } from "./web-match-template.ts";
 
 export type { WebMatchTemplateBudgetSummary } from "./web-match-template.ts";
+export type { MatchResumeBlockedReason };
+export const WEB_MATCH_RESUME_BLOCKED_CODE = "resume_blocked";
+export const WEB_MATCH_RESUME_BLOCKED_MESSAGE =
+  "Match is read-only because its saved protocol cannot be resumed on this runtime";
 
 /** Fixed custom header required on every mutating local match API request. */
 export const WEB_MATCH_API_REQUEST_HEADER = "x-ai-arena-request";
@@ -56,6 +64,10 @@ export interface PublicMatchJob {
   readonly canPause: boolean;
   readonly canResume: boolean;
   readonly exportAvailable: boolean;
+  /** Explicit read-only state for an incomplete job whose protocol cannot resume. */
+  readonly readOnly?: boolean;
+  /** Static public reason; never raw manifest/error text. */
+  readonly resumeBlockedReason?: string;
 }
 
 export interface WebMatchTemplateSummary {
@@ -289,6 +301,45 @@ function sanitizePublicJob(value: unknown): PublicMatchJob {
       "Match service returned invalid action flags",
     );
   }
+  const readOnly = value.readOnly;
+  if (readOnly !== undefined && typeof readOnly !== "boolean") {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned invalid read-only state",
+    );
+  }
+  const resumeBlockedReason = value.resumeBlockedReason;
+  if (
+    resumeBlockedReason !== undefined &&
+    !isStaticMatchResumeBlockedReason(resumeBlockedReason)
+  ) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned invalid read-only reason",
+    );
+  }
+  if (readOnly === false && resumeBlockedReason !== undefined) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned inconsistent read-only state",
+    );
+  }
+  const normalizedReadOnly =
+    readOnly === true || resumeBlockedReason !== undefined
+      ? true
+      : readOnly === false
+        ? false
+        : undefined;
+  if (normalizedReadOnly === true && canResume) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned resumable read-only state",
+    );
+  }
   return Object.freeze({
     id,
     templateId,
@@ -301,6 +352,12 @@ function sanitizePublicJob(value: unknown): PublicMatchJob {
     canPause,
     canResume,
     exportAvailable,
+    ...(normalizedReadOnly === undefined
+      ? {}
+      : { readOnly: normalizedReadOnly }),
+    ...(resumeBlockedReason === undefined
+      ? {}
+      : { resumeBlockedReason: resumeBlockedReason as string }),
   });
 }
 
@@ -874,6 +931,22 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
   ): Promise<void> => {
     requireExactObjectKeys(body, []);
     const activeService = requireService();
+    let currentRaw: PublicMatchJob | null;
+    try {
+      currentRaw = await activeService.getJob(id);
+    } catch (error) {
+      throw mapServiceError(error);
+    }
+    if (currentRaw !== null) {
+      const current = sanitizePublicJob(currentRaw);
+      if (current.readOnly === true || current.resumeBlockedReason !== undefined) {
+        throw new WebMatchApiError(
+          WEB_MATCH_RESUME_BLOCKED_CODE,
+          409,
+          WEB_MATCH_RESUME_BLOCKED_MESSAGE,
+        );
+      }
+    }
     await ensureJobCapacity(activeService);
     let raw: PublicMatchJob;
     try {

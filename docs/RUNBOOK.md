@@ -62,6 +62,13 @@ recovery behavior use `--driver openai --checkpoint --max-attempts 1|2` only
 against a local fake loopback endpoint with dummy credentials; never against a
 real provider. New durable jobs default to `maxAttempts=1`; `2` allows one
 bounded retry only after HTTP 429/503. Resume preserves recorded rules/budget.
+Incomplete legacy unpinned model jobs and pinned jobs whose protocol is
+unsupported by the current runtime are read-only: `status` prints
+`resume: blocked (read-only; <reason>)`, and resume/POST refuses before
+credential, lock, mutation or network work with static HTTP code
+`resume_blocked` where applicable. Completed logs stay
+readable/exportable, and legacy fake jobs keep compatible resume as excluded
+evidence.
 
 ```sh
 node src/cli.ts resume <matchId> --store-dir scratch/docs-store --out scratch/resumed.jsonl

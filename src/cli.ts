@@ -1077,6 +1077,13 @@ export function formatMatchStatus(view: MatchJobView): readonly string[] {
   } else if (typeof view.protocolId === "string") {
     lines.push(`protocol id: ${view.protocolId}`);
   }
+  if (view.readOnly === true || view.resumeBlockedReason !== undefined) {
+    const reason =
+      view.resumeBlockedReason === undefined
+        ? ""
+        : `; ${view.resumeBlockedReason}`;
+    lines.push(`resume: blocked (read-only${reason})`);
+  }
   if (view.status === "completed") {
     lines.push(`ranking: ${(view.ranking ?? []).join(",")}`);
     lines.push(

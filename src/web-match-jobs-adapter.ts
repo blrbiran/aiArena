@@ -11,6 +11,8 @@ import { openMatchStore } from "./match-checkpoints.ts";
 import type { CreateMatchJobOptions } from "./match-jobs.ts";
 import { buildWebMatchTemplateCreateOptionsRaw } from "./web-match-template.ts";
 import {
+  WEB_MATCH_RESUME_BLOCKED_CODE,
+  WEB_MATCH_RESUME_BLOCKED_MESSAGE,
   WebMatchApiError,
   type PublicMatchJob,
   type StartWebMatchRequest,
@@ -19,6 +21,7 @@ import {
   type WebMatchPhase,
   type WebMatchTemplate,
 } from "./web-match-api.ts";
+import { isStaticMatchResumeBlockedReason } from "./match-protocol.ts";
 
 /**
  * Canonical production adapter between the Web match API and the shared
@@ -64,8 +67,13 @@ function mapCanonicalError(error: unknown): WebMatchApiError {
         409,
         "Match is already running",
       );
-    case "invalid_state":
     case "match_protocol_unsupported":
+      return new WebMatchApiError(
+        WEB_MATCH_RESUME_BLOCKED_CODE,
+        409,
+        WEB_MATCH_RESUME_BLOCKED_MESSAGE,
+      );
+    case "invalid_state":
       return new WebMatchApiError(
         "match_invalid_state",
         409,
@@ -132,6 +140,8 @@ interface CanonicalJobView {
   };
   readonly recoveryAttempts: number;
   readonly interruptedResponses: number;
+  readonly readOnly: boolean;
+  readonly resumeBlockedReason: string | null;
 }
 
 function parseCanonicalView(value: unknown): CanonicalJobView {
@@ -152,6 +162,38 @@ function parseCanonicalView(value: unknown): CanonicalJobView {
   const interruptedResponses = value.interruptedResponses;
   const recoveryAttemptsValue =
     value.recoveryAttempts === undefined ? 0 : value.recoveryAttempts;
+  const readOnlyValue = value.readOnly;
+  const resumeBlockedReasonValue = value.resumeBlockedReason;
+  if (
+    readOnlyValue !== undefined &&
+    typeof readOnlyValue !== "boolean"
+  ) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned an invalid read-only state",
+    );
+  }
+  if (
+    resumeBlockedReasonValue !== undefined &&
+    !isStaticMatchResumeBlockedReason(resumeBlockedReasonValue)
+  ) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned an invalid read-only reason",
+    );
+  }
+  if (
+    readOnlyValue === false &&
+    resumeBlockedReasonValue !== undefined
+  ) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned inconsistent read-only state",
+    );
+  }
   if (
     typeof id !== "string" ||
     (status !== "ready" &&
@@ -202,6 +244,12 @@ function parseCanonicalView(value: unknown): CanonicalJobView {
     },
     recoveryAttempts: recoveryAttemptsValue,
     interruptedResponses,
+    readOnly:
+      readOnlyValue === true || resumeBlockedReasonValue !== undefined,
+    resumeBlockedReason:
+      resumeBlockedReasonValue === undefined
+        ? null
+        : (resumeBlockedReasonValue as string),
   };
 }
 
@@ -222,6 +270,7 @@ function phaseForStatus(status: CanonicalJobView["status"]): WebMatchPhase {
 export function mapCanonicalJobViewToPublic(value: unknown): PublicMatchJob {
   const view = parseCanonicalView(value);
   const phase = phaseForStatus(view.status);
+  const blocked = view.readOnly || view.resumeBlockedReason !== null;
   return {
     id: view.id,
     templateId: null,
@@ -232,8 +281,13 @@ export function mapCanonicalJobViewToPublic(value: unknown): PublicMatchJob {
     requestsReserved: view.budget.requestsReserved,
     interruptedResponses: view.interruptedResponses,
     canPause: view.status === "running" && !view.pauseRequested,
-    canResume: view.status === "ready" || view.status === "paused",
+    canResume:
+      !blocked && (view.status === "ready" || view.status === "paused"),
     exportAvailable: view.status === "completed",
+    ...(view.readOnly ? { readOnly: true as const } : {}),
+    ...(view.resumeBlockedReason === null
+      ? {}
+      : { resumeBlockedReason: view.resumeBlockedReason }),
   };
 }
 
@@ -373,6 +427,13 @@ export function createCanonicalWebMatchJobsService(
           "match_completed",
           409,
           "Match is completed",
+        );
+      }
+      if (current.readOnly || current.resumeBlockedReason !== null) {
+        throw new WebMatchApiError(
+          WEB_MATCH_RESUME_BLOCKED_CODE,
+          409,
+          WEB_MATCH_RESUME_BLOCKED_MESSAGE,
         );
       }
       await launchRun(store, id, true);

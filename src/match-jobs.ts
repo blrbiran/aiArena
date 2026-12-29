@@ -38,6 +38,8 @@ import {
 import {
   MATCH_MANIFEST_SCHEMA_V2 as MATCH_MANIFEST_SCHEMA,
   assertMatchResumeSupported,
+  evaluateMatchResumeEligibility,
+  type MatchResumeBlockedReason,
 } from "./match-protocol.ts";
 import type { PlayerConfig } from "./player-config.ts";
 import {
@@ -84,6 +86,10 @@ export interface MatchJobView {
   readonly protocolId?: string | null;
   /** Legacy unpinned records remain viewable but excluded from pinned evidence. */
   readonly protocolEvidence?: "pinned" | "legacy-unpinned";
+  /** Present when an incomplete job cannot be resumed on this runtime. */
+  readonly readOnly?: true;
+  /** Static public resume block reason; never a raw error or manifest detail. */
+  readonly resumeBlockedReason?: MatchResumeBlockedReason;
 }
 
 export interface CreateMatchJobOptions {
@@ -274,6 +280,12 @@ function viewFromCheckpoint(
   } else {
     status = "ready";
   }
+  const resumeEligibility =
+    status === "completed" ? null : evaluateMatchResumeEligibility(manifest);
+  const blockedReason =
+    resumeEligibility !== null && !resumeEligibility.resumable
+      ? resumeEligibility.blockedReason
+      : null;
   return Object.freeze({
     schema: MATCH_JOB_SCHEMA,
     id: manifest.matchId,
@@ -300,6 +312,9 @@ function viewFromCheckpoint(
       manifest.schema === MATCH_MANIFEST_SCHEMA
         ? "pinned"
         : "legacy-unpinned",
+    ...(blockedReason === null
+      ? {}
+      : { readOnly: true as const, resumeBlockedReason: blockedReason }),
   });
 }
 
@@ -334,7 +349,11 @@ export function listMatchJobs(store: MatchStore): readonly MatchJobView[] {
 
 export function requestMatchPause(store: MatchStore, id: string): MatchJobView {
   const state = readMatchCheckpoint(store, id);
-  if (state.snapshot.status !== "completed" && state.snapshot.status !== "paused") {
+  if (
+    state.snapshot.status !== "completed" &&
+    state.snapshot.status !== "paused" &&
+    evaluateMatchResumeEligibility(state.manifest).resumable
+  ) {
     writePauseRequest(store, id);
   }
   return viewFromCheckpoint(store, state.manifest, state.snapshot);

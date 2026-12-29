@@ -231,6 +231,15 @@ const EN_MESSAGES = {
   resumableErrorForbidden: "The local request was rejected by security checks.",
   resumableErrorNotFound: "That match was not found.",
   resumableErrorConflict: "That action is not allowed in the current match state.",
+  resumableErrorProtocolUnsupported:
+    "This match is read-only because its saved protocol cannot be resumed on this runtime.",
+  resumableResumeBlocked: "Resume unavailable",
+  resumableResumeBlockedReason:
+    "This match is read-only and cannot be resumed on this runtime.",
+  resumableResumeBlockedLegacyModel:
+    "Read-only: this legacy match has no saved protocol version and cannot be resumed without guessing the old prompt.",
+  resumableResumeBlockedPinnedProtocol:
+    "Read-only: this match is pinned to a protocol version that this runtime does not support.",
   resumableErrorBusy: "Too many running matches or requests; try again shortly.",
   resumableErrorUnavailable: "The local match store service is unavailable.",
   resumableErrorInvalidRequest: "The match request is invalid.",
@@ -592,6 +601,15 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   resumableErrorForbidden: "本机请求未通过安全校验。",
   resumableErrorNotFound: "找不到该对局。",
   resumableErrorConflict: "当前对局状态不允许此操作。",
+  resumableErrorProtocolUnsupported:
+    "该对局为只读，因为当前程序无法继续其保存的协议。",
+  resumableResumeBlocked: "无法继续",
+  resumableResumeBlockedReason:
+    "该对局为只读，无法在当前程序上继续。",
+  resumableResumeBlockedLegacyModel:
+    "只读：该旧对局没有保存协议版本，无法在不猜测旧提示词的情况下继续。",
+  resumableResumeBlockedPinnedProtocol:
+    "只读：该对局锁定的协议版本不受当前程序支持，无法继续。",
   resumableErrorBusy: "正在运行的对局或请求过多，请稍后重试。",
   resumableErrorUnavailable: "对局本地存储服务不可用。",
   resumableErrorInvalidRequest: "对局请求无效。",
