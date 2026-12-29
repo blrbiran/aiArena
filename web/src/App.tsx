@@ -55,6 +55,11 @@ import {
   validatePlayerConfigDraft,
 } from "./player-config-settings.ts";
 import type { PlayerConfigImportStatus } from "./player-config-settings.ts";
+import {
+  applyFourModelPreset,
+  applyScriptPreset,
+  type PlayerPresetNotice,
+} from "./player-mode-presets.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
 
@@ -658,6 +663,9 @@ function SettingsPage({
   onLoadPlayerJson,
   onImportPlayerFile,
   onExportPlayerJson,
+  playerPresetNotice,
+  onApplyScriptPreset,
+  onApplyFourModelPreset,
   onBack,
   language,
 }: {
@@ -673,6 +681,9 @@ function SettingsPage({
   readonly onLoadPlayerJson: () => void;
   readonly onImportPlayerFile: (file: File) => void;
   readonly onExportPlayerJson: () => void;
+  readonly playerPresetNotice: PlayerPresetNotice;
+  readonly onApplyScriptPreset: () => void;
+  readonly onApplyFourModelPreset: () => void;
   readonly onBack: () => void;
   readonly language: Language;
 }) {
@@ -877,6 +888,9 @@ function SettingsPage({
           onImportFile={onImportPlayerFile}
           onExport={onExportPlayerJson}
           language={language}
+          presetNotice={playerPresetNotice}
+          onApplyScriptPreset={onApplyScriptPreset}
+          onApplyFourModelPreset={onApplyFourModelPreset}
         />
       </div>
 
@@ -920,6 +934,11 @@ export function App() {
   const [playerDraft, setPlayerDraft] = useState<PlayerConfig>(() =>
     createInitialPlayerConfig(),
   );
+  const [savedModelDraft, setSavedModelDraft] = useState<PlayerConfig | null>(
+    null,
+  );
+  const [playerPresetNotice, setPlayerPresetNotice] =
+    useState<PlayerPresetNotice>("idle");
   const [playerJsonText, setPlayerJsonText] = useState("");
   const [playerErrors, setPlayerErrors] = useState<readonly ConfigIssue[]>([]);
   const [playerStatus, setPlayerStatus] =
@@ -994,6 +1013,7 @@ export function App() {
     setPlayerErrors([]);
     setPlayerStatus("idle");
     setPlayerExportedJson(null);
+    setPlayerPresetNotice("idle");
   };
 
   const updatePlayerJsonText = (text: string) => {
@@ -1053,6 +1073,36 @@ export function App() {
       setPlayerErrors(validatePlayerConfigDraft(playerDraft));
       setPlayerStatus("error");
     }
+  };
+
+  const applyPlayerScriptPreset = () => {
+    const result = applyScriptPreset({
+      draft: playerDraft,
+      savedModelDraft,
+    });
+    setSavedModelDraft(result.state.savedModelDraft);
+    setPlayerDraft(result.state.draft);
+    setPlayerErrors([]);
+    setPlayerStatus("idle");
+    setPlayerExportedJson(null);
+    setPlayerPresetNotice(result.notice);
+  };
+
+  const applyPlayerFourModelPreset = () => {
+    const result = applyFourModelPreset({
+      draft: playerDraft,
+      savedModelDraft,
+    });
+    if (!result.ok) {
+      setPlayerPresetNotice(result.notice);
+      return;
+    }
+    setSavedModelDraft(result.state.savedModelDraft);
+    setPlayerDraft(result.state.draft);
+    setPlayerErrors([]);
+    setPlayerStatus("idle");
+    setPlayerExportedJson(null);
+    setPlayerPresetNotice(result.notice);
   };
 
   const totalRounds = replay === null ? 0 : replay.rounds.length;
@@ -1150,6 +1200,9 @@ export function App() {
           onLoadPlayerJson={loadPlayerJson}
           onImportPlayerFile={importPlayerFile}
           onExportPlayerJson={exportPlayerJson}
+          playerPresetNotice={playerPresetNotice}
+          onApplyScriptPreset={applyPlayerScriptPreset}
+          onApplyFourModelPreset={applyPlayerFourModelPreset}
           onBack={() => setPage("play")}
           language={language}
         />

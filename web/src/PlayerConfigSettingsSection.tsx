@@ -10,6 +10,7 @@ import type {
   PlayerConfigLanguage,
 } from "./player-config-settings.ts";
 import type { ConfigIssue, PlayerConfig } from "../../src/player-config.ts";
+import type { PlayerPresetNotice } from "./player-mode-presets.ts";
 import "./player-config-settings.css";
 
 export interface PlayerConfigSettingsSectionProps {
@@ -25,6 +26,9 @@ export interface PlayerConfigSettingsSectionProps {
   readonly onImportFile: (file: File) => void;
   readonly onExport: () => void;
   readonly language: PlayerConfigLanguage;
+  readonly presetNotice?: PlayerPresetNotice;
+  readonly onApplyScriptPreset?: () => void;
+  readonly onApplyFourModelPreset?: () => void;
 }
 
 /**
@@ -33,7 +37,8 @@ export interface PlayerConfigSettingsSectionProps {
  * Mounted inside the existing grouped Settings page (no new top tab). Reuses
  * `PlayerSettings` for field editing and the shared `src/player-config.ts`
  * validator/normalizer through `player-config-settings.ts`. Draft/export is
- * labelled fake-CLI-only; Start on the Play page remains local script-only.
+ * labelled CLI configuration export (--driver fake / --driver openai); Web
+ * Start on the Play page remains local Script-only.
  */
 export function PlayerConfigSettingsSection({
   draft,
@@ -48,6 +53,9 @@ export function PlayerConfigSettingsSection({
   onImportFile,
   onExport,
   language,
+  presetNotice = "idle",
+  onApplyScriptPreset,
+  onApplyFourModelPreset,
 }: PlayerConfigSettingsSectionProps) {
   const text = playerConfigSettingsLabels(language);
   const titleId = useId();
@@ -63,6 +71,14 @@ export function PlayerConfigSettingsSection({
         : status === "error"
           ? text.statusError
           : text.statusIdle;
+  const presetNoticeText =
+    presetNotice === "needs_model_profile"
+      ? text.missingProfileGuidance
+      : presetNotice === "script_applied"
+        ? text.scriptPresetNotice
+        : presetNotice === "model_applied"
+          ? text.fourModelPresetNotice
+          : null;
 
   return (
     <fieldset
@@ -80,7 +96,7 @@ export function PlayerConfigSettingsSection({
       <div className="player-config-settings-notes">
         <p
           className="player-config-settings-note is-warn"
-          data-note="fake-cli-only"
+          data-note="cli-config-export"
         >
           {text.fakeCliOnlyNote}
         </p>
@@ -93,6 +109,42 @@ export function PlayerConfigSettingsSection({
         <p className="player-config-settings-note" data-note="privacy">
           {text.privacyNote}
         </p>
+      </div>
+
+      <div className="player-config-presets" data-section="player-config-presets">
+        <h3>{text.presetsLegend}</h3>
+        <div className="player-config-presets-actions">
+          <button
+            type="button"
+            className="btn btn-ink"
+            data-action="apply-script-preset"
+            onClick={onApplyScriptPreset}
+          >
+            {text.scriptPresetButton}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ink"
+            data-action="apply-four-model-preset"
+            onClick={onApplyFourModelPreset}
+          >
+            {text.fourModelPresetButton}
+          </button>
+        </div>
+        <p className="player-config-preset-help">{text.presetsHelp}</p>
+        {presetNoticeText === null ? null : (
+          <p
+            className={
+              presetNotice === "needs_model_profile"
+                ? "player-config-preset-notice is-warn"
+                : "player-config-preset-notice"
+            }
+            role="status"
+            data-preset-notice={presetNotice}
+          >
+            {presetNoticeText}
+          </p>
+        )}
       </div>
 
       <PlayerSettings
