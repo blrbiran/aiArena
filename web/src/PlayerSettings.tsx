@@ -47,6 +47,8 @@ export interface PlayerSettingsLabels {
   readonly aliasLabel: string;
   readonly teamLabel: string;
   readonly teamNone: string;
+  readonly teamHelp: string;
+  readonly teamPlaceholder: string;
   readonly teamVermilion: string;
   readonly teamTeal: string;
   readonly driverLabel: string;
@@ -83,6 +85,9 @@ const EN_LABELS: PlayerSettingsLabels = Object.freeze({
   aliasLabel: "Alias",
   teamLabel: "Team",
   teamNone: "No team",
+  teamHelp:
+    "Fixed-team drafts allow 2 to 4 players and 2 to player-count distinct team labels (including 3 teams or 4 singleton teams).",
+  teamPlaceholder: "e.g. Red (custom label)",
   teamVermilion: "Vermilion",
   teamTeal: "Teal",
   driverLabel: "Driver",
@@ -120,6 +125,9 @@ const ZH_CN_LABELS: PlayerSettingsLabels = Object.freeze({
   aliasLabel: "别名",
   teamLabel: "队伍",
   teamNone: "无队伍",
+  teamHelp:
+    "固定队伍草稿支持 2 到 4 名玩家与 2 到玩家人数支不同队伍标签（包括 3 支队伍或 4 支单人队）。",
+  teamPlaceholder: "例如：红队（可自定义）",
   teamVermilion: "朱红队",
   teamTeal: "青绿队",
   driverLabel: "驱动",
@@ -324,8 +332,23 @@ export function PlayerSettings({
   };
   const titleId = useId();
   const teamModeName = useId();
+  const teamListId = useId();
   const removeDisabled = !canRemovePlayer(config);
   const addDisabled = !canAddPlayer(config);
+  const teamSuggestions = Array.from(
+    new Set([
+      ...STANDARD_TEAMS,
+      ...config.players
+        .map((player) => player.team)
+        .filter((team): team is string => team !== null),
+    ]),
+  );
+  const teamDisplay = (team: string): string =>
+    team === "vermilion"
+      ? text.teamVermilion
+      : team === "teal"
+        ? text.teamTeal
+        : team;
 
   return (
     <section className="player-settings" aria-labelledby={titleId}>
@@ -362,15 +385,15 @@ export function PlayerSettings({
 
       <fieldset className="player-settings-players">
         <legend>{text.playersLegend}</legend>
+        <p className="player-settings-help">{text.teamHelp}</p>
+        <datalist id={teamListId}>
+          {teamSuggestions.map((team) => (
+            <option key={team} value={team}>
+              {teamDisplay(team)}
+            </option>
+          ))}
+        </datalist>
         {config.players.map((player, index) => {
-          const teamOptions: readonly string[] = [
-            ...STANDARD_TEAMS,
-            ...(player.team !== null && !STANDARD_TEAMS.includes(
-              player.team as (typeof STANDARD_TEAMS)[number],
-            )
-              ? [player.team]
-              : []),
-          ];
           const providerIds = config.providers.map((provider) => provider.id);
           const providerOptions: readonly string[] =
             player.providerId !== null &&
@@ -402,9 +425,12 @@ export function PlayerSettings({
 
               <label className="player-settings-field">
                 <span>{text.teamLabel}</span>
-                <select
+                <input
+                  type="text"
                   name={`players.${index}.team`}
                   value={player.team ?? ""}
+                  list={teamListId}
+                  placeholder={text.teamPlaceholder}
                   onChange={(event) => {
                     const value = event.currentTarget.value;
                     onChange(
@@ -413,18 +439,7 @@ export function PlayerSettings({
                       }),
                     );
                   }}
-                >
-                  <option value="">{text.teamNone}</option>
-                  {teamOptions.map((team) => (
-                    <option key={team} value={team}>
-                      {team === "vermilion"
-                        ? text.teamVermilion
-                        : team === "teal"
-                          ? text.teamTeal
-                          : team}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
 
               <label className="player-settings-field">

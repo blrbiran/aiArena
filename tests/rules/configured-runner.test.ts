@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -826,5 +827,231 @@ test("signed timeout constant remains 600000 and invalid caller deadline is reje
       provider: createFakeDecisionProvider(),
     }),
     /deadlineMs/,
+  );
+});
+
+test("CLI run --driver fake supports 3 teams and 4 singleton teams with matching replay teamRanking", () => {
+  withTempDir((dir) => {
+    const cases = [
+      {
+        name: "three-teams",
+        teams: ["Crimson", "Cobalt", "Gold"],
+      },
+      {
+        name: "four-singletons",
+        teams: ["North", "East", "South", "West"],
+      },
+    ];
+    for (const fixture of cases) {
+      const configPath = path.join(dir, `${fixture.name}.json`);
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          teamMode: "fixed",
+          players: fixture.teams.map((team, index) => ({
+            alias: `P${index + 1}`,
+            team,
+            driver: "script",
+            model: null,
+            providerId: null,
+          })),
+          providers: [],
+        }),
+      );
+      const outPath = path.join(dir, `${fixture.name}.jsonl`);
+      const args = [
+        "run",
+        "--config",
+        configPath,
+        "--driver",
+        "fake",
+        "--seed",
+        "42",
+        "--max-rounds",
+        "2",
+        "--timeout-ms",
+        "200",
+      ];
+      const run = runCli([...args, "--out", outPath]);
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(
+        run.stdout,
+        new RegExp(`teamRanking [^,]*(?:,[^,]*){${fixture.teams.length - 1}},`),
+      );
+      const runTeamRanking = /teamRanking ([^,]+(?:,[^,]+)*?), \d+ byte/.exec(
+        run.stdout,
+      )?.[1];
+      assert.ok(runTeamRanking !== undefined, run.stdout);
+      const runTeams = runTeamRanking.split(",");
+      assert.equal(runTeams.length, fixture.teams.length);
+      assert.deepEqual([...runTeams].sort(), [...fixture.teams].sort());
+
+      const replay = runCli(["replay", outPath]);
+      assert.equal(replay.status, 0, replay.stderr);
+      assert.match(
+        replay.stdout,
+        new RegExp(`teamRanking ${runTeamRanking.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+      );
+
+      const raw = readFileSync(outPath, "utf8");
+      const records = parseLog(raw);
+      const header = records[0];
+      const rules = header.rules as Record<string, unknown>;
+      assert.equal(rules.gameMode, "fixed-teams");
+      assert.deepEqual((rules.players as Record<string, unknown>).teams, fixture.teams);
+      const statePlayers = (header.initialState as {
+        players: Array<{ id: string; team: string }>;
+      }).players;
+      assert.deepEqual(
+        statePlayers.map((player) => [player.id, player.team]),
+        fixture.teams.map((team, index) => [`p${index + 1}`, team]),
+      );
+      const report = replayGameLog(raw);
+      assert.deepEqual(report.teamRanking, runTeams);
+    }
+  });
+});
+
+test("CLI legacy Red/red 2-player fixed config runs and replays with case-sensitive team identity", () => {
+  withTempDir((dir) => {
+    const configPath = path.join(dir, "case-sensitive.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        teamMode: "fixed",
+        players: [
+          { alias: "A", team: "Red", driver: "script" },
+          { alias: "B", team: "red", driver: "script" },
+        ],
+        providers: [],
+      }),
+    );
+    const outPath = path.join(dir, "case-sensitive.jsonl");
+    const run = runCli([
+      "run",
+      "--config",
+      configPath,
+      "--driver",
+      "fake",
+      "--seed",
+      "42",
+      "--max-rounds",
+      "2",
+      "--timeout-ms",
+      "200",
+      "--out",
+      outPath,
+    ]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /teamRanking red,Red,/);
+
+    const replay = runCli(["replay", outPath]);
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.match(
+      replay.stdout,
+      /replay ok: 2 round\(s\), final state [0-9a-f]{64}, teamRanking red,Red/,
+    );
+
+    const raw = readFileSync(outPath, "utf8");
+    const header = parseLog(raw)[0];
+    const rules = header.rules as Record<string, unknown>;
+    assert.deepEqual((rules.players as Record<string, unknown>).teams, [
+      "Red",
+      "red",
+    ]);
+    const statePlayers = (header.initialState as {
+      players: Array<{ id: string; team: string }>;
+    }).players;
+    assert.deepEqual(
+      statePlayers.map((player) => [player.id, player.team]),
+      [
+        ["p1", "Red"],
+        ["p2", "red"],
+      ],
+    );
+    assert.deepEqual(replayGameLog(raw).teamRanking, ["red", "Red"]);
+  });
+});
+
+test("legacy two-team fixed and FFA configured logs keep byte-identical hashes", async () => {
+  const fixedRaw = {
+    teamMode: "fixed",
+    players: [
+      { alias: "Red1", team: "Red", driver: "script" },
+      {
+        alias: "Red2",
+        team: "Red",
+        driver: "openai",
+        model: "fixture-red",
+        providerId: "fixture-provider",
+      },
+      { alias: "Blue1", team: "Blue", driver: "script" },
+      {
+        alias: "Blue2",
+        team: "Blue",
+        driver: "openai",
+        model: "fixture-blue",
+        providerId: "fixture-provider",
+      },
+    ],
+    providers: [
+      {
+        id: "fixture-provider",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKeyEnv: "FIXED_FIXTURE_API_KEY_ENV",
+      },
+    ],
+  };
+  const fixedConfig = validConfig(fixedRaw);
+  const fixedResult = await runConfiguredMatch({
+    config: fixedConfig,
+    seed: 42,
+    rules: normalizeRuleset({ maxRounds: 2 }),
+    deadlineMs: 200,
+    provider: createFakeDecisionProvider(),
+  });
+  assert.deepEqual(fixedResult.teamRanking, ["Red", "Blue"]);
+  assert.equal(
+    createHash("sha256").update(fixedResult.logBytes, "utf8").digest("hex"),
+    "88c4add2905b80db5f258a5522f05477d871ba4867da97218f3c386cd84d64c2",
+  );
+
+  const ffaRaw = {
+    teamMode: "ffa",
+    players: [
+      {
+        alias: "Alpha",
+        team: null,
+        driver: "openai",
+        model: "fixture-alpha",
+        providerId: "fixture-provider",
+      },
+      {
+        alias: "Beta",
+        team: null,
+        driver: "openai",
+        model: "fixture-beta",
+        providerId: "fixture-provider",
+      },
+    ],
+    providers: [
+      {
+        id: "fixture-provider",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKeyEnv: "FIXTURE_API_KEY_ENV",
+      },
+    ],
+  };
+  const ffaResult = await runConfiguredMatch({
+    config: validConfig(ffaRaw),
+    seed: 42,
+    rules: normalizeRuleset({ maxRounds: 2 }),
+    deadlineMs: 200,
+    provider: createFakeDecisionProvider(),
+  });
+  assert.equal(ffaResult.teamRanking, null);
+  assert.equal(
+    createHash("sha256").update(ffaResult.logBytes, "utf8").digest("hex"),
+    "878e0b4e97837c999ecac52c2e70bc0943a299db761e37e46eb84d6f7bad85a9",
   );
 });

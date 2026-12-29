@@ -239,7 +239,7 @@ test("alias, team, driver, model, provider and team mode field wiring updates on
 
   const markup = render(updated);
   assert.match(markup, /value="Ace"/);
-  assert.match(markup, /value="vermilion" selected/);
+  assert.match(markup, /name="players\.0\.team"[^>]*value="vermilion"/);
   assert.match(markup, /value="openai" selected/);
   assert.match(markup, /value="fixture-model-v1"/);
   assert.match(markup, /value="prov-a" selected/);
@@ -378,4 +378,39 @@ test("labels are provided in EN and zh-CN and can be overridden by props", () =>
 
   // Only edit controls exist; nothing claims to start or call an LLM.
   assert.equal(/<button[^>]*>[^<]*(start|connect|run llm)/i.test(enMarkup), false);
+});
+
+test("team fields accept user-defined labels and show generalized team help in EN and zh-CN", () => {
+  const initial = baseConfig(3);
+  const custom = mod.updatePlayer(
+    mod.updatePlayer(initial, 0, { team: "Crimson" }),
+    1,
+    { team: "Cobalt" },
+  );
+  const enMarkup = render(mod.updatePlayer(custom, 2, { team: "Gold" }));
+  assert.match(enMarkup, /name="players\.0\.team"[^>]*value="Crimson"/);
+  assert.match(enMarkup, /name="players\.1\.team"[^>]*value="Cobalt"/);
+  assert.match(enMarkup, /name="players\.2\.team"[^>]*value="Gold"/);
+  assert.match(
+    enMarkup,
+    /<input[^>]*list="[^"]*"[^>]*name="players\.0\.team"|<input[^>]*name="players\.0\.team"[^>]*list="/,
+  );
+  assert.match(enMarkup, /<datalist/);
+  assert.match(enMarkup, /value="Crimson"/);
+  assert.match(enMarkup, /2 to player-count distinct team labels/i);
+  assert.match(enMarkup, /3 teams or 4 singleton teams/i);
+
+  const zhMarkup = render(custom, { language: "zh-CN" });
+  assert.match(zhMarkup, /2 到玩家人数支不同队伍标签/);
+  assert.match(zhMarkup, /3 支队伍或 4 支单人队/);
+  assert.match(zhMarkup, /name="players\.0\.team"[^>]*value="Crimson"/);
+  assert.doesNotMatch(zhMarkup, /2 to player-count distinct team labels/i);
+
+  const en = mod.playerSettingsLabels("en");
+  const zh = mod.playerSettingsLabels("zh-CN");
+  assert.ok(en.teamHelp.length > 0);
+  assert.ok(zh.teamHelp.length > 0);
+  assert.notEqual(en.teamHelp, zh.teamHelp);
+  assert.ok(en.teamPlaceholder.length > 0);
+  assert.ok(zh.teamPlaceholder.length > 0);
 });

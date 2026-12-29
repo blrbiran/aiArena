@@ -117,9 +117,10 @@ bounds: `--seed` unsigned 32-bit, `--max-rounds` `1..1000`, `--timeout-ms`
 `1..600000` (default `600000`), plus the openai-only `--max-attempts`,
 `--max-response-bytes` and `--max-requests` bounds above. Invalid player configs
 exit 1 without writing output; unknown/unsupported drivers exit 2. To run a
-fixed-team fixture, export
-or prepare a config with `teamMode: "fixed"` and assign every player to one of
-two distinct teams. Use the same `run --driver fake` command with that config;
+fixed-team fixture, export or prepare a config with `teamMode: "fixed"` and
+assign every player to a team. Use at least two distinct labels; there can be
+as many teams as players, including one player per team. Labels are
+case-sensitive. Use the same `run --driver fake` command with that config;
 its `teamRanking` (also printed by `replay` for that log) is a team result, not a
 personal win or a model evaluation.
 The Web Play button still runs the offline FFA demo.

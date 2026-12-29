@@ -431,11 +431,14 @@ export function normalize(input: unknown): ConfigValidationResult {
           distinctTeams.add(record.team);
         }
       }
-      if (distinctTeams.size !== 2) {
+      const maxDistinct = Math.max(2, Math.min(4, input.players.length));
+      if (distinctTeams.size < 2 || distinctTeams.size > maxDistinct) {
         addIssue(
           "teamMode",
           "fixed_team_count",
-          "fixed team mode requires exactly two distinct teams among players",
+          input.players.length === 2
+            ? "fixed team mode requires exactly two distinct teams among players"
+            : `fixed team mode requires 2 to ${maxDistinct} distinct teams among players`,
         );
       }
     }
