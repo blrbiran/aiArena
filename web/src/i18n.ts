@@ -121,6 +121,24 @@ const EN_MESSAGES = {
   naNetworkLabel: "Network multiplayer",
   naNetworkReason:
     "Not available: every match is a local deterministic simulation with no server connection.",
+  fieldRing: "Electromagnetic ring",
+  hintRing:
+    "On for new matches: starts at round 5, shrinks every 3 rounds, first ring damage at round 8. Off keeps legacy no-ring rules and hash.",
+  ringPanelAria: "Electromagnetic ring status",
+  ringStatusLabel: "Electromagnetic ring",
+  ringToggle: "Show ring overlay",
+  ringStatusInactive:
+    "Ring starts at round {startRound}; full board safe.",
+  ringStatusFullBoard:
+    "Ring active ({damage} damage per round); full board is safe — no cells take ring damage yet.",
+  ringStatusShrunk:
+    "Safe zone rows {minRow}–{maxRow}, cols {minCol}–{maxCol} (inclusive); outside takes {damage} HP at ring settlement.",
+  ringDamageListTitle: "Ring damage recorded this round",
+  ringDamageEvent:
+    "{actorId} took {amount} ring damage ({hpBefore} → {hpAfter} HP)",
+  resultRingDamageSuffix:
+    "; ring damage -{amount} HP ({hpBefore} → {hpAfter})",
+  causeRing: "ring",
   resultsAria: "Current-match final results",
   resultsEyebrow: "Current match",
   resultsTitle: "Final results",
@@ -398,6 +416,24 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   naShieldReason: "暂不可用：引擎只结算移动、射击、装填与等待；护盾和终极技能只是传输结构，尚无规则。",
   naNetworkLabel: "联机多人",
   naNetworkReason: "暂不可用：每场对局都是本地确定性模拟，不连接服务器。",
+  fieldRing: "电磁圈",
+  hintRing:
+    "新对局默认开启：第 5 回合开始，每 3 回合缩一圈，第 8 回合首次圈伤。关闭后沿用无圈旧规则与哈希。",
+  ringPanelAria: "电磁圈状态",
+  ringStatusLabel: "电磁圈",
+  ringToggle: "显示电磁圈覆盖层",
+  ringStatusInactive:
+    "电磁圈将于第 {startRound} 回合开始；当前全图安全。",
+  ringStatusFullBoard:
+    "电磁圈已激活（每回合 {damage} 点伤害）；当前全图安全，尚无会受到圈伤的格子。",
+  ringStatusShrunk:
+    "安全区：行 {minRow}–{maxRow}，列 {minCol}–{maxCol}（含边界）；圈外伤在圈结算时扣除 {damage} 点生命。",
+  ringDamageListTitle: "本回合已记录的圈伤",
+  ringDamageEvent:
+    "{actorId} 受到 {amount} 点电磁圈伤害（生命 {hpBefore} → {hpAfter}）",
+  resultRingDamageSuffix:
+    "；电磁圈伤害 -{amount} 点（生命 {hpBefore} → {hpAfter}）",
+  causeRing: "电磁圈",
   resultsAria: "本局最终名次",
   resultsEyebrow: "当前对局",
   resultsTitle: "本局名次",

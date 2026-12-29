@@ -80,6 +80,7 @@ export interface ScriptBatchShotDamageOptions {
 export interface ScriptBatchPlanOptions extends ScriptBatchShotDamageOptions {
   readonly seeds: readonly number[];
   readonly maxRounds?: number;
+  readonly ring?: boolean;
 }
 
 export interface ScriptBatchPlan {
@@ -116,7 +117,8 @@ export function planScriptBatch(
       key !== "distanceFalloff" &&
       key !== "flatDamage" &&
       key !== "distinguishGrazes" &&
-      key !== "grazeDamageBps",
+      key !== "grazeDamageBps" &&
+      key !== "ring",
   );
   if (unknownKeys.length > 0) {
     throw new ScriptBatchInputError(
@@ -184,6 +186,12 @@ export function planScriptBatch(
       `grazeDamageBps must be an integer between 0 and ${GRAZE_DAMAGE_BPS_FULL}`,
     );
   }
+  if (
+    options.ring !== undefined &&
+    typeof options.ring !== "boolean"
+  ) {
+    throw new ScriptBatchInputError("ring must be a boolean");
+  }
   const damage: Record<string, boolean | number> = {};
   if (options.distanceFalloff !== undefined) {
     damage.distanceFalloff = options.distanceFalloff;
@@ -199,6 +207,9 @@ export function planScriptBatch(
   }
   const rules = normalizeNewMatchRuleset({
     maxRounds,
+    ...(options.ring === undefined
+      ? {}
+      : { ring: { enabled: options.ring } }),
     ...(Object.keys(damage).length === 0
       ? {}
       : { damage: damage as NonNullable<RulesetInput["damage"]> }),
@@ -368,6 +379,7 @@ export interface RunScriptBatchOptions extends ScriptBatchShotDamageOptions {
   readonly seeds: readonly number[];
   readonly outDir: string;
   readonly maxRounds?: number;
+  readonly ring?: boolean;
   readonly bootstrap?: BootstrapOptions;
 }
 
@@ -398,7 +410,8 @@ export function runScriptBatch(
       key !== "distanceFalloff" &&
       key !== "flatDamage" &&
       key !== "distinguishGrazes" &&
-      key !== "grazeDamageBps",
+      key !== "grazeDamageBps" &&
+      key !== "ring",
   );
   if (unknownKeys.length > 0) {
     throw new ScriptBatchInputError(
@@ -418,6 +431,7 @@ export function runScriptBatch(
   const plan = planScriptBatch({
     seeds: options.seeds,
     ...(options.maxRounds === undefined ? {} : { maxRounds: options.maxRounds }),
+    ...(options.ring === undefined ? {} : { ring: options.ring }),
     ...(options.distanceFalloff === undefined
       ? {}
       : { distanceFalloff: options.distanceFalloff }),
@@ -566,6 +580,7 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
     "--max-rounds",
     "--bootstrap-resamples",
     "--bootstrap-seed",
+    "--ring",
     "--distance-falloff",
     "--flat-damage",
     "--distinguish-grazes",
@@ -601,6 +616,7 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
     seeds: readonly number[];
     outDir: string;
     maxRounds?: number;
+    ring?: boolean;
     bootstrap?: BootstrapOptions;
     distanceFalloff?: boolean;
     flatDamage?: number;
@@ -613,6 +629,15 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
   const maxRoundsText = values.get("--max-rounds");
   if (maxRoundsText !== undefined) {
     options.maxRounds = parseStrictInteger(maxRoundsText, "--max-rounds");
+  }
+  const ringText = values.get("--ring");
+  if (ringText !== undefined) {
+    if (ringText !== "on" && ringText !== "off") {
+      throw new ScriptBatchInputError(
+        `--ring must be "on" or "off", got ${JSON.stringify(ringText)}`,
+      );
+    }
+    options.ring = ringText === "on";
   }
   const distanceFalloffText = values.get("--distance-falloff");
   if (distanceFalloffText !== undefined) {

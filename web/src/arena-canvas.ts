@@ -7,6 +7,7 @@ import {
   type ArenaFrame,
   type ArenaShot,
 } from "./arena-frame.ts";
+import { deriveRingDisplay } from "./ring-display.ts";
 import { drawTerrainObstacle } from "./terrain-art.ts";
 
 export { deriveHeading, interpolateHeading } from "./arena-frame.ts";
@@ -607,7 +608,63 @@ function drawTanks(
  * Programmatic Canvas 2D renderer for the AI Arena board.
  * No external assets, fonts, images or network resources are used.
  */
-export function drawArena(canvas: HTMLCanvasElement, frame: ArenaFrame): void {
+
+/**
+ * Draw the recorded safe-zone overlay using only the shared O(1) ring bounds
+ * helper. Nothing is drawn before the ring is active or while inset is 0, so
+ * early/full-board rounds never show false danger cells.
+ */
+export function drawRingOverlay(
+  context: CanvasRenderingContext2D,
+  state: State,
+  layout: BoardLayout,
+): boolean {
+  const display = deriveRingDisplay(state.rules, state.round);
+  if (display === null || !display.hasDangerCells) {
+    return false;
+  }
+  const cell = layout.cellSize;
+  if (cell <= 0) {
+    return false;
+  }
+  const { minRow, maxRow, minCol, maxCol } = display.safeRect;
+  const boardX = layout.originX;
+  const boardY = layout.originY;
+  const boardRight = boardX + layout.boardWidth;
+  const boardBottom = boardY + layout.boardHeight;
+  const safeX = boardX + minCol * cell;
+  const safeY = boardY + minRow * cell;
+  const safeWidth = (maxCol - minCol + 1) * cell;
+  const safeHeight = (maxRow - minRow + 1) * cell;
+
+  context.save();
+  context.fillStyle = "rgba(220, 38, 38, 0.18)";
+  if (safeY > boardY) {
+    context.fillRect(boardX, boardY, layout.boardWidth, safeY - boardY);
+  }
+  const bottomY = safeY + safeHeight;
+  if (bottomY < boardBottom) {
+    context.fillRect(boardX, bottomY, layout.boardWidth, boardBottom - bottomY);
+  }
+  if (safeX > boardX) {
+    context.fillRect(boardX, safeY, safeX - boardX, safeHeight);
+  }
+  const rightX = safeX + safeWidth;
+  if (rightX < boardRight) {
+    context.fillRect(rightX, safeY, boardRight - rightX, safeHeight);
+  }
+  context.strokeStyle = "rgba(234, 88, 12, 0.9)";
+  context.lineWidth = Math.max(1.5, cell * 0.08);
+  context.strokeRect(safeX, safeY, safeWidth, safeHeight);
+  context.restore();
+  return true;
+}
+
+export function drawArena(
+  canvas: HTMLCanvasElement,
+  frame: ArenaFrame,
+  options: { readonly showRingOverlay?: boolean } = {},
+): void {
   const context = canvas.getContext("2d");
   if (context === null) {
     return;
@@ -628,6 +685,9 @@ export function drawArena(canvas: HTMLCanvasElement, frame: ArenaFrame): void {
   context.save();
   try {
     drawBoard(context, frame.state, layout, width, height);
+    if (options.showRingOverlay !== false) {
+      drawRingOverlay(context, frame.state, layout);
+    }
     // Rotate existing turrets toward the new aim first; reveal tracers only
     // after the short shortest-arc heading rotation completes.
     const rotating =

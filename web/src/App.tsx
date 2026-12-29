@@ -65,6 +65,12 @@ import { ViewerImportPanel } from "./ViewerImportPanel.tsx";
 import { ResumableMatchesPanel } from "./ResumableMatchesPanel.tsx";
 import { postMoveShotsCueText } from "./post-move-shots-cue.ts";
 import {
+  deriveRingDisplay,
+  ringDamageMarkersFromEvents,
+  ringDamageMarkerText,
+  ringStatusText,
+} from "./ring-display.ts";
+import {
   createViewerImportSession,
   exitImportedPlayback,
   shouldInvalidateViewerImportOnNavigation,
@@ -116,11 +122,13 @@ function ArenaCanvas({
   label,
   animateHeadings,
   roundIntervalMs,
+  showRingOverlay,
 }: {
   readonly frame: ArenaFrame;
   readonly label: string;
   readonly animateHeadings: boolean;
   readonly roundIntervalMs: number;
+  readonly showRingOverlay: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const displayFrameRef = useRef<ArenaFrame>(frame);
@@ -135,7 +143,7 @@ function ArenaCanvas({
       return;
     }
     displayFrameRef.current = nextFrame;
-    drawArena(canvas, nextFrame);
+    drawArena(canvas, nextFrame, { showRingOverlay });
   };
 
   const syncAndPaintRef = useRef<() => void>(() => {});
@@ -261,6 +269,13 @@ function ArenaCanvas({
       }
     };
   }, [frame, animateHeadings]);
+
+  useEffect(() => {
+    if (canvasRef.current === null) {
+      return;
+    }
+    paintRef.current(displayFrameRef.current);
+  }, [showRingOverlay]);
 
   return (
     <div className="canvas-bezel">
@@ -832,6 +847,15 @@ function SettingsPage({
               min={0}
               onChange={(value) => onChange({ minSpawnDistance: value })}
             />
+            <SwitchField
+              label={tr("fieldRing")}
+              name="ring"
+              value={settings.ring}
+              onLabel={tr("optionSwitchOn")}
+              offLabel={tr("optionSwitchOff")}
+              hint={tr("hintRing")}
+              onChange={(value) => onChange({ ring: value })}
+            />
             <NumberField
               label={tr("fieldDamageRange")}
               value={settings.damageRange}
@@ -1024,6 +1048,7 @@ export function App() {
   const [cursor, setCursor] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<number>(1);
+  const [showRingOverlay, setShowRingOverlay] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [playerDraft, setPlayerDraft] = useState<PlayerConfig>(() =>
     createInitialPlayerConfig(),
@@ -1263,6 +1288,13 @@ export function App() {
   const recordedRulesVersion =
     replay?.frames[0]?.state.rules.rulesVersion ?? null;
   const postMoveCue = postMoveShotsCueText(recordedRulesVersion, language);
+  const ringDisplay = deriveRingDisplay(currentFrame.state.rules, currentFrame.state.round);
+  const ringDamageMarkers =
+    ringDisplay === null || replay === null || safeCursor <= 0
+      ? []
+      : ringDamageMarkersFromEvents(
+          replay.rounds[safeCursor - 1]?.events ?? [],
+        );
   playbackRef.current = { replay, imported: importedMatch, cursor: safeCursor, playing };
 
   const togglePlay = () => {
@@ -1404,12 +1436,58 @@ export function App() {
               label={boardLabel}
               animateHeadings={playing && page === "play"}
               roundIntervalMs={900 / speed}
+              showRingOverlay={showRingOverlay}
             />
 
             <p className="terrain-note">
               <strong>{tr("terrainCoverLabel")}</strong>{" "}
               <span>{tr("terrainCoverNote")}</span>
             </p>
+
+            {ringDisplay === null ? null : (
+              <section
+                className="ring-panel"
+                aria-label={tr("ringPanelAria")}
+                data-ring-status={
+                  !ringDisplay.active
+                    ? "inactive"
+                    : ringDisplay.hasDangerCells
+                      ? "shrunk"
+                      : "active"
+                }
+              >
+                <div className="ring-panel-head">
+                  <strong>{tr("ringStatusLabel")}</strong>
+                  <label className="ring-toggle">
+                    <input
+                      type="checkbox"
+                      checked={showRingOverlay}
+                      onChange={(event) =>
+                        setShowRingOverlay(event.currentTarget.checked)
+                      }
+                    />
+                    {tr("ringToggle")}
+                  </label>
+                </div>
+                <p className="ring-status">
+                  {ringStatusText(ringDisplay, language)}
+                </p>
+                {showRingOverlay && ringDamageMarkers.length > 0 ? (
+                  <div className="ring-markers" data-ring-damage-markers>
+                    <span className="ring-markers-title">
+                      {tr("ringDamageListTitle")}
+                    </span>
+                    <ul>
+                      {ringDamageMarkers.map((marker, index) => (
+                        <li key={`${marker.actorId}-${marker.round}-${index}`}>
+                          {ringDamageMarkerText(marker, language)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </section>
+            )}
 
             {postMoveCue === null ? null : (
               <p

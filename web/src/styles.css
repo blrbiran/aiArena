@@ -336,6 +336,71 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.ring-panel {
+  max-width: 760px;
+  margin: 8px auto 0;
+  padding: 8px 10px;
+  border: 1.5px solid rgba(234, 88, 12, 0.4);
+  border-radius: 12px;
+  background: rgba(255, 247, 237, 0.78);
+  color: var(--ink);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.ring-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.ring-panel strong {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.ring-toggle {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1.5px solid rgba(43, 41, 37, 0.28);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.76);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ring-toggle input {
+  margin: 0 4px 0 0;
+}
+
+.ring-toggle:has(input:checked) {
+  border-color: rgba(194, 65, 12, 0.55);
+  background: rgba(255, 237, 213, 0.92);
+}
+
+.ring-status,
+.ring-markers {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.ring-markers-title {
+  font-weight: 700;
+}
+
+.ring-markers ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.ring-markers li {
+  overflow-wrap: anywhere;
+}
+
 .post-move-shots-cue {
   max-width: 760px;
   margin: 8px auto 0;
