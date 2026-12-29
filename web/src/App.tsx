@@ -75,6 +75,11 @@ import {
   resumableMatchesErrorMessageKey,
   startPracticeMatch,
 } from "./resumable-matches.ts";
+import watchDemoExportText from "./fixtures/watch-demo-export.json?raw";
+import {
+  deriveKeyRounds,
+  keyRoundReasonMessageKey,
+} from "./key-rounds.ts";
 import { postMoveShotsCueText } from "./post-move-shots-cue.ts";
 import {
   deriveRingDisplay,
@@ -111,6 +116,7 @@ type NewMatchMode = "offline" | "approved";
 
 type ReplayIngestSource =
   | Readonly<{ kind: "file"; file: File; size: number }>
+  | Readonly<{ kind: "demo"; text: string; size: null }>
   | Readonly<{
       kind: "watch";
       matchId: string;
@@ -1121,8 +1127,9 @@ export function App() {
   const [watchReplayError, setWatchReplayError] =
     useState<ReplayIngestError | null>(null);
   const [replayLoadSource, setReplayLoadSource] = useState<
-    "file" | "saved-match" | null
+    "file" | "saved-match" | "demo" | null
   >(null);
+  const [demoError, setDemoError] = useState<ViewerImportError | null>(null);
   const [replayHeadingFocusToken, setReplayHeadingFocusToken] = useState(0);
   const replayHeadingRef = useRef<HTMLHeadingElement>(null);
   const [newMatchMode, setNewMatchMode] = useState<NewMatchMode>("offline");
@@ -1150,7 +1157,9 @@ export function App() {
       readText: (source, signal) =>
         source.kind === "file"
           ? source.file.text()
-          : fetchResumableMatchExportText(source.matchId, undefined, signal),
+          : source.kind === "demo"
+            ? Promise.resolve(source.text)
+            : fetchResumableMatchExportText(source.matchId, undefined, signal),
       getPlayback: () => playbackRef.current,
       mapReadError: (readError, source) => {
         if (source.kind === "watch") {
@@ -1179,11 +1188,16 @@ export function App() {
         }
         setWatchReplayBusyId(null);
         setWatchReplayError(null);
+        setDemoError(null);
         if (source.kind === "watch" && source.origin === "practice") {
           setPracticeError(null);
         }
         setImportedMatch(imported);
-        setReplayLoadSource(source.kind === "watch" ? "saved-match" : "file");
+        if (source.kind === "demo") {
+          setReplayLoadSource("demo");
+        } else {
+          setReplayLoadSource(source.kind === "watch" ? "saved-match" : "file");
+        }
         setReplay(state.replay);
         setCursor(state.cursor);
         setPlaying(state.playing);
@@ -1192,7 +1206,11 @@ export function App() {
         if (source.kind === "watch") {
           setReplayHeadingFocusToken((current) => current + 1);
         }
-        if (source.kind === "file" || source.kind === "watch") {
+        if (
+          source.kind === "file" ||
+          source.kind === "watch" ||
+          source.kind === "demo"
+        ) {
           setPage("play");
         }
       },
@@ -1205,6 +1223,16 @@ export function App() {
           return;
         }
         setWatchReplayBusyId(null);
+        if (source.kind === "demo") {
+          setDemoError(
+            importError instanceof ViewerImportError
+              ? importError
+              : new ViewerImportError("invalid_schema", "$"),
+          );
+          setError(null);
+          setPlaying(false);
+          return;
+        }
         if (source.kind === "watch") {
           if (source.origin === "practice") {
             setPracticeError(importError);
@@ -1281,6 +1309,7 @@ export function App() {
     setWatchReplayError(null);
     setReplayLoadSource(null);
     setPracticeError(null);
+    setDemoError(null);
     try {
       const config = buildGameConfig(draft);
       const started = await startPracticeMatch(config);
@@ -1327,6 +1356,7 @@ export function App() {
     }
     setWatchReplayBusyId(null);
     setWatchReplayError(null);
+    setDemoError(null);
     if (
       shouldInvalidateViewerImportOnNavigation(page, nextPage) ||
       (page === "new" && nextPage !== "new") ||
@@ -1429,6 +1459,7 @@ export function App() {
     setWatchReplayBusyId(null);
     setWatchReplayError(null);
     setViewerImportError(null);
+    setDemoError(null);
     viewerImportSessionRef.current?.select({
       kind: "file",
       file,
@@ -1436,8 +1467,24 @@ export function App() {
     });
   };
 
+  const handleWatchDemo = (): void => {
+    navigationGenerationRef.current += 1;
+    setPracticeError(null);
+    setWatchReplayBusyId(null);
+    setWatchReplayError(null);
+    setViewerImportError(null);
+    setDemoError(null);
+    setError(null);
+    viewerImportSessionRef.current?.select({
+      kind: "demo",
+      text: watchDemoExportText,
+      size: null,
+    });
+  };
+
   const handleWatchReplay = (matchId: string): void => {
     setViewerImportError(null);
+    setDemoError(null);
     setWatchReplayBusyId(matchId);
     setWatchReplayError(null);
     viewerImportSessionRef.current?.select({
@@ -1461,6 +1508,7 @@ export function App() {
     setCursor(next.cursor);
     setPlaying(next.playing);
     setViewerImportError(null);
+    setDemoError(null);
     setError(null);
     if (returnToHistory) {
       navigateToPage("history");
@@ -1530,6 +1578,7 @@ export function App() {
           replay.rounds[safeCursor - 1]?.events ?? [],
         );
   playbackRef.current = { replay, imported: importedMatch, cursor: safeCursor, playing };
+  const keyRounds = useMemo(() => deriveKeyRounds(replay), [replay]);
 
   const togglePlay = () => {
     if (replay === null) {
@@ -1802,6 +1851,15 @@ export function App() {
                 >
                   {navText.navNewMatch}
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-control"
+                  data-action="watch-demo"
+                  title={tr("demoWatchTitle")}
+                  onClick={handleWatchDemo}
+                >
+                  {tr("demoWatch")}
+                </button>
               </div>
             </div>
 
@@ -1873,6 +1931,47 @@ export function App() {
                     }}
                   />
                 </label>
+                {keyRounds.length === 0 ? null : (
+                  <div
+                    className="key-round-jumps"
+                    role="group"
+                    aria-label={tr("keyRoundJumpsAria")}
+                  >
+                    <span className="key-round-jumps-label">
+                      {tr("keyRoundJumpsLabel")}
+                    </span>
+                    <div className="key-round-jumps-buttons">
+                      {keyRounds.map(({ round, reason }) => {
+                        const reasonLabel = tr(
+                          keyRoundReasonMessageKey(reason),
+                        );
+                        return (
+                          <button
+                            key={round}
+                            type="button"
+                            className="btn btn-control key-round-jump"
+                            data-key-round={round}
+                            data-key-round-reason={reason}
+                            aria-label={tr("keyRoundJumpAria", {
+                              round,
+                              reason: reasonLabel,
+                            })}
+                            aria-pressed={safeCursor === round}
+                            onClick={() => {
+                              setPlaying(false);
+                              setCursor(round);
+                            }}
+                          >
+                            {tr("keyRoundVisible", {
+                              round,
+                              reason: reasonLabel,
+                            })}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <>
@@ -1961,6 +2060,12 @@ export function App() {
                       ? viewerImportErrorMessage(practiceError, language)
                       : t(language, resumableMatchesErrorMessageKey(practiceError)),
                 })}
+              </p>
+            )}
+
+            {demoError === null ? null : (
+              <p className="error-banner" role="alert" data-demo-error>
+                {viewerImportErrorMessage(demoError, language)}
               </p>
             )}
 
