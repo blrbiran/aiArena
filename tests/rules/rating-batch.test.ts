@@ -160,6 +160,53 @@ function logWithWinner(seed: number, winner: "p1" | "p2"): string {
   });
 }
 
+function oneRoundDecisionLog(options: {
+  readonly seed: number;
+  readonly playerCount: number;
+  readonly rules: Ruleset;
+  readonly actionFor: (player: State["players"][number]) => Action;
+}): string {
+  const initial = createInitialState(
+    options.seed,
+    options.playerCount,
+    options.rules,
+  );
+  const decisions = initial.players.map((player) => ({
+    actorId: player.id,
+    action: options.actionFor(player),
+    reason: "round-cap fixture",
+  }));
+  const resolved = resolveRound(
+    initial,
+    decisions.map((decision) => ({
+      actorId: decision.actorId,
+      action: decision.action,
+    })),
+    options.rules,
+  );
+  const result = {
+    seed: options.seed,
+    playerCount: options.playerCount,
+    rules: options.rules,
+    initialState: initial,
+    rounds: [
+      {
+        round: resolved.state.round,
+        startState: initial,
+        decisions,
+        events: resolved.events,
+        endState: resolved.state,
+      },
+    ],
+    finalState: resolved.state,
+    eliminationRounds: Object.fromEntries(
+      initial.players.map((player) => [player.id, null]),
+    ),
+    ranking: [],
+  } as unknown as SimulationResult;
+  return canonicalJsonl(createGameLog(result));
+}
+
 function waitLog(seed: number, rules: Ruleset, playerCount: number): string {
   const initial = createInitialState(seed, playerCount, rules);
   const decisions = initial.players.map((player) => ({
@@ -965,4 +1012,140 @@ test("trajectory diagnostics compare rotations within the same pairing instead o
     assert.equal(block.trajectoryDifferentiating, false);
   }
   assert.equal(swap.trajectoryDifferentiatingSeedBlocks, 0);
+});
+
+test("round-cap diagnostics count alive teams for fixed-team matches, not alive players", () => {
+  const shared = {
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 2 },
+    maxRounds: 1,
+    illegal: { penaltyHp: 100, minHp: 0 },
+  } as const;
+  const fixedRules = normalizeRuleset({
+    ...shared,
+    gameMode: "fixed-teams",
+    players: { teams: ["Red", "Red", "Blue", "Blue"] },
+  });
+  const fixedElimLog = oneRoundDecisionLog({
+    seed: 42,
+    playerCount: 4,
+    rules: fixedRules,
+    actionFor: (player) =>
+      player.team === "Blue"
+        ? { type: "move", to: player.position }
+        : { type: "wait" },
+  });
+  const fixedCapLog = waitLog(42, fixedRules, 4);
+  assert.equal(
+    replayGameLog(fixedElimLog).finalState.players.filter((p) => p.alive).length,
+    2,
+    "fixture leaves two Red teammates alive on the final round",
+  );
+  assert.equal(
+    replayGameLog(fixedElimLog).finalState.round,
+    fixedRules.maxRounds,
+  );
+  const fixedCondition = baseCondition({
+    rulesetHash: hashCanonicalState(fixedRules),
+    playerCount: 4,
+    teamMode: "fixed",
+    seedList: [42],
+  });
+  const fourParticipants = scriptParticipants([
+    ["A", "a"],
+    ["B", "b"],
+    ["C", "c"],
+    ["D", "d"],
+  ]);
+  const fixedManifest = createBatchManifest({
+    condition: fixedCondition,
+    participants: fourParticipants,
+  });
+  const fixedElimSummary = summarizeRatingBatch({
+    runs: [
+      {
+        manifest: fixedManifest,
+        logs: fixedManifest.matches.map((match) => ({
+          matchId: match.matchId,
+          rawLog: fixedElimLog,
+        })),
+      },
+    ],
+    bootstrap: { resamples: 5, seed: 1 },
+  });
+  assert.equal(fixedElimSummary.conditions[0].diagnostics.roundCap.cappedMatches, 0);
+  assert.equal(fixedElimSummary.conditions[0].roundCapRate, 0);
+  const fixedCapSummary = summarizeRatingBatch({
+    runs: [
+      {
+        manifest: fixedManifest,
+        logs: fixedManifest.matches.map((match) => ({
+          matchId: match.matchId,
+          rawLog: fixedCapLog,
+        })),
+      },
+    ],
+    bootstrap: { resamples: 5, seed: 1 },
+  });
+  assert.equal(
+    fixedCapSummary.conditions[0].diagnostics.roundCap.cappedMatches,
+    fixedManifest.matches.length,
+  );
+  assert.equal(fixedCapSummary.conditions[0].roundCapRate, 1);
+
+  const ffaRules = normalizeRuleset(shared);
+  const ffaElimLog = oneRoundDecisionLog({
+    seed: 42,
+    playerCount: 2,
+    rules: ffaRules,
+    actionFor: (player) =>
+      player.id === "p2"
+        ? { type: "move", to: player.position }
+        : { type: "wait" },
+  });
+  const ffaCapLog = waitLog(42, ffaRules, 2);
+  const ffaCondition = baseCondition({
+    rulesetHash: hashCanonicalState(ffaRules),
+    playerCount: 2,
+    teamMode: "ffa",
+    seedList: [42],
+  });
+  const ffaManifest = createBatchManifest({
+    condition: ffaCondition,
+    participants: scriptParticipants([
+      ["A", "a"],
+      ["B", "b"],
+    ]),
+  });
+  const ffaElimSummary = summarizeRatingBatch({
+    runs: [
+      {
+        manifest: ffaManifest,
+        logs: ffaManifest.matches.map((match) => ({
+          matchId: match.matchId,
+          rawLog: ffaElimLog,
+        })),
+      },
+    ],
+    bootstrap: { resamples: 5, seed: 1 },
+  });
+  assert.equal(ffaElimSummary.conditions[0].diagnostics.roundCap.cappedMatches, 0);
+  assert.equal(ffaElimSummary.conditions[0].roundCapRate, 0);
+  const ffaCapSummary = summarizeRatingBatch({
+    runs: [
+      {
+        manifest: ffaManifest,
+        logs: ffaManifest.matches.map((match) => ({
+          matchId: match.matchId,
+          rawLog: ffaCapLog,
+        })),
+      },
+    ],
+    bootstrap: { resamples: 5, seed: 1 },
+  });
+  assert.equal(
+    ffaCapSummary.conditions[0].diagnostics.roundCap.cappedMatches,
+    ffaManifest.matches.length,
+  );
+  assert.equal(ffaCapSummary.conditions[0].roundCapRate, 1);
 });

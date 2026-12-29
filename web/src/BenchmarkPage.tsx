@@ -130,7 +130,7 @@ function formatError(
   return formatLabel(labels.errors[error], "maxKb", maxKb);
 }
 
-interface BenchmarkUiState {
+export interface BenchmarkUiState {
   readonly imported: BenchmarkImportState | null;
   readonly error: BenchmarkUiError | null;
   readonly pasteText: string;
@@ -139,9 +139,13 @@ interface BenchmarkUiState {
 export interface BenchmarkPageProps {
   readonly language?: BenchmarkPageLanguage;
   readonly initialSummaryText?: string;
+  readonly state?: BenchmarkUiState;
+  readonly onStateChange?: (next: BenchmarkUiState) => void;
 }
 
-function initialState(initialSummaryText?: string): BenchmarkUiState {
+export function createBenchmarkUiState(
+  initialSummaryText?: string,
+): BenchmarkUiState {
   if (initialSummaryText === undefined) {
     return { imported: null, error: null, pasteText: "" };
   }
@@ -156,15 +160,27 @@ function initialState(initialSummaryText?: string): BenchmarkUiState {
 export function BenchmarkPage({
   language = "en",
   initialSummaryText,
+  state: controlledState,
+  onStateChange,
 }: BenchmarkPageProps) {
   const labels = benchmarkPageLabels(language);
   const pasteId = useId();
-  const [ui, setUi] = useState<BenchmarkUiState>(() =>
-    initialState(initialSummaryText),
+  const [internalUi, setInternalUi] = useState<BenchmarkUiState>(() =>
+    createBenchmarkUiState(initialSummaryText),
   );
+  const ui = controlledState ?? internalUi;
+  const updateUi = (
+    updater: (current: BenchmarkUiState) => BenchmarkUiState,
+  ) => {
+    if (controlledState !== undefined && onStateChange !== undefined) {
+      onStateChange(updater(controlledState));
+    } else {
+      setInternalUi(updater);
+    }
+  };
 
   const importText = (text: string, sourceName: string | null) => {
-    setUi((current) => {
+    updateUi((current) => {
       const applied = applyScriptBatchText(current.imported, text, sourceName);
       if (applied.error !== null) {
         return { ...current, error: applied.error };
@@ -182,7 +198,7 @@ export function BenchmarkPage({
       return;
     }
     if (file.size > SCRIPT_BATCH_SUMMARY_MAX_BYTES) {
-      setUi((current) => ({ ...current, error: "too_large" }));
+      updateUi((current) => ({ ...current, error: "too_large" }));
       return;
     }
     void file.text().then(
@@ -190,7 +206,7 @@ export function BenchmarkPage({
         importText(text, file.name);
       },
       () => {
-        setUi((current) => ({ ...current, error: "unreadable" }));
+        updateUi((current) => ({ ...current, error: "unreadable" }));
       },
     );
   };
@@ -251,7 +267,7 @@ export function BenchmarkPage({
               value={ui.pasteText}
               placeholder={labels.pastePlaceholder}
               onChange={(event) =>
-                setUi((current) => ({
+                updateUi((current) => ({
                   ...current,
                   pasteText: event.currentTarget.value,
                 }))

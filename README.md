@@ -148,6 +148,22 @@ strategies in the browser; there are no provider/model/network calls.
   guesses order from remaining HP. This is the single current match only, not a
   multi-match ranking or LLM score.
 
+### Export and import an offline script benchmark summary
+
+Generate a real `summary.json` into a fresh directory with the offline script
+batch:
+
+```sh
+node scripts/run-script-batch.ts --seeds 42,43,44,45 --max-rounds 12 --out scratch/benchmark-42-45
+```
+
+Open the Web **Benchmark** / **基准测试** page and choose
+`scratch/benchmark-42-45/summary.json` (or paste its text) to view it as an
+offline script summary. The page validates only the imported
+`ai-arena-script-batch/1` summary shape locally; it is **not** verified logs and
+**not** a model ranking. The loaded report stays in memory across
+Play/Settings/Benchmark tab switches without browser storage.
+
 ### Build and serve the local Web preview
 
 Verified offline with the committed Web lockfile; builds into a fresh directory

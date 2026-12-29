@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { MAX_REASON_CODE_POINTS } from "../../src/decision-reply.ts";
@@ -364,4 +365,112 @@ test("prompt does not leak markers placed in disallowed fields, peer reasons, or
   });
   assert.equal(prompt.includes(marker), false);
   assert.ok(prompt.includes("ownAction move outcome=moved to=(row=2,col=1)"));
+});
+
+test("legacy FFA prompt bytes and version stay unchanged", () => {
+  const prompt = promptFor({
+    observation: makeObservation(),
+    rules: normalizeRuleset(),
+    feedback: null,
+  });
+  assert.equal(
+    createHash("sha256").update(prompt).digest("hex"),
+    "4aa6f1b6dec8e55a066f173a41a074fb189f82826d283f805871b320c08cd4f1",
+  );
+  assert.ok(prompt.includes(`PROMPT_VERSION: ${DECISION_PROMPT_VERSION}\n`));
+  assert.equal(prompt.includes("gameMode=fixed-teams"), false);
+  assert.equal(prompt.includes("team="), false);
+  assert.equal(prompt.includes("fixed-team"), false);
+});
+
+test("fixed-team prompt states effective team rules, uses a fixed version marker and only shows authorized team labels", () => {
+  const rules = normalizeRuleset({
+    gameMode: "fixed-teams",
+    friendlyFirePolicy: "allow",
+    withinTeamRanking: "draw",
+    players: { teams: ["Red", "Blue", "Green", "Gold"] },
+  });
+  const observation = makeObservation({
+    self: { team: "Red" },
+    players: [
+      Object.freeze({
+        id: "p1",
+        slot: 0,
+        position: coord(2, 0),
+        alive: true,
+        team: "Red",
+      }),
+      Object.freeze({
+        id: "p2",
+        slot: 1,
+        position: coord(2, 4),
+        alive: true,
+        team: "Blue",
+      }),
+    ],
+  });
+  const prompt = promptFor({ observation, rules, feedback: null });
+  assert.match(
+    prompt,
+    /PROMPT_VERSION: ai-arena-decision-prompt\/fixed-teams\/2\n/,
+  );
+  assert.equal(
+    prompt.includes(`PROMPT_VERSION: ${DECISION_PROMPT_VERSION}\n`),
+    false,
+  );
+  assert.match(prompt, /gameMode=fixed-teams/);
+  assert.match(prompt, /friendlyFirePolicy=allow/);
+  assert.match(prompt, /withinTeamRanking=draw/);
+  assert.match(prompt, /last team standing/i);
+  assert.match(prompt, /at most one team remains alive/i);
+  assert.match(prompt, /chronological/i);
+  assert.match(prompt, /best-ranked member|top-ranked member/i);
+  assert.match(prompt, /never sum team HP|not team HP/i);
+  assert.match(prompt, /friendly fire/i);
+  assert.match(prompt, /attack energy/i);
+  assert.ok(lineStartingWith(prompt, "SELF: ").includes("team=Red"));
+  const visibleLines = prompt
+    .split("\n")
+    .filter((line) => line.startsWith("- p"));
+  assert.ok(visibleLines.some((line) => line.includes("p1") && line.includes("team=Red")));
+  assert.ok(visibleLines.some((line) => line.includes("p2") && line.includes("team=Blue")));
+  assert.equal(prompt.includes("Green"), false, "hidden team roster is not printed");
+  assert.equal(prompt.includes("Gold"), false, "hidden team roster is not printed");
+  assert.equal(prompt.includes("- p3 "), false);
+});
+
+test("fixed-team illegal friendly-fire prompt wording covers visible and hidden interception", () => {
+  const rules = normalizeRuleset({
+    gameMode: "fixed-teams",
+    players: { teams: ["Red", "Blue"] },
+  });
+  const observation = makeObservation({
+    self: { team: "Red" },
+    players: [
+      Object.freeze({
+        id: "p1",
+        slot: 0,
+        position: coord(2, 0),
+        alive: true,
+        team: "Red",
+      }),
+      Object.freeze({
+        id: "p2",
+        slot: 1,
+        position: coord(2, 4),
+        alive: true,
+        team: "Blue",
+      }),
+    ],
+  });
+  const prompt = promptFor({ observation, rules, feedback: null });
+  assert.match(prompt, /friendlyFirePolicy=illegal/);
+  assert.match(prompt, /withinTeamRanking=ordered/);
+  assert.match(prompt, /visible teammate.*first interceptor.*illegal|first interceptor.*visible teammate/i);
+  assert.match(prompt, /friendly_fire/);
+  assert.match(prompt, /hidden or uncertain/i);
+  assert.match(prompt, /consumes.*ammo|consumes the legal shot/i);
+  assert.match(prompt, /does not hurt|not hurt/i);
+  assert.match(prompt, /does not pass through/i);
+  assert.match(prompt, /attack energy/i);
 });
