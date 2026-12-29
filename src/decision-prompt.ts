@@ -27,11 +27,18 @@ export const RING_DECISION_PROMPT_VERSION =
 export const FIXED_TEAM_RING_DECISION_PROMPT_VERSION =
   "ai-arena-decision-prompt/fixed-teams/post-move-shots/ring/6";
 
-interface ShotDamagePromptOptions {
+export interface ShotDamagePromptOptions {
   readonly distanceFalloffOff: boolean;
   readonly flatDamage: number | null;
   readonly grazeDistinctionOn: boolean;
   readonly grazeDamageBps: number | null;
+}
+
+export interface DecisionPromptProfile {
+  readonly version: string;
+  readonly postMove: boolean;
+  readonly shotDamage: ShotDamagePromptOptions | null;
+  readonly ringEnabled: boolean;
 }
 
 function readShotDamagePromptOptions(
@@ -498,6 +505,42 @@ function renderFeedback(feedback: LastRoundFeedback | null): readonly string[] {
 }
 
 /**
+ * Canonical prompt profile resolver shared by the renderer and the pinned
+ * match protocol descriptor. It uses only normalized/effective rules so the
+ * rendered prompt version and evidence identity cannot drift apart.
+ */
+export function resolveDecisionPromptProfile(
+  rules: Ruleset,
+): DecisionPromptProfile {
+  const postMove = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
+  const rawShotDamage = postMove ? readShotDamagePromptOptions(rules) : null;
+  const shotDamage =
+    rawShotDamage === null ? null : Object.freeze(rawShotDamage);
+  const ringEnabled = rules.ring?.enabled === true;
+  const version = ringEnabled
+    ? rules.gameMode === "fixed-teams"
+      ? FIXED_TEAM_RING_DECISION_PROMPT_VERSION
+      : RING_DECISION_PROMPT_VERSION
+    : shotDamage !== null
+      ? rules.gameMode === "fixed-teams"
+        ? FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
+        : SHOT_DAMAGE_DECISION_PROMPT_VERSION
+      : postMove
+        ? rules.gameMode === "fixed-teams"
+          ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+          : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+        : rules.gameMode === "fixed-teams"
+          ? FIXED_TEAM_DECISION_PROMPT_VERSION
+          : DECISION_PROMPT_VERSION;
+  return Object.freeze({
+    version,
+    postMove,
+    shotDamage,
+    ringEnabled,
+  });
+}
+
+/**
  * Pure prompt builder for the prototype/model harness.
  *
  * Consumes only the trusted Observation and the already-projected
@@ -519,27 +562,14 @@ export function buildDecisionPrompt(input: DecisionPromptInput): string {
     }
   }
 
-  const postMove = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
-  const shotDamage = postMove ? readShotDamagePromptOptions(rules) : null;
-  const ringEnabled = rules.ring?.enabled === true;
+  const profile = resolveDecisionPromptProfile(rules);
+  const postMove = profile.postMove;
+  const shotDamage = profile.shotDamage;
+  const ringEnabled = profile.ringEnabled;
+  const promptVersion = profile.version;
   const ringLines = ringEnabled
     ? renderRingLines(rules, observation.round, observation.boardSize)
     : [];
-  const promptVersion = ringEnabled
-    ? rules.gameMode === "fixed-teams"
-      ? FIXED_TEAM_RING_DECISION_PROMPT_VERSION
-      : RING_DECISION_PROMPT_VERSION
-    : shotDamage !== null
-      ? rules.gameMode === "fixed-teams"
-        ? FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
-        : SHOT_DAMAGE_DECISION_PROMPT_VERSION
-      : postMove
-        ? rules.gameMode === "fixed-teams"
-          ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
-          : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
-        : rules.gameMode === "fixed-teams"
-          ? FIXED_TEAM_DECISION_PROMPT_VERSION
-          : DECISION_PROMPT_VERSION;
   const lines: string[] = [
     `PROMPT_VERSION: ${promptVersion}`,
     "",

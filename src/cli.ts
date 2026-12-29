@@ -39,6 +39,7 @@ import {
   type MatchJobRunDeps,
   type MatchJobView,
 } from "./match-jobs.ts";
+import { assertMatchResumeSupported } from "./match-protocol.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
 import {
   DURABLE_MAX_ATTEMPTS_DEFAULT,
@@ -1000,6 +1001,9 @@ async function runResume(
   }
   try {
     const checkpoint = readMatchCheckpoint(store, parsed.id);
+    // Protocol support is checked before credential env reads, signals,
+    // locks, store writes, or any network/runner work.
+    assertMatchResumeSupported(checkpoint.manifest);
     if (checkpoint.manifest.driverKind === "openai") {
       const requirements = openAiProviderRequirements(
         checkpoint.manifest.config,
@@ -1068,6 +1072,11 @@ export function formatMatchStatus(view: MatchJobView): readonly string[] {
     `players: ${view.playerCount}`,
     `driver: ${view.driverKind}`,
   ];
+  if (view.protocolEvidence === "legacy-unpinned") {
+    lines.push("protocol evidence: legacy-unpinned (excluded)");
+  } else if (typeof view.protocolId === "string") {
+    lines.push(`protocol id: ${view.protocolId}`);
+  }
   if (view.status === "completed") {
     lines.push(`ranking: ${(view.ranking ?? []).join(",")}`);
     lines.push(

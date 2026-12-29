@@ -27,14 +27,18 @@ import {
   validateMatchPrefixBytes,
   writeMatchSnapshot,
   writePauseRequest,
+  type AnyStoredMatchManifest,
   type CreateMatchCheckpointInit,
   type MatchDriverKind,
   type MatchStore,
-  type StoredMatchManifest,
   type StoredMatchResult,
   type StoredMatchSnapshot,
   type StoredReservation,
 } from "./match-checkpoints.ts";
+import {
+  MATCH_MANIFEST_SCHEMA_V2 as MATCH_MANIFEST_SCHEMA,
+  assertMatchResumeSupported,
+} from "./match-protocol.ts";
 import type { PlayerConfig } from "./player-config.ts";
 import {
   DURABLE_MAX_ATTEMPTS_DEFAULT,
@@ -76,6 +80,10 @@ export interface MatchJobView {
   readonly ranking: readonly string[] | null;
   readonly teamRanking: readonly string[] | null;
   readonly finalStateHash: string | null;
+  /** Safe pinned protocol identity; absent only for manually constructed views. */
+  readonly protocolId?: string | null;
+  /** Legacy unpinned records remain viewable but excluded from pinned evidence. */
+  readonly protocolEvidence?: "pinned" | "legacy-unpinned";
 }
 
 export interface CreateMatchJobOptions {
@@ -100,7 +108,7 @@ export interface MatchResumeHooks extends ConfiguredMatchResume {
 }
 
 export interface MatchRunnerInvocation {
-  readonly manifest: StoredMatchManifest;
+  readonly manifest: AnyStoredMatchManifest;
   readonly resume: MatchResumeHooks;
 }
 
@@ -123,7 +131,7 @@ export interface MatchJobRunDeps {
   readonly resolveCredential?: (apiKeyEnv: string) => string | undefined;
   readonly validatePrefix?: (
     prefixBytes: string,
-    manifest: StoredMatchManifest,
+    manifest: AnyStoredMatchManifest,
   ) => void;
 }
 
@@ -247,7 +255,7 @@ function recoveryAttemptCount(snapshot: StoredMatchSnapshot): number {
 
 function viewFromCheckpoint(
   store: MatchStore,
-  manifest: StoredMatchManifest,
+  manifest: AnyStoredMatchManifest,
   snapshot: StoredMatchSnapshot,
 ): MatchJobView {
   const lock = inspectMatchLock(store, manifest.matchId);
@@ -286,6 +294,12 @@ function viewFromCheckpoint(
       snapshot.result === undefined ? null : snapshot.result.teamRanking,
     finalStateHash:
       snapshot.result === undefined ? null : snapshot.result.finalStateHash,
+    protocolId:
+      manifest.schema === MATCH_MANIFEST_SCHEMA ? manifest.protocolId : null,
+    protocolEvidence:
+      manifest.schema === MATCH_MANIFEST_SCHEMA
+        ? "pinned"
+        : "legacy-unpinned",
   });
 }
 
@@ -341,6 +355,18 @@ export function readCompletedMatchLog(store: MatchStore, id: string): string {
       "corrupted_record",
       "completed log final state hash does not match stored result",
       "snapshot.prefixBytes",
+    );
+  }
+  if (
+    canonicalJson(report.ranking) !==
+      canonicalJson(state.snapshot.result.ranking) ||
+    canonicalJson(report.teamRanking) !==
+      canonicalJson(state.snapshot.result.teamRanking)
+  ) {
+    throw new MatchStoreError(
+      "corrupted_record",
+      "completed log replay result does not match stored result",
+      "snapshot.result",
     );
   }
   return state.snapshot.prefixBytes;
@@ -452,7 +478,7 @@ function isConfirmedRetryReceipt(receipt: ConfiguredAttemptReceipt | undefined):
 
 function validateCompletion(
   completion: MatchRunnerCompletion,
-  manifest: StoredMatchManifest,
+  manifest: AnyStoredMatchManifest,
 ): StoredMatchResult {
   const players = Array.from({ length: manifest.playerCount }, (_, i) => `p${i + 1}`);
   const allowed = new Set(players);
@@ -497,7 +523,7 @@ function validateCompletion(
 
 function parseLastRoundLoggedDecisions(
   bytes: string,
-  manifest: StoredMatchManifest,
+  manifest: AnyStoredMatchManifest,
 ): { round: number; decisions: Map<string, ModelDecisionRecord> } {
   const lines = bytes.slice(0, -1).split("\n");
   const line = lines[lines.length - 1];
@@ -711,6 +737,9 @@ export async function runMatchJob(
       completion: initial.snapshot.result ?? null,
     });
   }
+  // Protocol support is checked before any lock, store mutation, credential
+  // read, fetch, or runner invocation for an unpinned/incompatible match.
+  assertMatchResumeSupported(initial.manifest);
 
   const lease = acquireMatchLock(store, id);
   let finalOutcome: MatchJobRunOutcome | null = null;
@@ -725,6 +754,8 @@ export async function runMatchJob(
         completion: checkpoint.snapshot.result ?? null,
       });
     } else {
+      // Re-check after acquiring the lock and before any snapshot/pause write.
+      assertMatchResumeSupported(manifest);
       let snapshot = cloneSnapshot(checkpoint.snapshot);
       // An explicit resume clears any stale pause request from a previous
       // crashed/paused process; a brand-new ready job keeps an early pause

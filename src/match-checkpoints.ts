@@ -49,11 +49,24 @@ import {
   type ConfiguredAttemptReceipt,
 } from "./resume-hooks.ts";
 import { normalizeRuleset } from "./rules.ts";
+import {
+  MATCH_MANIFEST_SCHEMA_V1,
+  MATCH_MANIFEST_SCHEMA_V2,
+  deriveMatchProtocolDescriptor,
+  matchProtocolId,
+  validateMatchProtocolDescriptor,
+  type MatchProtocolDescriptor,
+} from "./match-protocol.ts";
 import type { Action, Ruleset, RulesetInput, State } from "./types.ts";
 
+export { MATCH_MANIFEST_SCHEMA_V1, MATCH_MANIFEST_SCHEMA_V2 };
 export const MATCH_STORE_DIR_ENV = "AI_ARENA_MATCH_STORE";
-export const MATCH_MANIFEST_SCHEMA = "ai-arena-match-manifest/1";
-export const MATCH_SNAPSHOT_SCHEMA = "ai-arena-match-snapshot/1";
+export const MATCH_MANIFEST_SCHEMA = MATCH_MANIFEST_SCHEMA_V2;
+export const MATCH_SNAPSHOT_SCHEMA_V1 = "ai-arena-match-snapshot/1";
+export const MATCH_SNAPSHOT_SCHEMA_V2 = "ai-arena-match-snapshot/2";
+export const MATCH_SNAPSHOT_SCHEMA = MATCH_SNAPSHOT_SCHEMA_V2;
+export const MATCH_COMPLETION_REFERENCE_SCHEMA =
+  "ai-arena-match-completion-reference/1";
 export const MATCH_LOCK_SCHEMA = "ai-arena-match-lock/1";
 export const MATCH_ID_PATTERN = /^match_[0-9a-f]{24}$/;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
@@ -113,6 +126,22 @@ export interface MatchStore {
   readonly rootDir: string;
 }
 
+export interface StoredLegacyMatchManifest {
+  readonly schema: typeof MATCH_MANIFEST_SCHEMA_V1;
+  readonly matchId: string;
+  readonly createdAt: string;
+  readonly engine: typeof GAME_LOG_ENGINE;
+  readonly seed: number;
+  readonly playerCount: number;
+  readonly config: PlayerConfig;
+  readonly rules: Ruleset;
+  readonly driverKind: MatchDriverKind;
+  readonly deadlineMs: number;
+  readonly maxAttempts: number;
+  readonly maxResponseBytes: number;
+  readonly maxRequests: number;
+}
+
 export interface StoredMatchManifest {
   readonly schema: typeof MATCH_MANIFEST_SCHEMA;
   readonly matchId: string;
@@ -127,7 +156,13 @@ export interface StoredMatchManifest {
   readonly maxAttempts: number;
   readonly maxResponseBytes: number;
   readonly maxRequests: number;
+  readonly protocol: MatchProtocolDescriptor;
+  readonly protocolId: string;
 }
+
+export type AnyStoredMatchManifest =
+  | StoredMatchManifest
+  | StoredLegacyMatchManifest;
 
 export interface StoredReservation {
   readonly round: number;
@@ -151,7 +186,9 @@ export interface StoredMatchResult {
 }
 
 export interface StoredMatchSnapshot {
-  readonly schema: typeof MATCH_SNAPSHOT_SCHEMA;
+  readonly schema:
+    | typeof MATCH_SNAPSHOT_SCHEMA
+    | typeof MATCH_SNAPSHOT_SCHEMA_V1;
   readonly matchId: string;
   readonly manifestHash: string;
   readonly version: number;
@@ -168,8 +205,24 @@ export interface StoredMatchSnapshot {
 }
 
 export interface MatchCheckpointState {
+  readonly manifest: AnyStoredMatchManifest;
+  readonly snapshot: StoredMatchSnapshot;
+}
+
+export interface PinnedMatchCheckpointState {
   readonly manifest: StoredMatchManifest;
   readonly snapshot: StoredMatchSnapshot;
+}
+
+export interface MatchCompletionReference {
+  readonly schema: typeof MATCH_COMPLETION_REFERENCE_SCHEMA;
+  readonly matchId: string;
+  readonly evidenceStatus: "pinned" | "legacy-unpinned";
+  readonly protocolId: string | null;
+  readonly manifestHash: string;
+  readonly logDigest: string;
+  readonly finalStateHash: string;
+  readonly recordVersion: number;
 }
 
 export interface CreateMatchCheckpointInit {
@@ -527,11 +580,19 @@ function parseCanonicalJson(text: string, label: string): unknown {
   return parsed;
 }
 
-function validateManifest(value: unknown, expectedId: string): StoredMatchManifest {
+function validateManifest(
+  value: unknown,
+  expectedId: string,
+): AnyStoredMatchManifest {
   if (!isPlainObject(value)) {
     throw matchError("corrupted_record", "manifest must be an object", "manifest");
   }
-  const keys = [
+  const isPinned = value.schema === MATCH_MANIFEST_SCHEMA;
+  const isLegacy = value.schema === MATCH_MANIFEST_SCHEMA_V1;
+  if (!isPinned && !isLegacy) {
+    throw matchError("corrupted_record", "unsupported manifest schema", "manifest.schema");
+  }
+  const baseKeys = [
     "schema",
     "matchId",
     "createdAt",
@@ -546,11 +607,9 @@ function validateManifest(value: unknown, expectedId: string): StoredMatchManife
     "maxResponseBytes",
     "maxRequests",
   ];
+  const keys = isPinned ? [...baseKeys, "protocol", "protocolId"] : baseKeys;
   if (!exactKeys(value, keys)) {
     throw matchError("corrupted_record", "manifest has unexpected or missing keys", "manifest");
-  }
-  if (value.schema !== MATCH_MANIFEST_SCHEMA) {
-    throw matchError("corrupted_record", "unsupported manifest schema", "manifest.schema");
   }
   if (value.matchId !== expectedId) {
     throw matchError("corrupted_record", "manifest match id mismatch", "manifest.matchId");
@@ -637,10 +696,113 @@ function validateManifest(value: unknown, expectedId: string): StoredMatchManife
   } else if (!isSafeInteger(value.maxRequests, 1, MAX_REQUESTS_BOUND)) {
     throw matchError("corrupted_record", "manifest maxRequests is invalid", "manifest.maxRequests");
   }
-  return value as unknown as StoredMatchManifest;
+  if (isPinned) {
+    if (
+      normalizedRules.shield !== undefined ||
+      normalizedRules.ultimate !== undefined
+    ) {
+      throw matchError(
+        "corrupted_record",
+        "pinned manifest does not support abilities",
+        "manifest.rules",
+      );
+    }
+    let protocol: MatchProtocolDescriptor;
+    try {
+      protocol = validateMatchProtocolDescriptor(value.protocol);
+    } catch {
+      throw matchError(
+        "corrupted_record",
+        "manifest protocol is invalid",
+        "manifest.protocol",
+      );
+    }
+    if (
+      typeof value.protocolId !== "string" ||
+      value.protocolId !== matchProtocolId(protocol)
+    ) {
+      throw matchError(
+        "corrupted_record",
+        "manifest protocolId mismatch",
+        "manifest.protocolId",
+      );
+    }
+    if (protocol.driver.kind !== value.driverKind) {
+      throw matchError(
+        "corrupted_record",
+        "manifest protocol driver kind mismatch",
+        "manifest.protocol.driver",
+      );
+    }
+    if (protocol.recovery.maxAttempts !== value.maxAttempts) {
+      throw matchError(
+        "corrupted_record",
+        "manifest protocol recovery maxAttempts mismatch",
+        "manifest.protocol.recovery",
+      );
+    }
+    let effectiveRules: Ruleset;
+    try {
+      effectiveRules = deriveConfiguredRuleset(
+        normalizedConfig.config,
+        normalizedRules,
+      );
+    } catch {
+      throw matchError(
+        "corrupted_record",
+        "manifest effective rules are invalid",
+        "manifest.rules",
+      );
+    }
+    if (protocol.rulesetHash !== hashCanonicalState(effectiveRules)) {
+      throw matchError(
+        "corrupted_record",
+        "manifest protocol rulesetHash mismatch",
+        "manifest.protocol.rulesetHash",
+      );
+    }
+    if (protocol.driver.seats.length !== value.playerCount) {
+      throw matchError(
+        "corrupted_record",
+        "manifest protocol seat count mismatch",
+        "manifest.protocol.driver.seats",
+      );
+    }
+    for (
+      let slot = 0;
+      slot < protocol.driver.seats.length;
+      slot += 1
+    ) {
+      const seat = protocol.driver.seats[slot];
+      if (seat.actorId !== `p${slot + 1}` || seat.slot !== slot) {
+        throw matchError(
+          "corrupted_record",
+          "manifest protocol seat order mismatch",
+          "manifest.protocol.driver.seats",
+        );
+      }
+      if (value.driverKind === "openai") {
+        const configured = normalizedConfig.config.players[slot];
+        const expectedDriver =
+          configured?.driver === "script" ? "script" : "openai";
+        if (seat.driver !== expectedDriver) {
+          throw matchError(
+            "corrupted_record",
+            "manifest protocol seat driver mismatch",
+            "manifest.protocol.driver.seats",
+          );
+        }
+      }
+    }
+    return value as unknown as StoredMatchManifest;
+  }
+  return value as unknown as StoredLegacyMatchManifest;
 }
 
-function validatePrefixStructure(prefixBytes: string, committedRounds: number): void {
+function validatePrefixStructure(
+  prefixBytes: string,
+  committedRounds: number,
+): string | null {
   if (typeof prefixBytes !== "string") {
     throw matchError("corrupted_record", "prefixBytes must be a string", "snapshot.prefixBytes");
   }
@@ -648,7 +810,7 @@ function validatePrefixStructure(prefixBytes: string, committedRounds: number): 
     if (committedRounds !== 0) {
       throw matchError("corrupted_record", "empty prefix cannot have committed rounds", "snapshot.prefixBytes");
     }
-    return;
+    return null;
   }
   if (!prefixBytes.endsWith("\n")) {
     throw matchError("corrupted_record", "log prefix must end with a newline", "snapshot.prefixBytes");
@@ -696,6 +858,7 @@ function validatePrefixStructure(prefixBytes: string, committedRounds: number): 
     throw matchError("corrupted_record", "log prefix header hash is invalid", "snapshot.prefixBytes");
   }
   let foldedState = header.initialState as unknown as State;
+  let finalStateHash: string | null = null;
   for (let index = 1; index < records.length; index += 1) {
     const round = records[index];
     if (
@@ -720,10 +883,12 @@ function validatePrefixStructure(prefixBytes: string, committedRounds: number): 
         throw new Error("state hash mismatch");
       }
       foldedState = folded;
+      finalStateHash = round.stateHash;
     } catch {
       throw matchError("corrupted_record", "log prefix state fold is invalid", "snapshot.prefixBytes");
     }
   }
+  return finalStateHash;
 }
 
 function validateDecisionRecord(
@@ -895,7 +1060,7 @@ function validateResult(
 
 function validateSnapshot(
   value: unknown,
-  manifest: StoredMatchManifest,
+  manifest: AnyStoredMatchManifest,
 ): StoredMatchSnapshot {
   if (!isPlainObject(value)) {
     throw matchError("corrupted_record", "snapshot must be an object", "snapshot");
@@ -917,7 +1082,11 @@ function validateSnapshot(
   if (!exactKeys(value, [...required, ...(hasResult ? ["result"] : [])])) {
     throw matchError("corrupted_record", "snapshot has unexpected or missing keys", "snapshot");
   }
-  if (value.schema !== MATCH_SNAPSHOT_SCHEMA) {
+  const expectedSnapshotSchema =
+    manifest.schema === MATCH_MANIFEST_SCHEMA
+      ? MATCH_SNAPSHOT_SCHEMA
+      : MATCH_SNAPSHOT_SCHEMA_V1;
+  if (value.schema !== expectedSnapshotSchema) {
     throw matchError("corrupted_record", "unsupported snapshot schema", "snapshot.schema");
   }
   if (value.matchId !== manifest.matchId) {
@@ -954,8 +1123,12 @@ function validateSnapshot(
   if (actualHash !== value.prefixHash) {
     throw matchError("corrupted_record", "snapshot prefix hash mismatch", "snapshot.prefixHash");
   }
+  let prefixFinalStateHash: string | null = null;
   try {
-    validatePrefixStructure(value.prefixBytes, value.committedRounds);
+    prefixFinalStateHash = validatePrefixStructure(
+      value.prefixBytes,
+      value.committedRounds,
+    );
   } catch (error) {
     if (error instanceof MatchStoreError) {
       throw matchError("corrupted_record", error.message, error.recordPath);
@@ -1158,12 +1331,22 @@ function validateSnapshot(
       throw matchError("corrupted_record", "completed snapshot is missing result or prefix", "snapshot.status");
     }
     result = validateResult(value.result, allowedActorIds);
+    if (
+      manifest.schema === MATCH_MANIFEST_SCHEMA &&
+      prefixFinalStateHash !== result.finalStateHash
+    ) {
+      throw matchError(
+        "corrupted_record",
+        "completed snapshot final state hash does not match committed prefix",
+        "snapshot.result.finalStateHash",
+      );
+    }
   } else if (hasResult) {
     throw matchError("corrupted_record", "incomplete snapshot must not carry a result", "snapshot.result");
   }
 
   return Object.freeze({
-    schema: MATCH_SNAPSHOT_SCHEMA,
+    schema: value.schema as StoredMatchSnapshot["schema"],
     matchId: manifest.matchId,
     manifestHash: value.manifestHash,
     version: value.version,
@@ -1229,7 +1412,11 @@ function creationFilePresent(dir: string, fileName: string): boolean {
   return true;
 }
 
-function readManifest(store: MatchStore, id: string, dir: string): StoredMatchManifest {
+function readManifest(
+  store: MatchStore,
+  id: string,
+  dir: string,
+): AnyStoredMatchManifest {
   const manifestText = readRequiredCreationFile(
     dir,
     "manifest.json",
@@ -1237,7 +1424,7 @@ function readManifest(store: MatchStore, id: string, dir: string): StoredMatchMa
   );
   const parsed = parseCanonicalJson(manifestText, "manifest.json");
   try {
-    return Object.freeze(validateManifest(parsed, validateId(id)) as StoredMatchManifest);
+    return Object.freeze(validateManifest(parsed, validateId(id)));
   } catch (error) {
     if (error instanceof MatchStoreError) {
       throw error;
@@ -1248,7 +1435,7 @@ function readManifest(store: MatchStore, id: string, dir: string): StoredMatchMa
 
 function readSnapshot(
   store: MatchStore,
-  manifest: StoredMatchManifest,
+  manifest: AnyStoredMatchManifest,
   dir: string,
 ): StoredMatchSnapshot {
   const snapshotText = readRequiredCreationFile(
@@ -1267,9 +1454,14 @@ function readSnapshot(
   }
 }
 
-function buildInitialSnapshot(manifest: StoredMatchManifest): StoredMatchSnapshot {
+function buildInitialSnapshot(
+  manifest: AnyStoredMatchManifest,
+): StoredMatchSnapshot {
   return Object.freeze({
-    schema: MATCH_SNAPSHOT_SCHEMA,
+    schema:
+      manifest.schema === MATCH_MANIFEST_SCHEMA
+        ? MATCH_SNAPSHOT_SCHEMA
+        : MATCH_SNAPSHOT_SCHEMA_V1,
     matchId: manifest.matchId,
     manifestHash: createHash("sha256")
       .update(canonicalJson(manifest), "utf8")
@@ -1293,6 +1485,8 @@ function validateInit(options: CreateMatchCheckpointInit): {
   config: PlayerConfig;
   rules: Ruleset;
   maxAttempts: number;
+  protocol: MatchProtocolDescriptor;
+  protocolId: string;
 } {
   if (!isPlainObject(options)) {
     throw matchError("invalid_state", "match creation options must be an object", "options");
@@ -1363,13 +1557,46 @@ function validateInit(options: CreateMatchCheckpointInit): {
   if (options.now !== undefined && typeof options.now !== "function") {
     throw matchError("invalid_state", "match now must be a function", "options.now");
   }
-  return { config: configResult.config, rules: normalizedRules, maxAttempts };
+  if (
+    normalizedRules.shield !== undefined ||
+    normalizedRules.ultimate !== undefined
+  ) {
+    throw matchError(
+      "invalid_state",
+      "pinned matches do not support shield or ultimate abilities",
+      "options.rules",
+    );
+  }
+  let protocol: MatchProtocolDescriptor;
+  try {
+    protocol = deriveMatchProtocolDescriptor({
+      config: configResult.config,
+      rules: normalizedRules,
+      driverKind: options.driverKind,
+      maxAttempts,
+    });
+  } catch (error) {
+    throw matchError(
+      "invalid_state",
+      error instanceof Error
+        ? error.message
+        : "match protocol could not be derived",
+      "options.rules",
+    );
+  }
+  return {
+    config: configResult.config,
+    rules: normalizedRules,
+    maxAttempts,
+    protocol,
+    protocolId: matchProtocolId(protocol),
+  };
 }
 
 export function createMatchCheckpoint(
   store: MatchStore,
   options: CreateMatchCheckpointInit,
-): MatchCheckpointState {
+): PinnedMatchCheckpointState {
   assertStoreRoot(store);
   const validated = validateInit(options);
   let createdAt: string;
@@ -1409,6 +1636,8 @@ export function createMatchCheckpoint(
         maxAttempts: validated.maxAttempts,
         maxResponseBytes: options.maxResponseBytes,
         maxRequests: options.maxRequests,
+        protocol: validated.protocol,
+        protocolId: validated.protocolId,
       });
       const snapshot = buildInitialSnapshot(manifest);
       // Validate before commit so a malformed init cannot leave a partial job.
@@ -1461,6 +1690,56 @@ export function readMatchCheckpoint(
   const manifest = readManifest(store, safeId, dir);
   const snapshot = readSnapshot(store, manifest, dir);
   return Object.freeze({ manifest, snapshot });
+}
+
+export function deriveMatchCompletionReference(
+  manifest: AnyStoredMatchManifest,
+  snapshot: StoredMatchSnapshot,
+): MatchCompletionReference {
+  if (snapshot.matchId !== manifest.matchId) {
+    throw matchError(
+      "corrupted_record",
+      "snapshot match id mismatch",
+      "snapshot.matchId",
+    );
+  }
+  if (snapshot.status !== "completed" || snapshot.result === undefined) {
+    throw matchError(
+      "invalid_state",
+      "completed match reference is only available for completed jobs",
+      "snapshot.status",
+    );
+  }
+  if (manifest.schema === MATCH_MANIFEST_SCHEMA) {
+    return Object.freeze({
+      schema: MATCH_COMPLETION_REFERENCE_SCHEMA,
+      matchId: manifest.matchId,
+      evidenceStatus: "pinned" as const,
+      protocolId: manifest.protocolId,
+      manifestHash: snapshot.manifestHash,
+      logDigest: snapshot.prefixHash,
+      finalStateHash: snapshot.result.finalStateHash,
+      recordVersion: snapshot.version,
+    });
+  }
+  return Object.freeze({
+    schema: MATCH_COMPLETION_REFERENCE_SCHEMA,
+    matchId: manifest.matchId,
+    evidenceStatus: "legacy-unpinned" as const,
+    protocolId: null,
+    manifestHash: snapshot.manifestHash,
+    logDigest: snapshot.prefixHash,
+    finalStateHash: snapshot.result.finalStateHash,
+    recordVersion: snapshot.version,
+  });
+}
+
+export function readMatchCompletionReference(
+  store: MatchStore,
+  id: string,
+): MatchCompletionReference {
+  const state = readMatchCheckpoint(store, id);
+  return deriveMatchCompletionReference(state.manifest, state.snapshot);
 }
 
 export function writeMatchSnapshot(

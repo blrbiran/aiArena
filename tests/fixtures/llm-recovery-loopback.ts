@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -1100,27 +1101,16 @@ async function baselineWebTemplateDefaultMaxAttemptsOneNoRetry(): Promise<void> 
 async function baselineOldSingleReservationStoreCompatibility(): Promise<void> {
   await withFixtureRoot(async (root) => {
     const { storeDir, id } = copyLegacyStoreFixture(root);
-    const outPath = path.join(root, "legacy-resumed.jsonl");
-    const resume = await runCli([
-      "resume",
-      id,
-      "--store-dir",
-      storeDir,
-      "--out",
-      outPath,
-    ]);
-    assert.equal(resume.status, 0, resume.stderr);
-    const logBytes = readFileSync(outPath, "utf8");
-    const parsed = readJobLogDecisions(logBytes);
-    assert.equal(parsed.rounds, 1);
-    assert.deepEqual(parsed.decisionsByRound[0], [
-      {
-        actorId: "p1",
-        action: { type: "wait" },
-        reason: "legacy wait p1",
-      },
-      { actorId: "p2", abstain: true, reason: "no_response" },
-    ]);
+    const manifestPath = path.join(storeDir, id, "manifest.json");
+    const snapshotPath = path.join(storeDir, id, "snapshot.json");
+    const manifestBefore = readFileSync(manifestPath, "utf8");
+    const snapshotBefore = readFileSync(snapshotPath, "utf8");
+    const view = readJobView(storeDir, id);
+    assert.equal(view.status, "paused");
+    assert.equal(view.protocolEvidence, "legacy-unpinned");
+    assert.equal(view.protocolId, null);
+    assert.equal(view.budget.requestsReserved, 2);
+    assert.equal(view.interruptedResponses, 1);
     const snapshot = readStoreSnapshot(storeDir, id);
     assert.equal(snapshot.budget.requestsReserved, 2);
     assert.deepEqual(
@@ -1133,17 +1123,34 @@ async function baselineOldSingleReservationStoreCompatibility(): Promise<void> {
         [1, "p2"],
       ],
     );
-    const view = readJobView(storeDir, id);
-    assert.equal(view.status, "completed");
-    assert.equal(view.budget.requestsReserved, 2);
-    assert.equal(view.interruptedResponses, 1);
+
+    // Legacy unpinned model jobs stay viewable, but the current runtime
+    // refuses continuation without guessing the old prompt or reading keys.
+    const outPath = path.join(root, "legacy-resumed.jsonl");
+    const resume = await runCli([
+      "resume",
+      id,
+      "--store-dir",
+      storeDir,
+      "--out",
+      outPath,
+    ]);
+    assert.equal(resume.status, 1);
+    assert.match(resume.stderr, /legacy|unpinned|protocol/i);
+    assert.equal(resume.stderr.includes("missing credential"), false);
+    assert.equal(existsSync(outPath), false);
+    assert.equal(readFileSync(manifestPath, "utf8"), manifestBefore);
+    assert.equal(readFileSync(snapshotPath, "utf8"), snapshotBefore);
+    assert.equal(existsSync(path.join(storeDir, id, ".lock")), false);
+
     const status = await runCli(["status", id, "--store-dir", storeDir]);
     assert.equal(status.status, 0, status.stderr);
-    assert.match(status.stdout, /status: completed/);
+    assert.match(status.stdout, /status: paused/);
+    assert.match(status.stdout, /protocol evidence: legacy-unpinned \(excluded\)/);
     assert.match(status.stdout, /interrupted responses: 1/);
     assert.match(status.stdout, /budget requests: 2\/4/);
     assertNoSensitiveText(
-      [resume.stdout, resume.stderr, logBytes, status.stdout, status.stderr],
+      [resume.stdout, resume.stderr, status.stdout, status.stderr],
       "http://127.0.0.1:9/v1",
       "legacy compatibility",
     );

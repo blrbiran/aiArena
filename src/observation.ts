@@ -1,5 +1,7 @@
 import type { Coord, Grid, Ruleset, State } from "./types.ts";
 
+export const OBSERVATION_PROTOCOL_VERSION = "ai-arena-observation/1";
+
 export interface ObservedPlayer {
   readonly id: string;
   readonly slot: number;

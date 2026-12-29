@@ -65,6 +65,7 @@ function mapCanonicalError(error: unknown): WebMatchApiError {
         "Match is already running",
       );
     case "invalid_state":
+    case "match_protocol_unsupported":
       return new WebMatchApiError(
         "match_invalid_state",
         409,
