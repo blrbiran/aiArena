@@ -459,6 +459,7 @@ function validateEvent(
   playerIds: ReadonlySet<string>,
   playerCount: number,
   boardSize: number,
+  distinguishGrazes: boolean,
   path: string,
 ): GameEvent {
   const record = expectRecord(value, "invalid_event", path);
@@ -522,7 +523,7 @@ function validateEvent(
         "reloadingAfter",
         "reloadRemainingAfter",
       ],
-      ["hitPlayerId"],
+      ["hitPlayerId", "hitQuality"],
     );
     requireKnownActor("actorId");
     requireCoordField("from");
@@ -550,6 +551,29 @@ function validateEvent(
     requireIntField("reloadRemainingAfter");
     if (Object.prototype.hasOwnProperty.call(record, "hitPlayerId")) {
       requireKnownActor("hitPlayerId");
+    }
+    const hasHitQuality = Object.prototype.hasOwnProperty.call(
+      record,
+      "hitQuality",
+    );
+    if (hasHitQuality) {
+      const quality = expectString(
+        record.hitQuality,
+        "invalid_event",
+        `${path}.hitQuality`,
+      );
+      if (quality !== "direct" && quality !== "graze") {
+        reject("invalid_event", `${path}.hitQuality`);
+      }
+      if (outcome !== "hit") {
+        reject("invalid_event", `${path}.hitQuality`);
+      }
+      if (!distinguishGrazes) {
+        reject("invalid_event", `${path}.hitQuality`);
+      }
+    }
+    if (distinguishGrazes && outcome === "hit" && !hasHitQuality) {
+      reject("invalid_event", `${path}.hitQuality`);
     }
   } else if (type === "shield") {
     expectEventKeys([...common, "actorId", "pool"]);
@@ -743,6 +767,24 @@ function validatePlayer(
   return withOptional as unknown as PlayerState;
 }
 
+function normalizeRecordedRules(value: unknown, path: string): Ruleset {
+  const record = expectRecord(value, "invalid_state", path);
+  let normalized: Ruleset;
+  try {
+    normalized = normalizeRuleset(value as RulesetInput);
+  } catch {
+    reject("invalid_state", path);
+  }
+  if (!deepEqualJson(record, normalized)) {
+    reject("invalid_state", path);
+  }
+  return normalized;
+}
+
+function rulesEnableGraze(rules: Ruleset): boolean {
+  return rules.damage.distinguishGrazes === true;
+}
+
 function validateState(
   value: unknown,
   options: {
@@ -772,16 +814,10 @@ function validateState(
   if (options.expectedRound !== null && round !== options.expectedRound) {
     reject("invalid_state", `${options.path}.round`);
   }
-  let rules: Ruleset;
-  try {
-    rules = normalizeRuleset(record.rules as RulesetInput);
-  } catch {
-    reject("invalid_state", `${options.path}.rules`);
-  }
-  const rulesCanonical = rules;
-  if (!deepEqualJson(record.rules, rules)) {
-    reject("invalid_state", `${options.path}.rules`);
-  }
+  const rules = normalizeRecordedRules(
+    record.rules,
+    `${options.path}.rules`,
+  );
   if (
     rules.players.teams !== undefined &&
     rules.players.teams.length !== options.expectedPlayerCount
@@ -1178,6 +1214,7 @@ export function parseViewerExportText(
   const rulesReference = initialState.rules;
   const gridReference = initialState.grid;
   const boardSize = rulesReference.boardSize;
+  const distinguishGrazes = rulesEnableGraze(rulesReference);
   const playerIds = initialState.players.map((player) => player.id);
   const playerIdSet = new Set(playerIds);
   const teamById = new Map(
@@ -1233,6 +1270,7 @@ export function parseViewerExportText(
         playerIdSet,
         playerCount,
         boardSize,
+        distinguishGrazes,
         `${path}.events[${eventIndex}]`,
       ),
     );

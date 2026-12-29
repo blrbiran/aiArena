@@ -77,6 +77,20 @@ const EN_MESSAGES = {
     "0–100%, up to 0.01%; invalid values keep the prior setting.",
   fieldMinSpawnDistance: "Min spawn distance",
   fieldDamageRange: "Damage range",
+  fieldDistanceFalloff: "Distance falloff",
+  hintDistanceFalloff:
+    "On: shots use the existing distance damage table. Off: each hit uses the flat damage value instead; range checks still use the aimed cell.",
+  fieldFlatDamage: "Flat damage",
+  hintFlatDamage:
+    "Non-negative integer used when distance falloff is off (default 40). Disabled while falloff is on; the draft value is retained.",
+  fieldDistinguishGrazes: "Distinguish grazes",
+  hintDistinguishGrazes:
+    "On: classify each hit on the first interceptor inside a closed square centered on its cell center with side half the cell (boundary inclusive). Touching only the outer edge or corner is a graze; geometry and stop cell are unchanged.",
+  fieldGrazeDamageBps: "Graze damage (basis points)",
+  hintGrazeDamageBps:
+    "Integer basis points 0–10000 (default 5000 = 50%), applied after the base damage with half-up rounding (e.g. 25 → 13). Disabled while graze classification is off; the draft value is retained.",
+  optionSwitchOn: "On",
+  optionSwitchOff: "Off",
   fieldCollisionDamage: "Collision damage HP",
   fieldIllegalPenalty: "Illegal penalty HP",
   fieldIllegalFloor: "Illegal HP floor",
@@ -187,6 +201,10 @@ const EN_MESSAGES = {
   resultMoveFallback: "Move to {coord}",
   resultHit: "Hit {targetId}",
   resultHitWithDamage: "Hit {targetId} for {amount} HP",
+  resultDirectHit: "Direct hit {targetId}",
+  resultDirectHitWithDamage: "Direct hit {targetId} for {amount} HP",
+  resultGrazeHit: "Graze hit {targetId}",
+  resultGrazeHitWithDamage: "Graze hit {targetId} for {amount} HP",
   resultBlocked: "Blocked at {coord}",
   resultMiss: "Missed",
   resultShotSettled: "Shot settled: {outcome}",
@@ -304,6 +322,20 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   hintObstacleDensity: "0–100%，精确到 0.01%；无效值会保留原设置。",
   fieldMinSpawnDistance: "最小出生距离",
   fieldDamageRange: "伤害射程",
+  fieldDistanceFalloff: "距离衰减",
+  hintDistanceFalloff:
+    "开：沿用现有按距离查表伤害。关：所有命中改用固定伤害，射程检查仍针对瞄准格。",
+  fieldFlatDamage: "固定伤害",
+  hintFlatDamage:
+    "距离衰减关闭时使用的非负整数固定伤害（默认 40）。衰减开启时禁用此输入，但保留草稿值。",
+  fieldDistinguishGrazes: "区分擦边",
+  hintDistinguishGrazes:
+    "开：对首个拦截坦克按以其格中心为中心、边长半格的闭合正方形判定正中或擦边（边界计入正中）；只触及外围边界或角为擦边，射线、拦截点与耗弹不变。",
+  fieldGrazeDamageBps: "擦边伤害（基点）",
+  hintGrazeDamageBps:
+    "整数基点 0–10000（默认 5000 = 50%），在基础伤害之后按 half-up 取整（例如 25 → 13）。擦边区分关闭时禁用此输入，但保留草稿值。",
+  optionSwitchOn: "开",
+  optionSwitchOff: "关",
   fieldCollisionDamage: "碰撞伤害生命",
   fieldIllegalPenalty: "非法行动惩罚生命",
   fieldIllegalFloor: "非法行动生命下限",
@@ -403,6 +435,10 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   resultMoveFallback: "移动到 {coord}",
   resultHit: "命中 {targetId}",
   resultHitWithDamage: "命中 {targetId}，造成 {amount} 点伤害",
+  resultDirectHit: "正中命中 {targetId}",
+  resultDirectHitWithDamage: "正中命中 {targetId}，造成 {amount} 点伤害",
+  resultGrazeHit: "擦边命中 {targetId}",
+  resultGrazeHitWithDamage: "擦边命中 {targetId}，造成 {amount} 点伤害",
   resultBlocked: "在 {coord} 被阻挡",
   resultMiss: "未命中",
   resultShotSettled: "射击已结算：{outcome}",

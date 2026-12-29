@@ -1,4 +1,6 @@
 import {
+  DEFAULT_FLAT_DAMAGE,
+  DEFAULT_GRAZE_DAMAGE_BPS,
   normalizeNewMatchRuleset,
   normalizeRuleset,
 } from "../../src/rules.ts";
@@ -22,6 +24,10 @@ export interface WebGameSettings {
   readonly reloadEvery: number;
   readonly reloadRounds: number;
   readonly damageRange: number;
+  readonly distanceFalloff: boolean;
+  readonly flatDamage: number;
+  readonly distinguishGrazes: boolean;
+  readonly grazeDamageBps: number;
   readonly collisionDamageHp: number;
   readonly illegalPenaltyHp: number;
   readonly illegalMinHp: number;
@@ -78,6 +84,10 @@ export const DEFAULT_WEB_SETTINGS: Readonly<WebGameSettings> = Object.freeze({
   reloadEvery: EFFECTIVE_DEFAULT_RULES.ammo.reloadEvery,
   reloadRounds: EFFECTIVE_DEFAULT_RULES.ammo.reloadRounds,
   damageRange: EFFECTIVE_DEFAULT_RULES.damage.range,
+  distanceFalloff: true,
+  flatDamage: DEFAULT_FLAT_DAMAGE,
+  distinguishGrazes: false,
+  grazeDamageBps: DEFAULT_GRAZE_DAMAGE_BPS,
   collisionDamageHp: EFFECTIVE_DEFAULT_RULES.movement.collisionDamageHp,
   illegalPenaltyHp: EFFECTIVE_DEFAULT_RULES.illegal.penaltyHp,
   illegalMinHp: EFFECTIVE_DEFAULT_RULES.illegal.minHp,
@@ -149,6 +159,10 @@ export function settingsToRulesInput(
     damage: {
       range: settings.damageRange,
       collisionDamageHp: settings.collisionDamageHp,
+      distanceFalloff: settings.distanceFalloff,
+      flatDamage: settings.flatDamage,
+      distinguishGrazes: settings.distinguishGrazes,
+      grazeDamageBps: settings.grazeDamageBps,
     },
     illegal: {
       penaltyHp: settings.illegalPenaltyHp,
@@ -181,7 +195,9 @@ export function buildGameConfig(
       `Player count must be an integer between 2 and 4, got ${String(settings.playerCount)}`,
     );
   }
-  const rules = normalizeNewMatchRuleset(settingsToRulesInput(settings));
+  const rules = normalizeNewMatchRuleset(
+    settingsToRulesInput(settings),
+  );
   return Object.freeze({
     seed: settings.seed,
     playerCount: settings.playerCount,

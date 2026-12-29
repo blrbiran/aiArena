@@ -22,10 +22,13 @@ import {
   type RatingBatchSummary,
   type RatingParticipant,
 } from "../src/rating-batch.ts";
-import { normalizeNewMatchRuleset } from "../src/rules.ts";
 import { replayGameLog } from "../src/replay.ts";
+import {
+  GRAZE_DAMAGE_BPS_FULL,
+  normalizeNewMatchRuleset,
+} from "../src/rules.ts";
 import { simulate, type ScriptStrategyName } from "../src/simulate.ts";
-import type { Ruleset } from "../src/types.ts";
+import type { Ruleset, RulesetInput } from "../src/types.ts";
 
 export const SCRIPT_BATCH_SCHEMA = "ai-arena-script-batch/1";
 export const SCRIPT_BATCH_MAX_ROUNDS = 100;
@@ -67,7 +70,14 @@ export function createScriptBatchParticipants(): readonly ScriptBatchParticipant
   return Object.freeze([make("aggressive"), make("cautious")]);
 }
 
-export interface ScriptBatchPlanOptions {
+export interface ScriptBatchShotDamageOptions {
+  readonly distanceFalloff?: boolean;
+  readonly flatDamage?: number;
+  readonly distinguishGrazes?: boolean;
+  readonly grazeDamageBps?: number;
+}
+
+export interface ScriptBatchPlanOptions extends ScriptBatchShotDamageOptions {
   readonly seeds: readonly number[];
   readonly maxRounds?: number;
 }
@@ -100,7 +110,13 @@ export function planScriptBatch(
     throw new ScriptBatchInputError("batch options must be an object");
   }
   const unknownKeys = Object.keys(options).filter(
-    (key) => key !== "seeds" && key !== "maxRounds",
+    (key) =>
+      key !== "seeds" &&
+      key !== "maxRounds" &&
+      key !== "distanceFalloff" &&
+      key !== "flatDamage" &&
+      key !== "distinguishGrazes" &&
+      key !== "grazeDamageBps",
   );
   if (unknownKeys.length > 0) {
     throw new ScriptBatchInputError(
@@ -135,7 +151,58 @@ export function planScriptBatch(
     );
   }
 
-  const rules = normalizeNewMatchRuleset({ maxRounds });
+  if (
+    options.distanceFalloff !== undefined &&
+    typeof options.distanceFalloff !== "boolean"
+  ) {
+    throw new ScriptBatchInputError("distanceFalloff must be a boolean");
+  }
+  if (
+    options.distinguishGrazes !== undefined &&
+    typeof options.distinguishGrazes !== "boolean"
+  ) {
+    throw new ScriptBatchInputError("distinguishGrazes must be a boolean");
+  }
+  if (
+    options.flatDamage !== undefined &&
+    (typeof options.flatDamage !== "number" ||
+      !Number.isSafeInteger(options.flatDamage) ||
+      options.flatDamage < 0)
+  ) {
+    throw new ScriptBatchInputError(
+      "flatDamage must be a non-negative safe integer",
+    );
+  }
+  if (
+    options.grazeDamageBps !== undefined &&
+    (typeof options.grazeDamageBps !== "number" ||
+      !Number.isSafeInteger(options.grazeDamageBps) ||
+      options.grazeDamageBps < 0 ||
+      options.grazeDamageBps > GRAZE_DAMAGE_BPS_FULL)
+  ) {
+    throw new ScriptBatchInputError(
+      `grazeDamageBps must be an integer between 0 and ${GRAZE_DAMAGE_BPS_FULL}`,
+    );
+  }
+  const damage: Record<string, boolean | number> = {};
+  if (options.distanceFalloff !== undefined) {
+    damage.distanceFalloff = options.distanceFalloff;
+  }
+  if (options.flatDamage !== undefined) {
+    damage.flatDamage = options.flatDamage;
+  }
+  if (options.distinguishGrazes !== undefined) {
+    damage.distinguishGrazes = options.distinguishGrazes;
+  }
+  if (options.grazeDamageBps !== undefined) {
+    damage.grazeDamageBps = options.grazeDamageBps;
+  }
+  const rules = normalizeNewMatchRuleset({
+    maxRounds,
+    ...(Object.keys(damage).length === 0
+      ? {}
+      : { damage: damage as NonNullable<RulesetInput["damage"]> }),
+  });
   const participants = createScriptBatchParticipants();
   const condition: BatchCondition = {
     rulesetHash: hashCanonicalState(rules),
@@ -297,7 +364,7 @@ export interface ScriptBatchOutputDocument {
   readonly summary: RatingBatchSummary;
 }
 
-export interface RunScriptBatchOptions {
+export interface RunScriptBatchOptions extends ScriptBatchShotDamageOptions {
   readonly seeds: readonly number[];
   readonly outDir: string;
   readonly maxRounds?: number;
@@ -324,7 +391,14 @@ export function runScriptBatch(
   }
   const unknownKeys = Object.keys(options).filter(
     (key) =>
-      key !== "seeds" && key !== "outDir" && key !== "maxRounds" && key !== "bootstrap",
+      key !== "seeds" &&
+      key !== "outDir" &&
+      key !== "maxRounds" &&
+      key !== "bootstrap" &&
+      key !== "distanceFalloff" &&
+      key !== "flatDamage" &&
+      key !== "distinguishGrazes" &&
+      key !== "grazeDamageBps",
   );
   if (unknownKeys.length > 0) {
     throw new ScriptBatchInputError(
@@ -344,6 +418,18 @@ export function runScriptBatch(
   const plan = planScriptBatch({
     seeds: options.seeds,
     ...(options.maxRounds === undefined ? {} : { maxRounds: options.maxRounds }),
+    ...(options.distanceFalloff === undefined
+      ? {}
+      : { distanceFalloff: options.distanceFalloff }),
+    ...(options.flatDamage === undefined
+      ? {}
+      : { flatDamage: options.flatDamage }),
+    ...(options.distinguishGrazes === undefined
+      ? {}
+      : { distinguishGrazes: options.distinguishGrazes }),
+    ...(options.grazeDamageBps === undefined
+      ? {}
+      : { grazeDamageBps: options.grazeDamageBps }),
   });
   const generated = generateScriptBatchLogs(plan);
   const summary = summarizeScriptBatchLogs(plan, generated.logs, options.bootstrap);
@@ -480,6 +566,10 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
     "--max-rounds",
     "--bootstrap-resamples",
     "--bootstrap-seed",
+    "--distance-falloff",
+    "--flat-damage",
+    "--distinguish-grazes",
+    "--graze-damage-bps",
   ]);
   const values = new Map<string, string>();
   for (let index = 0; index < argv.length; index += 1) {
@@ -512,6 +602,10 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
     outDir: string;
     maxRounds?: number;
     bootstrap?: BootstrapOptions;
+    distanceFalloff?: boolean;
+    flatDamage?: number;
+    distinguishGrazes?: boolean;
+    grazeDamageBps?: number;
   } = {
     seeds: parseSeeds(seedsText),
     outDir,
@@ -519,6 +613,47 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
   const maxRoundsText = values.get("--max-rounds");
   if (maxRoundsText !== undefined) {
     options.maxRounds = parseStrictInteger(maxRoundsText, "--max-rounds");
+  }
+  const distanceFalloffText = values.get("--distance-falloff");
+  if (distanceFalloffText !== undefined) {
+    if (distanceFalloffText !== "on" && distanceFalloffText !== "off") {
+      throw new ScriptBatchInputError(
+        `--distance-falloff must be "on" or "off", got ${JSON.stringify(distanceFalloffText)}`,
+      );
+    }
+    options.distanceFalloff = distanceFalloffText === "on";
+  }
+  const flatDamageText = values.get("--flat-damage");
+  if (flatDamageText !== undefined) {
+    const flatDamage = parseStrictInteger(flatDamageText, "--flat-damage");
+    if (flatDamage < 0) {
+      throw new ScriptBatchInputError(
+        `--flat-damage must be a non-negative safe integer, got ${flatDamage}`,
+      );
+    }
+    options.flatDamage = flatDamage;
+  }
+  const distinguishGrazesText = values.get("--distinguish-grazes");
+  if (distinguishGrazesText !== undefined) {
+    if (distinguishGrazesText !== "on" && distinguishGrazesText !== "off") {
+      throw new ScriptBatchInputError(
+        `--distinguish-grazes must be "on" or "off", got ${JSON.stringify(distinguishGrazesText)}`,
+      );
+    }
+    options.distinguishGrazes = distinguishGrazesText === "on";
+  }
+  const grazeDamageBpsText = values.get("--graze-damage-bps");
+  if (grazeDamageBpsText !== undefined) {
+    const grazeDamageBps = parseStrictInteger(
+      grazeDamageBpsText,
+      "--graze-damage-bps",
+    );
+    if (grazeDamageBps < 0 || grazeDamageBps > GRAZE_DAMAGE_BPS_FULL) {
+      throw new ScriptBatchInputError(
+        `--graze-damage-bps must be an integer between 0 and ${GRAZE_DAMAGE_BPS_FULL}, got ${grazeDamageBps}`,
+      );
+    }
+    options.grazeDamageBps = grazeDamageBps;
   }
   const resamplesText = values.get("--bootstrap-resamples");
   const bootstrapSeedText = values.get("--bootstrap-seed");

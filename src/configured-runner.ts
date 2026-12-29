@@ -270,6 +270,18 @@ function rulesetInputFromNormalized(baseRules: Ruleset): RulesetInput {
     damage: {
       range: baseRules.damage.range,
       table: baseRules.damage.table,
+      ...(baseRules.damage.distanceFalloff === undefined
+        ? {}
+        : { distanceFalloff: baseRules.damage.distanceFalloff }),
+      ...(baseRules.damage.flatDamage === undefined
+        ? {}
+        : { flatDamage: baseRules.damage.flatDamage }),
+      ...(baseRules.damage.distinguishGrazes === undefined
+        ? {}
+        : { distinguishGrazes: baseRules.damage.distinguishGrazes }),
+      ...(baseRules.damage.grazeDamageBps === undefined
+        ? {}
+        : { grazeDamageBps: baseRules.damage.grazeDamageBps }),
     },
     movement: baseRules.movement,
     illegal: baseRules.illegal,

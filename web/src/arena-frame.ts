@@ -310,13 +310,34 @@ function resultForDecision(
             event.sourceId === actorId &&
             event.targetId === targetId,
         );
-        actionResult =
-          damage !== undefined && typeof damage.amount === "number"
+        const hasDamage =
+          damage !== undefined && typeof damage.amount === "number";
+        const quality =
+          shot.hitQuality === "direct" || shot.hitQuality === "graze"
+            ? shot.hitQuality
+            : null;
+        if (quality === "direct") {
+          actionResult = hasDamage
+            ? t(language, "resultDirectHitWithDamage", {
+                targetId,
+                amount: damage.amount as number,
+              })
+            : t(language, "resultDirectHit", { targetId });
+        } else if (quality === "graze") {
+          actionResult = hasDamage
+            ? t(language, "resultGrazeHitWithDamage", {
+                targetId,
+                amount: damage.amount as number,
+              })
+            : t(language, "resultGrazeHit", { targetId });
+        } else {
+          actionResult = hasDamage
             ? t(language, "resultHitWithDamage", {
                 targetId,
-                amount: damage.amount,
+                amount: damage.amount as number,
               })
             : t(language, "resultHit", { targetId });
+        }
       } else if (shot.outcome === "blocked") {
         actionResult = t(language, "resultBlocked", {
           coord: formatCoord(stopCell, language),

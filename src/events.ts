@@ -262,7 +262,8 @@ const EVENT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   roundEnd: ["type", "round", "ranking", "rankTieBreak"],
 };
 
-const SHOT_OPTIONAL_FIELDS = ["hitPlayerId"] as const;
+const SHOT_OPTIONAL_FIELDS = ["hitPlayerId", "hitQuality"] as const;
+const SHOT_HIT_QUALITIES = ["direct", "graze"] as const;
 
 /**
  * Copies an engine event into the stable, allowlisted game record shape.
@@ -291,6 +292,18 @@ export function materializeEvent(value: unknown): GameEvent {
   }
   if (type === "shot" && record.hitPlayerId !== undefined) {
     out.hitPlayerId = expectString(record.hitPlayerId, "shot.hitPlayerId");
+  }
+  if (type === "shot" && record.hitQuality !== undefined) {
+    const quality = expectString(record.hitQuality, "shot.hitQuality");
+    if (!(SHOT_HIT_QUALITIES as readonly string[]).includes(quality)) {
+      throw new Error(
+        `shot.hitQuality must be one of ${SHOT_HIT_QUALITIES.join(", ")}`,
+      );
+    }
+    if (record.outcome !== "hit") {
+      throw new Error("shot.hitQuality is only allowed when outcome is hit");
+    }
+    out.hitQuality = quality;
   }
   out.type = type;
   return out as GameEvent;

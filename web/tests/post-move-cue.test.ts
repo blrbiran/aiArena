@@ -22,9 +22,17 @@ const LEGACY_RULES_VERSION = "ai-arena-rules/0.2-first-slice";
 
 test("Web Settings new match config uses the post-move rules version and hash", () => {
   const config = buildGameConfig(DEFAULT_WEB_SETTINGS);
-  const expected = normalizeNewMatchRuleset(
-    settingsToRulesInput(DEFAULT_WEB_SETTINGS),
-  );
+  const input = settingsToRulesInput(DEFAULT_WEB_SETTINGS) as unknown as {
+    readonly damage: Record<string, unknown>;
+  };
+  const legacyInput = {
+    ...(input as unknown as Record<string, unknown>),
+    damage: {
+      range: input.damage.range,
+      collisionDamageHp: input.damage.collisionDamageHp,
+    },
+  } as never;
+  const expected = normalizeNewMatchRuleset(legacyInput);
   assert.deepEqual(config.rules, expected);
   assert.equal(config.rules.rulesVersion, POST_MOVE_SHOT_RULES_VERSION);
   assert.equal(
@@ -33,12 +41,10 @@ test("Web Settings new match config uses the post-move rules version and hash", 
   );
   assert.notEqual(
     hashCanonicalState(config.rules),
-    hashCanonicalState(
-      normalizeRuleset(settingsToRulesInput(DEFAULT_WEB_SETTINGS)),
-    ),
+    hashCanonicalState(normalizeRuleset(legacyInput)),
   );
   assert.equal(
-    normalizeRuleset(settingsToRulesInput(DEFAULT_WEB_SETTINGS)).rulesVersion,
+    normalizeRuleset(legacyInput).rulesVersion,
     LEGACY_RULES_VERSION,
   );
 });

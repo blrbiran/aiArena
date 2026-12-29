@@ -1,10 +1,15 @@
 import { validateAction } from "./actions.ts";
 import type { Decision } from "./actions.ts";
-import { ray } from "./geometry.ts";
+import { classifyShotHitQuality, ray } from "./geometry.ts";
 import type { ExactFraction } from "./geometry.ts";
 import { observation } from "./observation.ts";
 import type { Observation } from "./observation.ts";
-import { POST_MOVE_SHOT_RULES_VERSION } from "./rules.ts";
+import {
+  DEFAULT_FLAT_DAMAGE,
+  DEFAULT_GRAZE_DAMAGE_BPS,
+  GRAZE_DAMAGE_BPS_FULL,
+  POST_MOVE_SHOT_RULES_VERSION,
+} from "./rules.ts";
 import { CELL_OBSTACLE } from "./types.ts";
 import type {
   Action,
@@ -13,6 +18,7 @@ import type {
   Grid,
   PlayerState,
   Ruleset,
+  ShotHitQuality,
   State,
 } from "./types.ts";
 
@@ -58,6 +64,7 @@ interface ShotResult {
   readonly stopFraction: ExactFraction;
   readonly outcome: "hit" | "miss" | "blocked";
   readonly hitPlayerId: string | null;
+  readonly hitQuality: ShotHitQuality | null;
   readonly rawDamage: number;
   readonly ammoBefore: number;
   readonly ammoAfter: number;
@@ -185,6 +192,24 @@ function damageAtDistance(rules: Ruleset, distance: number): number {
   return rules.damage.table[index] ?? 0;
 }
 
+const GRAZE_DAMAGE_BPS_FULL_BIGINT = BigInt(GRAZE_DAMAGE_BPS_FULL);
+const GRAZE_DAMAGE_HALF_UP_BIGINT = BigInt(GRAZE_DAMAGE_BPS_FULL / 2);
+
+function baseShotDamage(rules: Ruleset, impactDistance: number): number {
+  if (rules.damage.distanceFalloff === false) {
+    return rules.damage.flatDamage ?? DEFAULT_FLAT_DAMAGE;
+  }
+  return damageAtDistance(rules, impactDistance);
+}
+
+function applyGrazeDamage(baseDamage: number, grazeDamageBps: number): number {
+  const scaled =
+    (BigInt(baseDamage) * BigInt(grazeDamageBps) +
+      GRAZE_DAMAGE_HALF_UP_BIGINT) /
+    GRAZE_DAMAGE_BPS_FULL_BIGINT;
+  return Number(scaled);
+}
+
 interface CombatOccupant {
   readonly id: string;
   readonly position: Coord;
@@ -198,7 +223,6 @@ interface ShotGeometry {
   readonly stopFraction: ExactFraction;
   readonly outcome: "hit" | "miss" | "blocked";
   readonly hitPlayerId: string | null;
-  readonly rawDamage: number;
 }
 
 /**
@@ -211,7 +235,6 @@ interface ShotGeometry {
  */
 function traceShotGeometry(
   grid: Grid,
-  rules: Ruleset,
   seed: number,
   round: number,
   shooterId: string,
@@ -288,8 +311,6 @@ function traceShotGeometry(
 
   const impactDistance =
     outcome === "hit" ? chebyshev(from, stopCell) : null;
-  const rawDamage =
-    impactDistance === null ? 0 : damageAtDistance(rules, impactDistance);
   return {
     distance,
     impactDistance,
@@ -298,7 +319,6 @@ function traceShotGeometry(
     stopFraction,
     outcome,
     hitPlayerId,
-    rawDamage,
   };
 }
 
@@ -525,7 +545,6 @@ export function resolveRound(
     const target = freezeCoord(item.target.row, item.target.col);
     const geometry = traceShotGeometry(
       state.grid,
-      rules,
       state.seed,
       round,
       item.actorId,
@@ -533,6 +552,20 @@ export function resolveRound(
       target,
       shotOccupants,
     );
+    let hitQuality: ShotHitQuality | null = null;
+    let rawDamage = 0;
+    if (geometry.outcome === "hit" && geometry.impactDistance !== null) {
+      if (rules.damage.distinguishGrazes === true) {
+        hitQuality = classifyShotHitQuality(from, target, geometry.stopCell);
+      }
+      rawDamage = baseShotDamage(rules, geometry.impactDistance);
+      if (hitQuality === "graze") {
+        rawDamage = applyGrazeDamage(
+          rawDamage,
+          rules.damage.grazeDamageBps ?? DEFAULT_GRAZE_DAMAGE_BPS,
+        );
+      }
+    }
 
     const ammoBefore = shooterWork.ammo;
     shooterWork.ammo = Math.max(0, shooterWork.ammo - 1);
@@ -557,7 +590,8 @@ export function resolveRound(
       stopFraction: geometry.stopFraction,
       outcome: geometry.outcome,
       hitPlayerId: geometry.hitPlayerId,
-      rawDamage: geometry.rawDamage,
+      hitQuality,
+      rawDamage,
       ammoBefore,
       ammoAfter: shooterWork.ammo,
       reloadingAfter: shooterWork.reloading,
@@ -745,6 +779,9 @@ export function resolveRound(
       if (shot.hitPlayerId !== null) {
         shotEvent.hitPlayerId = shot.hitPlayerId;
       }
+      if (shot.hitQuality !== null) {
+        shotEvent.hitQuality = shot.hitQuality;
+      }
       events.push(shotEvent as GameEvent);
       if (shot.outcome === "hit" && shot.hitPlayerId !== null) {
         events.push({
@@ -787,6 +824,9 @@ export function resolveRound(
         };
         if (shot.hitPlayerId !== null) {
           shotEvent.hitPlayerId = shot.hitPlayerId;
+        }
+        if (shot.hitQuality !== null) {
+          shotEvent.hitQuality = shot.hitQuality;
         }
         events.push(shotEvent as GameEvent);
       }

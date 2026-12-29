@@ -24,8 +24,12 @@ import type {
 } from "./openai-cli.ts";
 import { normalize } from "./player-config.ts";
 import { ReplayError, replayGameLog } from "./replay.ts";
-import { normalizeNewMatchRuleset } from "./rules.ts";
+import {
+  GRAZE_DAMAGE_BPS_FULL,
+  normalizeNewMatchRuleset,
+} from "./rules.ts";
 import { simulate } from "./simulate.ts";
+import type { RulesetInput } from "./types.ts";
 import {
   VIEWER_EXPORT_INPUT_LIMIT_BYTES,
   VIEWER_EXPORT_OUTPUT_LIMIT_BYTES,
@@ -39,11 +43,17 @@ const MAX_SEED = 0xffffffff;
 const MAX_ROUNDS_CAP = 1000;
 
 const USAGE = `Usage:
-  npm run cli -- simulate --seed <integer> --players <2..4> --max-rounds <positive integer> --out <fresh filename>
+  npm run cli -- simulate --seed <integer> --players <2..4> --max-rounds <positive integer> [shot-damage options] --out <fresh filename>
   npm run cli -- replay <filename>
-  npm run cli -- run --config <json> --driver fake --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] --out <fresh filename>
-  npm run cli -- run --config <json> --driver openai --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--max-attempts <1..${MAX_ATTEMPTS_BOUND}>] [--max-response-bytes <${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND}>] [--max-requests <1..${MAX_REQUESTS_BOUND}>] --out <fresh filename>
+  npm run cli -- run --config <json> --driver fake --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [shot-damage options] --out <fresh filename>
+  npm run cli -- run --config <json> --driver openai --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--max-attempts <1..${MAX_ATTEMPTS_BOUND}>] [--max-response-bytes <${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND}>] [--max-requests <1..${MAX_REQUESTS_BOUND}>] [shot-damage options] --out <fresh filename>
   npm run cli -- export-viewer <verified log filename> --out <fresh filename> [--driver-kind script|model]
+
+Shot-damage options (new matches only; omitted = current behavior; inactive values are not materialized):
+  --distance-falloff on|off       distance damage table (on, default) or flat damage (off)
+  --flat-damage <integer>         non-negative safe integer, default 40 when --distance-falloff off
+  --distinguish-grazes on|off     classify hits as direct or graze (off, default)
+  --graze-damage-bps <0..10000>   graze damage in basis points, default 5000 when enabled
 
 Bounds:
   --seed         unsigned 32-bit integer (0..${MAX_SEED}); wrapping is not allowed
@@ -76,10 +86,18 @@ class UsageError extends Error {
   }
 }
 
+interface ShotDamageOptionsInput {
+  readonly distanceFalloff?: boolean;
+  readonly flatDamage?: number;
+  readonly distinguishGrazes?: boolean;
+  readonly grazeDamageBps?: number;
+}
+
 interface SimulateArgs {
   readonly seed: number;
   readonly players: number;
   readonly maxRounds: number;
+  readonly shotDamage: ShotDamageOptionsInput;
   readonly out: string;
 }
 
@@ -94,9 +112,103 @@ function parseStrictInteger(text: string, flag: string): number {
   return value;
 }
 
+function parseOnOff(text: string, flag: string): boolean {
+  if (text === "on") {
+    return true;
+  }
+  if (text === "off") {
+    return false;
+  }
+  throw new UsageError(`${flag} must be "on" or "off", got ${JSON.stringify(text)}`);
+}
+
+function parseShotDamageOptions(
+  values: ReadonlyMap<string, string>,
+): ShotDamageOptionsInput {
+  const options: {
+    distanceFalloff?: boolean;
+    flatDamage?: number;
+    distinguishGrazes?: boolean;
+    grazeDamageBps?: number;
+  } = {};
+  const distanceFalloff = values.get("--distance-falloff");
+  if (distanceFalloff !== undefined) {
+    options.distanceFalloff = parseOnOff(distanceFalloff, "--distance-falloff");
+  }
+  const flatDamageText = values.get("--flat-damage");
+  if (flatDamageText !== undefined) {
+    const flatDamage = parseStrictInteger(flatDamageText, "--flat-damage");
+    if (flatDamage < 0) {
+      throw new UsageError(
+        `--flat-damage must be a non-negative safe integer, got ${flatDamage}`,
+      );
+    }
+    options.flatDamage = flatDamage;
+  }
+  const distinguishGrazes = values.get("--distinguish-grazes");
+  if (distinguishGrazes !== undefined) {
+    options.distinguishGrazes = parseOnOff(
+      distinguishGrazes,
+      "--distinguish-grazes",
+    );
+  }
+  const grazeDamageBpsText = values.get("--graze-damage-bps");
+  if (grazeDamageBpsText !== undefined) {
+    const grazeDamageBps = parseStrictInteger(
+      grazeDamageBpsText,
+      "--graze-damage-bps",
+    );
+    if (grazeDamageBps < 0 || grazeDamageBps > GRAZE_DAMAGE_BPS_FULL) {
+      throw new UsageError(
+        `--graze-damage-bps must be an integer between 0 and ${GRAZE_DAMAGE_BPS_FULL}, got ${grazeDamageBps}`,
+      );
+    }
+    options.grazeDamageBps = grazeDamageBps;
+  }
+  return options;
+}
+
+function shotDamagePatch(
+  options: ShotDamageOptionsInput,
+): Pick<RulesetInput, "damage"> {
+  const damage: {
+    distanceFalloff?: boolean;
+    flatDamage?: number;
+    distinguishGrazes?: boolean;
+    grazeDamageBps?: number;
+  } = {};
+  if (options.distanceFalloff !== undefined) {
+    damage.distanceFalloff = options.distanceFalloff;
+  }
+  if (options.flatDamage !== undefined) {
+    damage.flatDamage = options.flatDamage;
+  }
+  if (options.distinguishGrazes !== undefined) {
+    damage.distinguishGrazes = options.distinguishGrazes;
+  }
+  if (options.grazeDamageBps !== undefined) {
+    damage.grazeDamageBps = options.grazeDamageBps;
+  }
+  if (Object.keys(damage).length === 0) {
+    return {};
+  }
+  return {
+    damage: damage as NonNullable<RulesetInput["damage"]>,
+  };
+}
+
 function parseSimulateArgs(args: readonly string[]): SimulateArgs {
   const values = new Map<string, string>();
-  const known = new Set(["--seed", "--players", "--max-rounds", "--out"]);
+  const known = new Set([
+    "--seed",
+    "--players",
+    "--max-rounds",
+    "--distance-falloff",
+    "--flat-damage",
+    "--distinguish-grazes",
+    "--graze-damage-bps",
+    "--out",
+  ]);
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (!known.has(arg)) {
@@ -112,7 +224,7 @@ function parseSimulateArgs(args: readonly string[]): SimulateArgs {
     values.set(arg, next);
     index += 1;
   }
-  for (const flag of known) {
+  for (const flag of ["--seed", "--players", "--max-rounds", "--out"]) {
     if (!values.has(flag)) {
       throw new UsageError(`missing required argument ${flag}`);
     }
@@ -140,7 +252,13 @@ function parseSimulateArgs(args: readonly string[]): SimulateArgs {
   if (out.length === 0) {
     throw new UsageError("--out must be a non-empty path");
   }
-  return { seed, players, maxRounds, out };
+  return {
+    seed,
+    players,
+    maxRounds,
+    shotDamage: parseShotDamageOptions(values),
+    out,
+  };
 }
 
 function runSimulate(args: readonly string[]): number {
@@ -148,7 +266,10 @@ function runSimulate(args: readonly string[]): number {
   let bytes: string;
   let rounds: number;
   try {
-    const rules = normalizeNewMatchRuleset({ maxRounds: parsed.maxRounds });
+    const rules = normalizeNewMatchRuleset({
+      maxRounds: parsed.maxRounds,
+      ...shotDamagePatch(parsed.shotDamage),
+    });
     const result = simulate(parsed.seed, parsed.players, rules);
     const log = createGameLog(result);
     bytes = canonicalJsonl(log);
@@ -234,6 +355,7 @@ interface RunArgs {
   readonly maxAttempts: number;
   readonly maxResponseBytes: number;
   readonly maxRequests: number;
+  readonly shotDamage: ShotDamageOptionsInput;
   readonly out: string;
 }
 
@@ -248,6 +370,10 @@ function parseRunArgs(args: readonly string[]): RunArgs {
     "--max-attempts",
     "--max-response-bytes",
     "--max-requests",
+    "--distance-falloff",
+    "--flat-damage",
+    "--distinguish-grazes",
+    "--graze-damage-bps",
     "--out",
   ]);
   for (let index = 0; index < args.length; index += 1) {
@@ -352,6 +478,7 @@ function parseRunArgs(args: readonly string[]): RunArgs {
     maxAttempts,
     maxResponseBytes,
     maxRequests,
+    shotDamage: parseShotDamageOptions(values),
     out,
   };
 }
@@ -406,7 +533,10 @@ async function runConfigured(args: readonly string[]): Promise<number> {
   }
   let openAiCounters: OpenAiRunCounters | null = null;
   try {
-    const rules = normalizeNewMatchRuleset({ maxRounds: parsed.maxRounds });
+    const rules = normalizeNewMatchRuleset({
+      maxRounds: parsed.maxRounds,
+      ...shotDamagePatch(parsed.shotDamage),
+    });
     if (parsed.driver === "fake") {
       const result = await runConfiguredMatch({
         config: normalized.config,

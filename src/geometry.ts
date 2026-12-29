@@ -1,5 +1,5 @@
 import { CELL_OBSTACLE } from "./types.ts";
-import type { Coord, Grid } from "./types.ts";
+import type { Coord, Grid, ShotHitQuality } from "./types.ts";
 
 export interface ExactFraction {
   readonly numerator: number;
@@ -139,6 +139,93 @@ export function ray(from: Coord, to: Coord): Ray {
   }
 
   return Object.freeze(groups);
+}
+
+interface Fraction {
+  readonly numerator: number;
+  readonly denominator: number;
+}
+
+interface ClipInterval {
+  readonly min: Fraction;
+  readonly max: Fraction;
+}
+
+function compareFractions(a: Fraction, b: Fraction): number {
+  const left = a.numerator * b.denominator;
+  const right = b.numerator * a.denominator;
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function makePositiveDenominatorFraction(
+  numerator: number,
+  denominator: number,
+): Fraction {
+  return denominator < 0
+    ? { numerator: -numerator, denominator: -denominator }
+    : { numerator, denominator };
+}
+
+function clipToAxis(
+  origin: number,
+  delta: number,
+  lower: number,
+  upper: number,
+  interval: ClipInterval,
+): ClipInterval | null {
+  if (delta === 0) {
+    return origin >= lower && origin <= upper ? interval : null;
+  }
+  const a = makePositiveDenominatorFraction(lower - origin, delta);
+  const b = makePositiveDenominatorFraction(upper - origin, delta);
+  const lowerT = compareFractions(a, b) <= 0 ? a : b;
+  const upperT = compareFractions(a, b) <= 0 ? b : a;
+  const min = compareFractions(lowerT, interval.min) > 0 ? lowerT : interval.min;
+  const max = compareFractions(upperT, interval.max) < 0 ? upperT : interval.max;
+  return compareFractions(min, max) > 0 ? null : { min, max };
+}
+
+/**
+ * Classify a hit against the cell-centered closed square with side half a cell
+ * (HALF-side square). Coordinates are scaled by 4 so cell centers are integers
+ * and the square bounds are +/-1; intersection uses exact rational clipping
+ * over t in [0,1] with inclusive boundaries and no epsilon. The target line is
+ * the aim-center segment from `from` to `target`; only the first intercepted
+ * tank cell passed by the caller is classified.
+ */
+export function classifyShotHitQuality(
+  from: Coord,
+  target: Coord,
+  hitCell: Coord,
+): ShotHitQuality {
+  let interval: ClipInterval | null = {
+    min: { numerator: 0, denominator: 1 },
+    max: { numerator: 1, denominator: 1 },
+  };
+  const rowOrigin = from.row * 4;
+  const rowDelta = (target.row - from.row) * 4;
+  const rowCenter = hitCell.row * 4;
+  interval = clipToAxis(
+    rowOrigin,
+    rowDelta,
+    rowCenter - 1,
+    rowCenter + 1,
+    interval,
+  );
+  if (interval === null) {
+    return "graze";
+  }
+  const colOrigin = from.col * 4;
+  const colDelta = (target.col - from.col) * 4;
+  const colCenter = hitCell.col * 4;
+  interval = clipToAxis(
+    colOrigin,
+    colDelta,
+    colCenter - 1,
+    colCenter + 1,
+    interval,
+  );
+  return interval === null ? "graze" : "direct";
 }
 
 /**

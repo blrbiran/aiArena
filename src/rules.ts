@@ -8,6 +8,9 @@ import type {
 
 const DEFAULT_RULES_VERSION = "ai-arena-rules/0.2-first-slice";
 export const POST_MOVE_SHOT_RULES_VERSION = "ai-arena-rules/0.3-post-move-shots";
+export const DEFAULT_FLAT_DAMAGE = 40;
+export const DEFAULT_GRAZE_DAMAGE_BPS = 5000;
+export const GRAZE_DAMAGE_BPS_FULL = 10000;
 const DEFAULT_DAMAGE_TABLE: readonly number[] = [40, 35, 30, 25, 20, 15];
 
 const TOP_LEVEL_KEYS = [
@@ -126,6 +129,10 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     "range",
     "table",
     "collisionDamageHp",
+    "distanceFalloff",
+    "flatDamage",
+    "distinguishGrazes",
+    "grazeDamageBps",
   ]);
   const hasShield = rawPatch.shield !== undefined;
   const shield = readSection(rawPatch.shield, "shield", [
@@ -352,6 +359,42 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     damageTable.length,
   );
 
+  let distanceFalloffInput: boolean | undefined;
+  if (damage.distanceFalloff !== undefined) {
+    if (typeof damage.distanceFalloff !== "boolean") {
+      throw new Error("damage.distanceFalloff must be a boolean");
+    }
+    distanceFalloffInput = damage.distanceFalloff;
+  }
+  const flatDamageInput =
+    damage.flatDamage === undefined
+      ? undefined
+      : readInteger(damage.flatDamage, "damage.flatDamage", 0);
+  let distinguishGrazesInput: boolean | undefined;
+  if (damage.distinguishGrazes !== undefined) {
+    if (typeof damage.distinguishGrazes !== "boolean") {
+      throw new Error("damage.distinguishGrazes must be a boolean");
+    }
+    distinguishGrazesInput = damage.distinguishGrazes;
+  }
+  const grazeDamageBpsInput =
+    damage.grazeDamageBps === undefined
+      ? undefined
+      : readInteger(
+          damage.grazeDamageBps,
+          "damage.grazeDamageBps",
+          0,
+          GRAZE_DAMAGE_BPS_FULL,
+        );
+  if (
+    (distanceFalloffInput === false || distinguishGrazesInput === true) &&
+    rulesVersion !== POST_MOVE_SHOT_RULES_VERSION
+  ) {
+    throw new Error(
+      `active shot-damage options require rulesVersion ${POST_MOVE_SHOT_RULES_VERSION}`,
+    );
+  }
+
   let collisionDamageHp: number;
   const collisionFromMovement = movement.collisionDamageHp;
   const collisionFromDamage = damage.collisionDamageHp;
@@ -454,6 +497,19 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     damage: Object.freeze({
       range: damageRange,
       table: Object.freeze([...damageTable]),
+      ...(distanceFalloffInput === false
+        ? {
+            distanceFalloff: false as const,
+            flatDamage: flatDamageInput ?? DEFAULT_FLAT_DAMAGE,
+          }
+        : {}),
+      ...(distinguishGrazesInput === true
+        ? {
+            distinguishGrazes: true as const,
+            grazeDamageBps:
+              grazeDamageBpsInput ?? DEFAULT_GRAZE_DAMAGE_BPS,
+          }
+        : {}),
     }),
     ...(hasShield
       ? {

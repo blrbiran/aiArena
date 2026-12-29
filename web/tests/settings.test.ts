@@ -44,14 +44,35 @@ test("web defaults mirror one normalizeRuleset default object", () => {
     DEFAULT_WEB_SETTINGS.collisionDamageHp,
     effective.movement.collisionDamageHp,
   );
+  assert.equal(DEFAULT_WEB_SETTINGS.distanceFalloff, true);
+  assert.equal(DEFAULT_WEB_SETTINGS.flatDamage, 40);
+  assert.equal(DEFAULT_WEB_SETTINGS.distinguishGrazes, false);
+  assert.equal(DEFAULT_WEB_SETTINGS.grazeDamageBps, 5000);
   assert.equal(
     DEFAULT_WEB_SETTINGS.illegalPenaltyHp,
     effective.illegal.penaltyHp,
   );
   assert.equal(DEFAULT_WEB_SETTINGS.illegalMinHp, effective.illegal.minHp);
 
+  const input = settingsToRulesInput(DEFAULT_WEB_SETTINGS) as unknown as {
+    readonly damage: Record<string, unknown>;
+  };
+  assert.deepEqual(input.damage, {
+    range: DEFAULT_WEB_SETTINGS.damageRange,
+    collisionDamageHp: DEFAULT_WEB_SETTINGS.collisionDamageHp,
+    distanceFalloff: true,
+    flatDamage: 40,
+    distinguishGrazes: false,
+    grazeDamageBps: 5000,
+  });
   assert.deepEqual(
-    normalizeRuleset(settingsToRulesInput(DEFAULT_WEB_SETTINGS)),
+    normalizeRuleset({
+      ...(settingsToRulesInput(DEFAULT_WEB_SETTINGS) as unknown as Record<string, unknown>),
+      damage: {
+        range: input.damage.range,
+        collisionDamageHp: input.damage.collisionDamageHp,
+      },
+    } as never),
     effective,
   );
 });
@@ -96,6 +117,10 @@ test("settings map to rules input and future matches use the new values", () => 
     reloadRounds: 2,
     damageRange: 4,
     collisionDamageHp: 3,
+    distanceFalloff: false,
+    flatDamage: 19,
+    distinguishGrazes: true,
+    grazeDamageBps: 7500,
     illegalPenaltyHp: 4,
     illegalMinHp: 2,
   });
@@ -108,7 +133,14 @@ test("settings map to rules input and future matches use the new values", () => 
     hp: { max: 60, starting: 50 },
     energy: { max: 4, starting: 2, fireCost: 1, waitCharge: 1 },
     ammo: { max: 3, starting: 1, reloadEvery: 2, reloadRounds: 2 },
-    damage: { range: 4, collisionDamageHp: 3 },
+    damage: {
+      range: 4,
+      collisionDamageHp: 3,
+      distanceFalloff: false,
+      flatDamage: 19,
+      distinguishGrazes: true,
+      grazeDamageBps: 7500,
+    },
     illegal: { penaltyHp: 4, minHp: 2 },
     maxRounds: 12,
   });

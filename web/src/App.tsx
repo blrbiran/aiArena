@@ -627,6 +627,8 @@ function NumberField({
   max,
   step,
   hint,
+  name,
+  disabled,
 }: {
   readonly label: string;
   readonly value: number;
@@ -635,6 +637,8 @@ function NumberField({
   readonly max?: number;
   readonly step?: number;
   readonly hint?: string;
+  readonly name?: string;
+  readonly disabled?: boolean;
 }) {
   const id = useId();
   return (
@@ -643,10 +647,12 @@ function NumberField({
       <input
         id={id}
         type="number"
+        name={name}
         value={value}
         min={min}
         max={max}
         step={step ?? 1}
+        disabled={disabled}
         onChange={(event) => {
           const parsed = event.currentTarget.valueAsNumber;
           if (Number.isFinite(parsed)) {
@@ -655,6 +661,47 @@ function NumberField({
         }}
       />
       {hint === undefined ? null : <span className="field-hint">{hint}</span>}
+    </label>
+  );
+}
+
+function SwitchField({
+  label,
+  value,
+  onChange,
+  onLabel,
+  offLabel,
+  hint,
+  name,
+}: {
+  readonly label: string;
+  readonly value: boolean;
+  readonly onChange: (value: boolean) => void;
+  readonly onLabel: string;
+  readonly offLabel: string;
+  readonly hint?: string;
+  readonly name?: string;
+}) {
+  const id = useId();
+  const hintId = useId();
+  return (
+    <label className="field" htmlFor={id}>
+      <span className="field-label">{label}</span>
+      <select
+        id={id}
+        name={name}
+        value={value ? "on" : "off"}
+        aria-describedby={hint === undefined ? undefined : hintId}
+        onChange={(event) => onChange(event.currentTarget.value === "on")}
+      >
+        <option value="on">{onLabel}</option>
+        <option value="off">{offLabel}</option>
+      </select>
+      {hint === undefined ? null : (
+        <span id={hintId} className="field-hint">
+          {hint}
+        </span>
+      )}
     </label>
   );
 }
@@ -790,6 +837,43 @@ function SettingsPage({
               min={1}
               max={6}
               onChange={(value) => onChange({ damageRange: value })}
+            />
+            <SwitchField
+              label={tr("fieldDistanceFalloff")}
+              name="damage.distanceFalloff"
+              value={settings.distanceFalloff}
+              onLabel={tr("optionSwitchOn")}
+              offLabel={tr("optionSwitchOff")}
+              hint={tr("hintDistanceFalloff")}
+              onChange={(value) => onChange({ distanceFalloff: value })}
+            />
+            <NumberField
+              label={tr("fieldFlatDamage")}
+              name="damage.flatDamage"
+              value={settings.flatDamage}
+              min={0}
+              hint={tr("hintFlatDamage")}
+              disabled={settings.distanceFalloff}
+              onChange={(value) => onChange({ flatDamage: value })}
+            />
+            <SwitchField
+              label={tr("fieldDistinguishGrazes")}
+              name="damage.distinguishGrazes"
+              value={settings.distinguishGrazes}
+              onLabel={tr("optionSwitchOn")}
+              offLabel={tr("optionSwitchOff")}
+              hint={tr("hintDistinguishGrazes")}
+              onChange={(value) => onChange({ distinguishGrazes: value })}
+            />
+            <NumberField
+              label={tr("fieldGrazeDamageBps")}
+              name="damage.grazeDamageBps"
+              value={settings.grazeDamageBps}
+              min={0}
+              max={10000}
+              hint={tr("hintGrazeDamageBps")}
+              disabled={!settings.distinguishGrazes}
+              onChange={(value) => onChange({ grazeDamageBps: value })}
             />
             <NumberField
               label={tr("fieldCollisionDamage")}

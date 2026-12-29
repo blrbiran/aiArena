@@ -1,6 +1,11 @@
 import { MAX_REASON_CODE_POINTS } from "./decision-reply.ts";
 import type { Observation } from "./observation.ts";
-import { POST_MOVE_SHOT_RULES_VERSION } from "./rules.ts";
+import {
+  DEFAULT_FLAT_DAMAGE,
+  DEFAULT_GRAZE_DAMAGE_BPS,
+  GRAZE_DAMAGE_BPS_FULL,
+  POST_MOVE_SHOT_RULES_VERSION,
+} from "./rules.ts";
 import type { FeedbackEntry, LastRoundFeedback } from "./round-feedback.ts";
 import { CELL_OBSTACLE, CELL_OPEN } from "./types.ts";
 import type { Coord, Ruleset } from "./types.ts";
@@ -12,6 +17,96 @@ export const POST_MOVE_SHOT_DECISION_PROMPT_VERSION =
   "ai-arena-decision-prompt/post-move-shots/3";
 export const FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION =
   "ai-arena-decision-prompt/fixed-teams/post-move-shots/3";
+export const SHOT_DAMAGE_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/post-move-shots/shot-damage-options/4";
+export const FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/fixed-teams/post-move-shots/shot-damage-options/4";
+
+interface ShotDamagePromptOptions {
+  readonly distanceFalloffOff: boolean;
+  readonly flatDamage: number | null;
+  readonly grazeDistinctionOn: boolean;
+  readonly grazeDamageBps: number | null;
+}
+
+function readShotDamagePromptOptions(
+  rules: Ruleset,
+): ShotDamagePromptOptions | null {
+  const damage = rules.damage;
+  const distanceFalloffOff = damage.distanceFalloff === false;
+  const grazeDistinctionOn = damage.distinguishGrazes === true;
+  if (!distanceFalloffOff && !grazeDistinctionOn) {
+    return null;
+  }
+  let flatDamage: number | null = null;
+  if (distanceFalloffOff) {
+    if (
+      typeof damage.flatDamage !== "number" ||
+      !Number.isSafeInteger(damage.flatDamage) ||
+      damage.flatDamage < 0
+    ) {
+      throw new Error(
+        `distanceFalloff=false requires effective non-negative safe integer flatDamage (default ${DEFAULT_FLAT_DAMAGE})`,
+      );
+    }
+    flatDamage = damage.flatDamage;
+  }
+  let grazeDamageBps: number | null = null;
+  if (grazeDistinctionOn) {
+    if (
+      typeof damage.grazeDamageBps !== "number" ||
+      !Number.isInteger(damage.grazeDamageBps) ||
+      damage.grazeDamageBps < 0 ||
+      damage.grazeDamageBps > GRAZE_DAMAGE_BPS_FULL
+    ) {
+      throw new Error(
+        `distinguishGrazes=true requires effective integer grazeDamageBps between 0 and ${GRAZE_DAMAGE_BPS_FULL}`,
+      );
+    }
+    grazeDamageBps = damage.grazeDamageBps;
+  }
+  return {
+    distanceFalloffOff,
+    flatDamage,
+    grazeDistinctionOn,
+    grazeDamageBps,
+  };
+}
+
+function formatGrazePercent(grazeDamageBps: number): string {
+  const whole = Math.floor(grazeDamageBps / 100);
+  const remainder = grazeDamageBps % 100;
+  if (remainder === 0) {
+    return `${whole}%`;
+  }
+  const fraction = String(remainder).padStart(2, "0").replace(/0+$/, "");
+  return `${whole}.${fraction}%`;
+}
+
+function renderShotDamageLines(
+  options: ShotDamagePromptOptions,
+): readonly string[] {
+  if (!options.grazeDistinctionOn || options.grazeDamageBps === null) {
+    return [
+      "- graze classification: off (distinguishGrazes is not enabled); every hit uses the direct full base damage and no graze multiplier applies.",
+    ];
+  }
+  const grazeDamageBps = options.grazeDamageBps;
+  const percent = formatGrazePercent(grazeDamageBps);
+  const baseDamageSource =
+    options.flatDamage !== null
+      ? `flatDamage=${options.flatDamage}`
+      : "table by impact distance";
+  const halfDamageNote =
+    grazeDamageBps === DEFAULT_GRAZE_DAMAGE_BPS
+      ? " = 50% half-damage"
+      : "";
+  return [
+    `- graze classification (distinguishGrazes=true, grazeDamageBps=${grazeDamageBps}): only the first living tank intercepted by the shared supercover ray under the existing cell/obstacle rules is classified; this does not change the first interceptor, ray entry cell, same-layer cover precedence, range check, ammo cost, or shield absorption order, and a graze does not pass through.`,
+    "- direct vs graze: take the exact center-to-center aim line from the shooter's post-move cell center to the committed target cell center. On the first intercepted living tank's cell, the hit is direct if that line intersects the closed square centered on the cell center whose side length is HALF the cell side (the central HALF-side square; boundaries inclusive); if the line only reaches the outer part of the cell, including outer corners, the hit is a graze. Use exact rational grid geometry with no epsilon; do not use sprite pixels, turret angle, or browser rendering.",
+    `- graze damage: select the base damage first (${baseDamageSource}), then multiply by grazeDamageBps=${grazeDamageBps}/10000 (${percent} of base${halfDamageNote}) and round the non-negative integer result half-up (for example 25 x 50% = 12.5 -> 13; validated to avoid JS safe-integer overflow). A direct hit keeps the full selected base damage; a graze still has outcome=hit even when rounded damage is 0, never miss.`,
+  ];
+}
 
 export interface DecisionPromptInput {
   readonly observation: Observation;
@@ -124,7 +219,11 @@ function renderVisiblePlayers(observation: Observation): readonly string[] {
   return lines;
 }
 
-function renderRules(rules: Ruleset, postMove: boolean): readonly string[] {
+function renderRules(
+  rules: Ruleset,
+  postMove: boolean,
+  shotDamage: ShotDamagePromptOptions | null,
+): readonly string[] {
   const damageTable = JSON.stringify(rules.damage.table);
   const fixedTeams = rules.gameMode === "fixed-teams";
   const roundCapLine = fixedTeams
@@ -133,20 +232,43 @@ function renderRules(rules: Ruleset, postMove: boolean): readonly string[] {
   const turnResolutionLine = postMove
     ? "- turn resolution: synchronous snapshot; all actors choose from the same round-start state, so decision order never matters; movement/collision uses round-start positions, then all shots resolve using post-move positions (after movement/collision, before combat damage)."
     : "- turn resolution: synchronous snapshot; all actions resolve from the round-start state, so decision order never matters.";
-  const fireLine = postMove
-    ? `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance from the shooter's post-move position; obstacles and living actors at post-move positions block the shared supercover ray, including non-45-degree rays.`
-    : `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance; obstacles and living actors block the shared supercover ray, including non-45-degree rays.`;
+  const fireLine = shotDamage === null
+    ? postMove
+      ? `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance from the shooter's post-move position; obstacles and living actors at post-move positions block the shared supercover ray, including non-45-degree rays.`
+      : `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance; obstacles and living actors block the shared supercover ray, including non-45-degree rays.`
+    : shotDamage.distanceFalloffOff
+      ? `- fire: targets use Chebyshev distance within range ${rules.damage.range} against the committed fixed target cell; damage distance is measured from the shooter's post-move position to the actual first intercepted living tank, but distance falloff is disabled so every direct hit deals fixed flatDamage=${shotDamage.flatDamage} regardless of impact distance. Obstacles and living actors at post-move positions block the shared supercover ray, including non-45-degree rays.`
+      : `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance from the shooter's post-move position; obstacles and living actors at post-move positions block the shared supercover ray, including non-45-degree rays.`;
+  let damageLine = `- damage: range=${rules.damage.range} table=${damageTable} collisionDamageHp=${rules.movement.collisionDamageHp}`;
+  if (shotDamage !== null) {
+    const damageParts = [`range=${rules.damage.range}`];
+    if (shotDamage.distanceFalloffOff) {
+      damageParts.push("distanceFalloff=false");
+      damageParts.push(`flatDamage=${shotDamage.flatDamage}`);
+    } else {
+      damageParts.push(`table=${damageTable}`);
+    }
+    if (shotDamage.grazeDistinctionOn) {
+      damageParts.push("distinguishGrazes=true");
+      damageParts.push(`grazeDamageBps=${shotDamage.grazeDamageBps}`);
+    }
+    damageParts.push(
+      `collisionDamageHp=${rules.movement.collisionDamageHp}`,
+    );
+    damageLine = `- damage: ${damageParts.join(" ")}`;
+  }
   const lines = [
     `RULES (rulesVersion=${rules.rulesVersion} boardSize=${rules.boardSize} maxRounds=${rules.maxRounds} players=${rules.players.min}-${rules.players.max}):`,
     `- hp: starting=${rules.hp.starting} max=${rules.hp.max}`,
     `- energy: starting=${rules.energy.starting} max=${rules.energy.max} fireCost=${rules.energy.fireCost} waitCharge=${rules.energy.waitCharge} roundSurvived=${rules.energy.roundSurvived}`,
     `- ammo: starting=${rules.ammo.starting} max=${rules.ammo.max} reloadEvery=${rules.ammo.reloadEvery} reloadRounds=${rules.ammo.reloadRounds}`,
-    `- damage: range=${rules.damage.range} table=${damageTable} collisionDamageHp=${rules.movement.collisionDamageHp}`,
+    damageLine,
     `- illegal: penaltyHp=${rules.illegal.penaltyHp} minHp=${rules.illegal.minHp}`,
     `- map: obstacleDensityBps=${rules.map.obstacleDensityBps} minSpawnDistance=${rules.map.minSpawnDistance}`,
     turnResolutionLine,
     `- movement: move to a 4-neighbour (orthogonally adjacent) in-bounds open cell; when movers collide into the same cell, each colliding mover takes collisionDamageHp=${rules.movement.collisionDamageHp} damage.`,
     fireLine,
+    ...(shotDamage === null ? [] : renderShotDamageLines(shotDamage)),
     ...(postMove
       ? [
           "- post-move target timing: you observe only the round-start board; fire commits to a fixed target cell and is not locked to a vehicle. Vehicles may move into or out of the shot path before shots settle; all shots use the post-move positions (after movement/collision, before combat damage), obstacles stay fixed at round start, and a shot stops at the first post-move blocker.",
@@ -290,17 +412,22 @@ export function buildDecisionPrompt(input: DecisionPromptInput): string {
   }
 
   const postMove = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
-  const promptVersion = postMove
+  const shotDamage = postMove ? readShotDamagePromptOptions(rules) : null;
+  const promptVersion = shotDamage !== null
     ? rules.gameMode === "fixed-teams"
-      ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
-      : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
-    : rules.gameMode === "fixed-teams"
-      ? FIXED_TEAM_DECISION_PROMPT_VERSION
-      : DECISION_PROMPT_VERSION;
+      ? FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
+      : SHOT_DAMAGE_DECISION_PROMPT_VERSION
+    : postMove
+      ? rules.gameMode === "fixed-teams"
+        ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+        : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+      : rules.gameMode === "fixed-teams"
+        ? FIXED_TEAM_DECISION_PROMPT_VERSION
+        : DECISION_PROMPT_VERSION;
   const lines: string[] = [
     `PROMPT_VERSION: ${promptVersion}`,
     "",
-    ...renderRules(rules, postMove),
+    ...renderRules(rules, postMove, shotDamage),
     "",
     ...renderSelf(observation),
     "",

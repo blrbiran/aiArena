@@ -67,6 +67,25 @@ CLI argument bounds (invalid usage exits 2):
 exit 1, and round-level divergences report the first diverging round (for
 example `replay failed at round 2: ...`).
 
+### Shot-damage options for new matches (rules v0.3)
+
+`simulate`, `run`, and the script-batch command accept optional shot-damage
+flags for new matches only:
+
+- `--distance-falloff on|off` (default `on`): `off` replaces the distance table
+  with flat damage; `--flat-damage <non-negative integer>` defaults to `40`
+  when falloff is off.
+- `--distinguish-grazes on|off` (default `off`): `on` classifies each hit as
+  `direct` or `graze` using the closed half-side central square;
+  `--graze-damage-bps <0..10000>` defaults to `5000` (50%) and rounds half-up.
+
+Active switches require `ai-arena-rules/0.3-post-move-shots`; legacy
+rulesVersion/replay logs reject them. Inactive flags and subordinate values
+are validated but omitted from the effective rules and ruleset hash, so
+omitted/default new matches and old v1/v2 replay bytes/hashes stay unchanged.
+The same two switches and effective-rule behavior are exposed in the Web
+Settings panel (with EN/zh-CN labels and recorded-rule cues).
+
 ### Export a spectator viewer JSON from a replay-checked log (`export-viewer`)
 
 After creating a v1 or v2 game log (with `simulate` or `run`), export a

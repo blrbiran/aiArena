@@ -45,6 +45,10 @@ export interface RulesetInput {
     range?: number;
     table?: readonly number[];
     collisionDamageHp?: number;
+    distanceFalloff?: boolean;
+    flatDamage?: number;
+    distinguishGrazes?: boolean;
+    grazeDamageBps?: number;
   }>;
   readonly shield?: Readonly<{
     energyCost?: number;
@@ -93,7 +97,14 @@ export interface Ruleset {
     reloadEvery: number;
     reloadRounds: number;
   }>;
-  readonly damage: Readonly<{ range: number; table: readonly number[] }>;
+  readonly damage: Readonly<{
+    range: number;
+    table: readonly number[];
+    distanceFalloff?: boolean;
+    flatDamage?: number;
+    distinguishGrazes?: boolean;
+    grazeDamageBps?: number;
+  }>;
   readonly shield?: Readonly<{
     energyCost: number;
     cooldownRounds: number;
@@ -135,6 +146,8 @@ export type Action =
   | Readonly<{ type: "wait" }>;
 
 export type ActionType = Action["type"];
+
+export type ShotHitQuality = "direct" | "graze";
 
 export type GameEvent = Readonly<{
   type: string;
