@@ -6,9 +6,9 @@ dependency or lockfile changes. Use only an isolated temporary match store and
 the generic fake template `examples/fake-approved-template.json` (script
 driver, providers `[]`, no secrets). UI lane note: New Match (offline practice vs
 approved template with budget preview/confirmation), History (sole job list,
-direct Watch replay, download and completed-match scorecard), and bounded
-direct/file replay ingestion are part of this UI lane; record the exact commit
-and scope when testing.
+direct Watch replay, download, completed-match scorecard, and read-only
+protocol-blocked reasons), and bounded direct/file replay ingestion are part of
+this UI lane; record the exact commit and scope when testing.
 
 ## Exact offline command to build and serve
 
@@ -94,6 +94,11 @@ finishing.
    - Verify `/api/matches`/job fields expose only whitelisted status/progress;
      invalid Host/Origin/header/content-type/body or arbitrary paths are
      rejected by the local API. Do not use real provider credentials.
+   - With an isolated legacy/protocol fixture, confirm blocked read-only jobs
+     show a localized explanation and no Resume button (unknown static reasons
+     use a generic message, never the raw code); a compatible legacy fake job
+     still offers Resume, and completed legacy jobs still offer Watch replay,
+     Download and Scorecard.
 
 4. **Desktop / mobile / keyboard**
    - Desktop: board dominant, round details in the right column, header/nav and

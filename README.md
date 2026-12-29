@@ -27,7 +27,7 @@ Tracked operational references for this branch:
   here).
 - `docs/RUNBOOK.md` — offline validation, CLI/preview operations, and cleanup.
 - `docs/BROWSER-SMOKE-PLAN.md` — browser smoke checklist with the isolated fake
-  template and recorded validation scope (UI lane in development note included).
+  template and recorded validation scope.
 - `docs/BALANCE-REPORT.md` — verified offline script-only balance facts and
   limits.
 - `docs/MATCH-SCORECARD-NOTES.md` — `score-match` scorecard design and limits.
@@ -416,14 +416,14 @@ private match store used by the CLI (default `~/.aiArena/matches`, or the
 isolated root with `--match-store <dir>`). Protocol-blocked read-only jobs show
 a localized read-only reason and never offer Resume; an unexpected resume race
 maps `resume_blocked` to the localized protocol-unsupported error. History
-supports pause/resume, direct **Watch replay** for completed jobs through the
-same bounded export route
-and viewer-import validation, download/export, completed-match scorecard, and
-local file import. New Match's template section and History's job list share one
-polling/data/mutation hook and one replay-ingestion session/generation guard.
-The Web server consumes the shared `match-jobs` service instead of touching
-manifests, locks, checkpoints or runner hooks directly. Active new-job concurrency caps and the shared per-match
-lock are enforced across CLI checkpoint and Web paths, so concurrent
+supports pause/resume for eligible jobs, direct **Watch replay** for completed
+jobs through the same bounded export route and viewer-import validation,
+download/export, completed-match scorecard, and local file import. New Match's
+template section and History's job list share one data/mutation hook (History
+polls active job status) and one replay-ingestion session/generation guard. The Web server consumes the
+shared `match-jobs` service instead of touching manifests, locks, checkpoints
+or runner hooks directly. Active new-job concurrency caps and the shared
+per-match lock are enforced across CLI checkpoint and Web paths, so concurrent
 resume/start cannot double-run or duplicate settlement. Read-only Web `GET`s
 use non-creating store access, so they never create or modify the store
 directory. Reloading the page only reads public status with `GET`; it never
@@ -496,14 +496,14 @@ if the store is unavailable or invalid.
 For an offline operator smoke with an isolated store and the generic fake
 template at `examples/fake-approved-template.json` (no provider or secret),
 use the exact ephemeral-port command and checklist in
-`docs/BROWSER-SMOKE-PLAN.md` / `docs/RUNBOOK.md`. The Web Resumable matches
-panel polls job status while active, starts only operator-approved templates
-(script or explicit model), supports pause/resume and completed spectator-log
-export/import, and never auto-starts/resumes on reload; it is not a live board
-spectator for in-progress turns. Planned safe-template budget
-preview/confirmation and completed-match Web scorecard view are part of the
-current UI lane; the scorecard is per completed local job and does not verify
-imported viewer-file authenticity or create a model leaderboard.
+`docs/BROWSER-SMOKE-PLAN.md` / `docs/RUNBOOK.md`. New Match reads approved
+templates and starts only operator-approved templates (script or explicit
+model with budget confirmation); History polls active job status, supports
+pause/resume for eligible jobs, shows protocol-blocked jobs as read-only without
+Resume, and supports completed spectator watch/download/import and scorecard.
+Neither auto-starts or resumes on reload and neither is a live board spectator
+for in-progress turns. The scorecard is per completed local job and does not verify imported
+viewer-file authenticity or create a model leaderboard.
 
 ## Log format (`ai-arena-game-log/1`; `run` emits `ai-arena-game-log/2`)
 
