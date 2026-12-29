@@ -167,14 +167,21 @@ const EN_MESSAGES = {
   viewerImportFileLabel: "Choose local JSON export",
   viewerImportNoNetworkNote:
     "Imported replays play from the local file only; no model call or network request runs.",
+  viewerImportSavedMatchHint:
+    "Viewing a completed match read from the local match store (ai-arena-viewer-export/1). Choosing a local JSON export below replaces this replay.",
+  viewerImportSavedMatchNote:
+    "Loaded from the completed local match export through the local service and checked by the same viewer import validation; no model call runs. Authenticity remains not claimed.",
   viewerImportImportedTitle: "Imported spectator replay",
+  viewerImportSavedMatchTitle: "Saved-match replay",
   viewerImportAuthenticity: "Upload authenticity: not claimed",
+  viewerImportSavedMatchAuthenticity: "Source authenticity: not claimed",
   viewerImportDriverUnknown: "Driver: unknown (not verified)",
   viewerImportDriverScriptDeclared: "Driver: script (declared, not proof)",
   viewerImportDriverModelDeclared: "Driver: model (declared, not proof)",
   viewerImportSource:
     "Source {schema} · seed {seed} · {players} players · {rounds} rounds",
   viewerImportExit: "Exit imported replay · return to local Script Start",
+  viewerImportExitSavedMatch: "Exit replay · return to History",
   viewerImportErrorTitle:
     "Import rejected; the active match is unchanged.",
   viewerImportTooLarge: "The selected file is too large (limit 4 MiB).",
@@ -525,14 +532,21 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   viewerImportFileLabel: "选择本地 JSON 导出文件",
   viewerImportNoNetworkNote:
     "导入回放仅从本地文件播放；不会调用模型或发起网络请求。",
+  viewerImportSavedMatchHint:
+    "正在查看从本机对局存储读取的已完成对局（ai-arena-viewer-export/1）。下方选择本地 JSON 导出会替换此回放。",
+  viewerImportSavedMatchNote:
+    "回放来自本机服务提供的已完成对局导出，并通过相同的观战导入校验；不会调用模型。真实性仍未声明。",
   viewerImportImportedTitle: "导入的观战回放",
+  viewerImportSavedMatchTitle: "已保存对局回放",
   viewerImportAuthenticity: "上传真实性：未声明",
+  viewerImportSavedMatchAuthenticity: "来源真实性：未声明",
   viewerImportDriverUnknown: "驱动：未知（未验证）",
   viewerImportDriverScriptDeclared: "驱动：脚本（已声明，非证明）",
   viewerImportDriverModelDeclared: "驱动：模型（已声明，非证明）",
   viewerImportSource:
     "来源 {schema} · 种子 {seed} · {players} 名玩家 · {rounds} 回合",
   viewerImportExit: "退出导入回放 · 返回本地脚本开始",
+  viewerImportExitSavedMatch: "退出回放 · 返回历史",
   viewerImportErrorTitle: "导入被拒绝；当前对局保持不变。",
   viewerImportTooLarge: "所选文件过大（上限 4 MiB）。",
   viewerImportInvalidJson: "所选文件不是有效的 JSON。",

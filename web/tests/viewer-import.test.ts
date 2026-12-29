@@ -619,6 +619,7 @@ async function loadPanelModule(): Promise<{
     readonly language: Language;
     readonly error: ViewerImportError | null;
     readonly imported: ImportedViewerMatch | null;
+    readonly origin?: "file" | "saved-match" | null;
     readonly onFileSelected: (file: File) => void;
     readonly onExitImported: () => void;
   }>;
@@ -658,6 +659,7 @@ async function loadPanelModule(): Promise<{
         readonly language: Language;
         readonly error: ViewerImportError | null;
         readonly imported: ImportedViewerMatch | null;
+        readonly origin?: "file" | "saved-match" | null;
         readonly onFileSelected: (file: File) => void;
         readonly onExitImported: () => void;
       }>;
@@ -674,12 +676,14 @@ test("import panel and error messages render in EN and zh-CN with honest metadat
     language: Language,
     error: ViewerImportError | null,
     match: ImportedViewerMatch | null,
+    origin: "file" | "saved-match" | null = null,
   ) =>
     renderToStaticMarkup(
       createElement(panelModule.ViewerImportPanel, {
         language,
         error,
         imported: match,
+        origin,
         onFileSelected: () => {},
         onExitImported: () => {},
       }),
@@ -710,6 +714,28 @@ test("import panel and error messages render in EN and zh-CN with honest metadat
   assert.match(zh, /退出导入回放 · 返回本地脚本开始/);
   assert.doesNotMatch(zh, /Import saved CLI match/);
   assert.doesNotMatch(zh, /已验证导出带回放|通过校验的导出/);
+
+  const savedEn = render("en", null, imported, "saved-match");
+  assert.match(savedEn, /Saved-match replay/);
+  assert.match(savedEn, /Source authenticity: not claimed/);
+  assert.match(savedEn, /read from the local match store/);
+  assert.match(savedEn, /checked by the same viewer import validation/);
+  assert.match(savedEn, /Exit replay · return to History/);
+  assert.doesNotMatch(savedEn, /Imported replays play from the local file only/);
+  assert.doesNotMatch(savedEn, /Upload authenticity: not claimed/);
+  assert.doesNotMatch(savedEn, /Exit imported replay · return to local Script Start/);
+  assert.match(savedEn, /Driver: model \(declared, not proof\)/);
+  assert.match(savedEn, /Source ai-arena-game-log\/2 · seed 42 · 4 players · 2 rounds/);
+
+  const savedZh = render("zh-CN", null, imported, "saved-match");
+  assert.match(savedZh, /已保存对局回放/);
+  assert.match(savedZh, /来源真实性：未声明/);
+  assert.match(savedZh, /本机对局存储/);
+  assert.match(savedZh, /相同的观战导入校验/);
+  assert.match(savedZh, /退出回放 · 返回历史/);
+  assert.doesNotMatch(savedZh, /导入回放仅从本地文件播放/);
+  assert.doesNotMatch(savedZh, /上传真实性：未声明/);
+  assert.doesNotMatch(savedZh, /退出导入回放 · 返回本地脚本开始/);
 
   const errorCodes: readonly ViewerImportErrorCode[] = [
     "too_large",

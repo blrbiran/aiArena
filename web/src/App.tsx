@@ -1086,6 +1086,11 @@ export function App() {
   );
   const [watchReplayError, setWatchReplayError] =
     useState<ReplayIngestError | null>(null);
+  const [replayLoadSource, setReplayLoadSource] = useState<
+    "file" | "saved-match" | null
+  >(null);
+  const [replayHeadingFocusToken, setReplayHeadingFocusToken] = useState(0);
+  const replayHeadingRef = useRef<HTMLHeadingElement>(null);
   const [newMatchMode, setNewMatchMode] = useState<NewMatchMode>("offline");
   const playbackRef = useRef<ActivePlaybackState>({
     replay: null,
@@ -1128,11 +1133,15 @@ export function App() {
         setWatchReplayBusyId(null);
         setWatchReplayError(null);
         setImportedMatch(imported);
+        setReplayLoadSource(source.kind === "watch" ? "saved-match" : "file");
         setReplay(state.replay);
         setCursor(state.cursor);
         setPlaying(state.playing);
         setViewerImportError(null);
         setError(null);
+        if (source.kind === "watch") {
+          setReplayHeadingFocusToken((current) => current + 1);
+        }
         if (source.kind === "file" || source.kind === "watch") {
           setPage("play");
         }
@@ -1184,10 +1193,23 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [page, replay, playing, cursor, speed]);
 
+  useEffect(() => {
+    if (replayHeadingFocusToken === 0) {
+      return;
+    }
+    const heading = replayHeadingRef.current;
+    if (heading === null) {
+      return;
+    }
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: "start", behavior: "auto" });
+  }, [replayHeadingFocusToken]);
+
   const startMatch = () => {
     viewerImportSessionRef.current?.invalidate();
     setWatchReplayBusyId(null);
     setWatchReplayError(null);
+    setReplayLoadSource(null);
     try {
       const config = buildGameConfig(draft);
       const result = simulate(config.seed, config.playerCount, config.rules);
@@ -1328,16 +1350,21 @@ export function App() {
   };
 
   const exitImportedReplay = () => {
+    const returnToHistory = replayLoadSource === "saved-match";
     viewerImportSessionRef.current?.invalidate();
     setWatchReplayBusyId(null);
     setWatchReplayError(null);
     const next = exitImportedPlayback(playbackRef.current);
     setReplay(next.replay);
     setImportedMatch(next.imported);
+    setReplayLoadSource(null);
     setCursor(next.cursor);
     setPlaying(next.playing);
     setViewerImportError(null);
     setError(null);
+    if (returnToHistory) {
+      navigateToPage("history");
+    }
   };
 
   const applyPlayerScriptPreset = () => {
@@ -1375,6 +1402,7 @@ export function App() {
       language={language}
       error={viewerImportError}
       imported={importedMatch}
+      origin={replayLoadSource}
       onFileSelected={handleViewerFileSelected}
       onExitImported={exitImportedReplay}
     />
@@ -1643,7 +1671,7 @@ export function App() {
             <div className="stage-bar">
               <div>
                 <p className="eyebrow">{tr("playEyebrow")}</p>
-                <h1 id="board-title">
+                <h1 id="board-title" ref={replayHeadingRef} tabIndex={-1}>
                   {isReplay
                     ? tr("boardTitleReplay")
                     : tr("boardTitleReady")}

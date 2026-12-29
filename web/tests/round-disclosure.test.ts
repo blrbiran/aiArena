@@ -104,5 +104,14 @@ test("desktop details column beside board, mobile details below with internal sc
   assert.match(appSource, /toggleRoundDisclosure/);
   assert.match(appSource, /computeInternalScrollTop/);
   assert.match(appSource, /detailsPanelRef/);
-  assert.doesNotMatch(appSource, /scrollIntoView|window\.scrollTo|document\.scrollTo/);
+  assert.doesNotMatch(appSource, /window\.scrollTo|document\.scrollTo/);
+  assert.equal(
+    (appSource.match(/scrollIntoView/g) ?? []).length,
+    1,
+    "only the successful direct-watch replay-heading transition scrolls the page",
+  );
+  assert.match(
+    appSource,
+    /heading\.scrollIntoView\(\{ block: "start", behavior: "auto" \}\)/,
+  );
 });

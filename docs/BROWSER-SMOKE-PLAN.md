@@ -65,8 +65,14 @@ finishing.
      verify **Watch replay** on a completed local job uses the same bounded
      viewer validation without manual download/reupload, while Download and
      local file import remain available; stale loads cancel on navigation or
-     newer selection. This is the current replay/history path; there is no
-     external-multi-match leaderboard.
+     newer selection. With History realistically scrolled (for example after
+     opening a scorecard), keyboard-activating Watch replay should position and
+     focus the replay heading at the top of the viewport, and replay scrubbing
+     should not steal focus. The loaded panel should identify it as a
+     saved-match replay with the same unclaimed authenticity/validation, and
+     its exit action should return to History; local file imports keep the
+     local-file-only hint and local Script Start exit. This is the current
+     replay/history path; there is no external-multi-match leaderboard.
    - Open **Leaderboard** and load a fresh offline script-batch `summary.json`
      (command in `docs/RUNBOOK.md`); verify it is labeled as offline script
      evidence, not a model leaderboard, and survives tab switches in memory.
