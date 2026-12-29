@@ -195,10 +195,19 @@ function sortReservations(
   );
 }
 
-function interruptedCount(snapshot: StoredMatchSnapshot): number {
+function interruptedCount(
+  snapshot: StoredMatchSnapshot,
+  activeLock: boolean,
+): number {
   const keys = new Set<string>();
   for (const entry of snapshot.interruptedReservations) {
     keys.add(reservationKey(entry));
+  }
+  // Unresolved reservations can be ordinary in-flight requests while this
+  // process owns the active lock. Only classify them as interrupted after
+  // owner death/crash (no active lock), preserving durable crash accounting.
+  if (activeLock) {
+    return keys.size;
   }
   for (const reservation of snapshot.budget.reservations) {
     if (
@@ -245,7 +254,7 @@ function viewFromCheckpoint(
       maxRequests: snapshot.budget.maxRequests,
       requestsReserved: snapshot.budget.requestsReserved,
     }),
-    interruptedResponses: interruptedCount(snapshot),
+    interruptedResponses: interruptedCount(snapshot, lock.active),
     ranking: snapshot.result === undefined ? null : snapshot.result.ranking,
     teamRanking:
       snapshot.result === undefined ? null : snapshot.result.teamRanking,

@@ -388,3 +388,116 @@ test("corrupt checkpoints fail loudly without silently migrating or starting a n
     );
   });
 });
+
+test("active/pausing views do not count unresolved in-flight reservations as interrupted; owner death still does", async () => {
+  await withTempDir(async (dir) => {
+    const store = openMatchStore(path.join(dir, "matches"));
+    const view = createMatchJob(store, jobOptions({ maxRequests: 4 }));
+    const id = view.id;
+
+    let reservationsReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      reservationsReady = resolve;
+    });
+    let releaseRunner!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseRunner = resolve;
+    });
+    const inFlightRunner: MatchRunner = async ({ resume }) => {
+      const ledger = resume.requestLedger;
+      assert.ok(ledger);
+      ledger.reserve(1, "p1");
+      ledger.reserve(1, "p2");
+      reservationsReady();
+      await gate;
+      // Owner dies without saving either in-flight decision.
+      throw new Error("simulated owner death");
+    };
+    const running = runMatchJob(store, id, { runner: inFlightRunner });
+    await ready;
+    const rawActive = readMatchCheckpoint(store, id).snapshot;
+    assert.equal(rawActive.budget.requestsReserved, 2);
+    assert.deepEqual(rawActive.budget.reservations, [
+      { round: 1, actorId: "p1" },
+      { round: 1, actorId: "p2" },
+    ]);
+    assert.equal(rawActive.decisionsByRound["1"], undefined);
+    assert.deepEqual(rawActive.interruptedReservations, []);
+
+    const active = getMatchJob(store, id);
+    assert.equal(active.status, "running");
+    assert.deepEqual(active.budget, { maxRequests: 4, requestsReserved: 2 });
+    assert.equal(active.interruptedResponses, 0);
+    assert.equal(listMatchJobs(store)[0].interruptedResponses, 0);
+
+    const pausing = requestMatchPause(store, id);
+    assert.equal(pausing.status, "pausing");
+    assert.equal(pausing.pauseRequested, true);
+    assert.equal(pausing.interruptedResponses, 0);
+    assert.equal(listMatchJobs(store)[0].interruptedResponses, 0);
+
+    releaseRunner();
+    await assert.rejects(running, /simulated owner death/);
+    const rawCrashed = readMatchCheckpoint(store, id).snapshot;
+    assert.deepEqual(rawCrashed.budget.reservations, [
+      { round: 1, actorId: "p1" },
+      { round: 1, actorId: "p2" },
+    ]);
+    assert.equal(rawCrashed.decisionsByRound["1"], undefined);
+    const crashed = getMatchJob(store, id);
+    assert.equal(crashed.status, "paused");
+    assert.equal(crashed.budget.requestsReserved, 2);
+    assert.equal(crashed.interruptedResponses, 2);
+    assert.equal(listMatchJobs(store)[0].interruptedResponses, 2);
+  });
+
+  await withTempDir(async (dir) => {
+    const store = openMatchStore(path.join(dir, "matches"));
+    const view = createMatchJob(store, jobOptions({ maxRequests: 4 }));
+    const id = view.id;
+
+    const crashRunner: MatchRunner = async ({ resume }) => {
+      const ledger = resume.requestLedger;
+      assert.ok(ledger);
+      ledger.reserve(1, "p1");
+      resume.onDecision(1, waitRecord("p1"));
+      ledger.reserve(1, "p2");
+      throw new Error("first crash before p2 decision");
+    };
+    await assert.rejects(runMatchJob(store, id, { runner: crashRunner }), /first crash/);
+    assert.equal(getMatchJob(store, id).interruptedResponses, 1);
+
+    let resumeReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      resumeReady = resolve;
+    });
+    let releaseResume!: () => void;
+    const resumeGate = new Promise<void>((resolve) => {
+      releaseResume = resolve;
+    });
+    const activeResumeRunner: MatchRunner = async ({ resume }) => {
+      assert.deepEqual(Object.keys(resume.pendingDecisions ?? {}).sort(), ["p1", "p2"]);
+      assert.equal(resume.pendingDecisions?.p2?.reason, "no_response");
+      assert.equal(resume.requestLedger?.isReserved(1, "p2"), true);
+      resumeReady();
+      await resumeGate;
+      return { outcome: "paused" };
+    };
+    const runningResume = runMatchJob(store, id, { runner: activeResumeRunner });
+    await ready;
+    const rawActiveResume = readMatchCheckpoint(store, id).snapshot;
+    assert.deepEqual(rawActiveResume.interruptedReservations, [
+      { round: 1, actorId: "p2" },
+    ]);
+    const active = getMatchJob(store, id);
+    assert.equal(active.status, "running");
+    assert.equal(active.interruptedResponses, 1);
+    const pausing = requestMatchPause(store, id);
+    assert.equal(pausing.status, "pausing");
+    assert.equal(pausing.interruptedResponses, 1);
+    releaseResume();
+    const paused = await runningResume;
+    assert.equal(paused.outcome, "paused");
+    assert.equal(paused.job.interruptedResponses, 1);
+  });
+});
