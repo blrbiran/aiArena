@@ -168,10 +168,10 @@ test("post-move prompt uses new FFA version and states fixed-target, post-move t
   assert.match(prompt, /after movement\/collision, before combat damage/i);
   assert.match(
     prompt,
-    /cannot see opponents' submitted actions this round/i,
+    /cannot see opponents' submitted actions for this round/i,
   );
-  assert.match(prompt, /estimate possible destination cells/i);
-  assert.match(prompt, /observed state before choosing your fixed target/i);
+  assert.match(prompt, /estimate possible destination cells from the observed state/i);
+  assert.match(prompt, /before committing to a fixed target/i);
   assert.equal(/cannot see or predict this round's hidden actions/i.test(prompt), false);
   assert.match(prompt, /prior settled round/i);
   assert.match(prompt, /out_of_bounds/);
@@ -355,11 +355,16 @@ test("paired hidden-movement fixture: post-move feedback and prompt do not leak 
       outcome: "unknown",
     },
   ]);
-  assert.deepEqual(missFeedback.entries, blockedFeedback.entries);
-  assert.equal(
-    renderLastRoundFeedback(blockedFeedback),
-    renderLastRoundFeedback(missFeedback),
-  );
+  // A miss with only the authorized ray visible remains observably a miss;
+  // hidden moves elsewhere in the round do not turn it into unknown.
+  assert.deepEqual(missFeedback.entries, [
+    {
+      kind: "ownAction",
+      action: "fire",
+      target: { row: 4, col: 8 },
+      outcome: "miss",
+    },
+  ]);
   for (const forbidden of ["H", "blockedAt", "hitActorId", "hpAfter", "hpBefore"]) {
     assert.equal(
       renderLastRoundFeedback(blockedFeedback).includes(forbidden),
@@ -367,6 +372,42 @@ test("paired hidden-movement fixture: post-move feedback and prompt do not leak 
       `hidden fact leaked: ${forbidden}`,
     );
   }
+
+  // Hidden actor move into the ray path while the settled shot event is miss:
+  // the complete authorized ray still supports the observable miss, without
+  // mentioning the hidden actor or its movement.
+  const hiddenMoveMissEvents: GameEvent[] = [
+    {
+      type: "move",
+      round: 1,
+      actorId: "H",
+      from: coord(10, 10),
+      attempted: coord(4, 5),
+      to: coord(4, 5),
+      outcome: "moved",
+    },
+    {
+      type: "shot",
+      round: 1,
+      actorId: "A",
+      from: coord(4, 4),
+      target: coord(4, 8),
+      outcome: "miss",
+      stopCell: coord(4, 8),
+      path: [coord(4, 4), coord(4, 8)],
+      rawDamage: 0,
+    },
+    roundEnd(1),
+  ];
+  const hiddenMoveMiss = project({
+    viewerId: "A",
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    events: hiddenMoveMissEvents,
+    before,
+    after,
+  });
+  assert.deepEqual(hiddenMoveMiss.entries, missFeedback.entries);
+  assert.equal(renderLastRoundFeedback(hiddenMoveMiss).includes("H"), false);
 
   const rules = normalizeRuleset({ rulesVersion: POST_MOVE_SHOT_RULES_VERSION });
   const baseObs = observation();
@@ -389,10 +430,10 @@ test("paired hidden-movement fixture: post-move feedback and prompt do not leak 
     rules,
     feedback: missFeedback,
   });
-  assert.equal(promptBlocked, promptMiss);
+  assert.notEqual(promptBlocked, promptMiss);
+  assert.equal(promptBlocked.includes("blockedAt"), false);
   assert.equal(promptBlocked.includes("actorId=H"), false);
   assert.equal(/^- H /m.test(promptBlocked), false);
-  assert.equal(promptBlocked.includes("blockedAt"), false);
 
   // Same fixture with a previously visible actor hidden after movement also
   // suppresses hit/blocked location and hidden HP delta.
@@ -712,4 +753,234 @@ test("decision context passes rules version to feedback and uses post-move promp
     new RegExp(`PROMPT_VERSION: ${POST_MOVE_SHOT_DECISION_PROMPT_VERSION}\\n`),
   );
   assert.match(context.prompt, /- ownAction fire target=\(row=4,col=8\) outcome=unknown/);
+});
+
+test("exact differential: unrelated hidden wait cannot change miss into unknown", () => {
+  const rayCells = [
+    coord(4, 4),
+    coord(4, 5),
+    coord(4, 6),
+    coord(4, 7),
+    coord(4, 8),
+  ];
+  const before = view({
+    cells: rayCells,
+    actors: [actor("A", 4, 4)],
+    hp: { A: 100 },
+  });
+  const after = view({
+    cells: rayCells,
+    actors: [actor("A", 4, 4)],
+    hp: { A: 100 },
+  });
+  const shot: GameEvent = {
+    type: "shot",
+    round: 1,
+    actorId: "A",
+    from: coord(4, 4),
+    target: coord(4, 8),
+    outcome: "miss",
+    stopCell: coord(4, 8),
+    path: rayCells,
+    rawDamage: 0,
+  };
+  const hiddenWait: GameEvent = {
+    type: "wait",
+    round: 1,
+    actorId: "H",
+    charge: 0,
+  };
+  const withoutHidden: GameEvent[] = [shot, roundEnd(1)];
+  const withHiddenWait: GameEvent[] = [shot, hiddenWait, roundEnd(1)];
+
+  const clean = project({
+    viewerId: "A",
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    events: withoutHidden,
+    before,
+    after,
+  });
+  const noisy = project({
+    viewerId: "A",
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    events: withHiddenWait,
+    before,
+    after,
+  });
+  const expected = [
+    {
+      kind: "ownAction",
+      action: "fire",
+      target: { row: 4, col: 8 },
+      outcome: "miss",
+    },
+  ];
+  assert.deepEqual(clean.entries, expected);
+  assert.deepEqual(noisy.entries, expected);
+  assert.equal(
+    renderLastRoundFeedback(clean),
+    renderLastRoundFeedback(noisy),
+  );
+
+  const rules = normalizeRuleset({ rulesVersion: POST_MOVE_SHOT_RULES_VERSION });
+  const baseObs = observation();
+  const promptObs: Observation = {
+    ...baseObs,
+    actorId: "A",
+    round: 1,
+    self: { ...baseObs.self, id: "A" },
+    players: baseObs.players.map((player, index) =>
+      index === 0 ? { ...player, id: "A" } : player,
+    ),
+  };
+  const promptClean = buildDecisionPrompt({
+    observation: promptObs,
+    rules,
+    feedback: clean,
+  });
+  const promptNoisy = buildDecisionPrompt({
+    observation: promptObs,
+    rules,
+    feedback: noisy,
+  });
+  assert.equal(promptClean, promptNoisy);
+  assert.match(promptNoisy, /ownAction fire target=\(row=4,col=8\) outcome=miss/);
+  assert.equal(promptNoisy.includes("actorId=H"), false);
+});
+
+test("full-visibility views expose settled miss, blocked and hit/HP outcomes", () => {
+  const before = view({
+    actors: [actor("A", 4, 4), actor("H", 4, 8)],
+    hp: { A: 100, H: 100 },
+  });
+  const after = view({
+    actors: [actor("A", 4, 4), actor("H", 4, 8)],
+    hp: { A: 100, H: 60 },
+  });
+  const hitEvents: GameEvent[] = [
+    {
+      type: "shot",
+      round: 1,
+      actorId: "A",
+      from: coord(4, 4),
+      target: coord(4, 8),
+      outcome: "hit",
+      hitPlayerId: "H",
+      stopCell: coord(4, 8),
+      path: [coord(4, 4), coord(4, 5), coord(4, 6), coord(4, 7), coord(4, 8)],
+      rawDamage: 40,
+    },
+    {
+      type: "damage",
+      round: 1,
+      sourceId: "A",
+      targetId: "H",
+      rawDamage: 40,
+      amount: 40,
+      hpBefore: 100,
+      hpAfter: 60,
+    },
+    roundEnd(1),
+  ];
+  const hitFeedback = project({
+    viewerId: "A",
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    events: hitEvents,
+    before,
+    after,
+  });
+  assert.deepEqual(hitFeedback.entries, [
+    {
+      kind: "ownAction",
+      action: "fire",
+      target: { row: 4, col: 8 },
+      outcome: "hit",
+      hitActorId: "H",
+    },
+    { kind: "hpDelta", actorId: "H", delta: -40 },
+  ]);
+
+  const blockedBefore = view({
+    actors: [actor("A", 4, 4), actor("H", 5, 5)],
+    hp: { A: 100, H: 100 },
+  });
+  const blockedAfter = view({
+    actors: [actor("A", 4, 4), actor("H", 4, 5)],
+    hp: { A: 100, H: 100 },
+  });
+  const blockedEvents: GameEvent[] = [
+    {
+      type: "move",
+      round: 1,
+      actorId: "H",
+      from: coord(5, 5),
+      attempted: coord(4, 5),
+      to: coord(4, 5),
+      outcome: "moved",
+    },
+    {
+      type: "shot",
+      round: 1,
+      actorId: "A",
+      from: coord(4, 4),
+      target: coord(4, 8),
+      outcome: "blocked",
+      stopCell: coord(4, 5),
+      path: [coord(4, 4), coord(4, 5)],
+      rawDamage: 0,
+    },
+    roundEnd(1),
+  ];
+  const blockedFeedback = project({
+    viewerId: "A",
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    events: blockedEvents,
+    before: blockedBefore,
+    after: blockedAfter,
+  });
+  assert.deepEqual(blockedFeedback.entries, [
+    {
+      kind: "otherAction",
+      actorId: "H",
+      action: "move",
+      target: { row: 4, col: 5 },
+    },
+    {
+      kind: "ownAction",
+      action: "fire",
+      target: { row: 4, col: 8 },
+      outcome: "blocked",
+      blockedAt: { row: 4, col: 5 },
+    },
+  ]);
+
+  const missEvents: GameEvent[] = [
+    {
+      type: "shot",
+      round: 1,
+      actorId: "A",
+      from: coord(4, 4),
+      target: coord(4, 8),
+      outcome: "miss",
+      stopCell: coord(4, 8),
+      path: [coord(4, 4), coord(4, 5), coord(4, 6), coord(4, 7), coord(4, 8)],
+      rawDamage: 0,
+    },
+    roundEnd(1),
+  ];
+  const missFeedback = project({
+    viewerId: "A",
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    events: missEvents,
+    before: view({ actors: [actor("A", 4, 4)], hp: { A: 100 } }),
+    after: view({ actors: [actor("A", 4, 4)], hp: { A: 100 } }),
+  });
+  assert.deepEqual(missFeedback.entries, [
+    {
+      kind: "ownAction",
+      action: "fire",
+      target: { row: 4, col: 8 },
+      outcome: "miss",
+    },
+  ]);
 });

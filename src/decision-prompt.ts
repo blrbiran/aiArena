@@ -150,7 +150,7 @@ function renderRules(rules: Ruleset, postMove: boolean): readonly string[] {
     ...(postMove
       ? [
           "- post-move target timing: you observe only the round-start board; fire commits to a fixed target cell and is not locked to a vehicle. Vehicles may move into or out of the shot path before shots settle; all shots use the post-move positions (after movement/collision, before combat damage), obstacles stay fixed at round start, and a shot stops at the first post-move blocker.",
-          "- information boundary: you cannot see opponents' submitted actions this round, so estimate possible destination cells from observed state before choosing your fixed target; last-round feedback is only the prior settled round, and shots into unknown cells stay unknown.",
+          "- information boundary: you cannot see opponents' submitted actions for this round; last-round feedback is only the prior settled round. Estimate possible destination cells from the observed state before committing to a fixed target; shots into unknown cells stay unknown.",
           "- targeting: a fire target outside the board is illegal (out_of_bounds) and never fires; shooting the shooter's own cell is invalid_target, and the target cell does not change after movement.",
         ]
       : []),

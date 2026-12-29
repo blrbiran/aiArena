@@ -154,11 +154,18 @@ function rayFullyVisible(
   return true;
 }
 
+/**
+ * Post-move conservative redaction uses only the viewer's allowed round views
+ * plus facts tied to the viewer's own shot: complete ray visibility in both
+ * before/after views, blocker-cell actor authorization in the after view,
+ * hit-actor authorization at the stop cell, moves ending on the blocker cell,
+ * and after-view visibility for HP deltas. Unrelated private events elsewhere
+ * in the round (e.g. a hidden wait far away) never change own-shot feedback.
+ */
 interface PostMoveFeedbackContext {
   readonly afterVisibleCellKeys: ReadonlySet<string>;
   readonly afterActorsById: ReadonlyMap<string, PublicActorView>;
   readonly movedActorsByCell: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly unauthorizedVisibleMoveInRound: boolean;
 }
 
 function ownShotEntry(
@@ -186,7 +193,10 @@ function ownShotEntry(
       outcome: "unknown",
     });
   }
-  if (postMove !== undefined && postMove.unauthorizedVisibleMoveInRound) {
+  if (
+    postMove !== undefined &&
+    !rayFullyVisible(viewerPosition, target, postMove.afterVisibleCellKeys)
+  ) {
     return Object.freeze({
       kind: "ownAction",
       action: "fire",
@@ -349,53 +359,33 @@ export function projectLastRoundFeedback(
   const postMove = input.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
   const afterVisibleCellKeys = new Set<string>();
   const afterActorsById = new Map<string, PublicActorView>();
-  const beforeAuthorizedIds = new Set<string>();
-  const afterAuthorizedIds = new Set<string>();
   if (postMove) {
     for (const cell of input.after.visibleCells) {
       afterVisibleCellKeys.add(coordKey(cell));
     }
-    for (const actor of input.before.visibleActors) {
-      beforeAuthorizedIds.add(actor.id);
-    }
     for (const actor of input.after.visibleActors) {
       afterActorsById.set(actor.id, actor);
-      afterAuthorizedIds.add(actor.id);
     }
-    afterAuthorizedIds.add(input.viewerId);
-    beforeAuthorizedIds.add(input.viewerId);
   }
-  let unauthorizedVisibleMoveInRound = false;
   const movedActorsByCell = new Map<string, Set<string>>();
   if (postMove) {
     for (const event of events) {
       if (
         typeof event.round !== "number" ||
         event.round !== completedRound ||
-        event.type === "roundEnd"
+        event.type !== "move" ||
+        typeof event.actorId !== "string"
       ) {
         continue;
       }
-      if (event.type === "move" && typeof event.actorId === "string") {
-        const to = readCoord(event.to);
-        if (to !== null) {
-          const key = coordKey(to);
-          const existing = movedActorsByCell.get(key);
-          if (existing === undefined) {
-            movedActorsByCell.set(key, new Set([event.actorId]));
-          } else {
-            existing.add(event.actorId);
-          }
-        }
-        const destination =
-          to ?? readCoord(event.attempted);
-        if (
-          destination !== null &&
-          !beforeAuthorizedIds.has(event.actorId) &&
-          !afterAuthorizedIds.has(event.actorId) &&
-          afterVisibleCellKeys.has(coordKey(destination))
-        ) {
-          unauthorizedVisibleMoveInRound = true;
+      const to = readCoord(event.to);
+      if (to !== null) {
+        const key = coordKey(to);
+        const existing = movedActorsByCell.get(key);
+        if (existing === undefined) {
+          movedActorsByCell.set(key, new Set([event.actorId]));
+        } else {
+          existing.add(event.actorId);
         }
       }
     }
@@ -405,7 +395,6 @@ export function projectLastRoundFeedback(
         afterVisibleCellKeys,
         afterActorsById,
         movedActorsByCell,
-        unauthorizedVisibleMoveInRound,
       }
     : undefined;
 
