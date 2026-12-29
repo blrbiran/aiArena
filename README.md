@@ -125,6 +125,35 @@ Input and output handling are bounded but **materialized, not streaming**:
 The `ai-arena-viewer-export/1` schema is unchanged by these bounds and metadata
 clarifications.
 
+## Offline match diagnostics (`match-diagnostics`)
+
+Read-only offline diagnostics for an existing private match-store job:
+
+```sh
+node scripts/match-diagnostics.ts <matchId> [--store-dir <absolute path>]
+```
+
+This command uses the same private match-checkpoint store/ID validation as
+`status`/`resume`, but never creates the store or mutates records. `--store-dir`
+must be an absolute path; extra/unknown/duplicate arguments, invalid match IDs
+and non-absolute store dirs are rejected with fixed non-sensitive errors
+(exit 2). Missing or invalid stores, missing matches and corrupted/unsafe
+records fail with fixed non-sensitive errors (exit 1).
+
+Success prints only `ai-arena-match-diagnostics/1` JSON to stdout: canonical
+view status and budget, raw counts for rounds/seats/attempts/receipts, and
+per-attempt `round`, `seat`, `attempt`, `state`, `outcome`, optional HTTP
+`status`, `elapsedMs`, and optional `responseHeadersMs`. It distinguishes
+active-lock in-flight attempts, finished attempts with no recorded receipt
+(`finished_without_record`), and durable `unknown_interruption`; old/no-receipt
+records show missing data as unknown (`null` / `receipts.unknown`) rather than
+zero or fabricated outcomes. Receipt fields come only from the canonical
+validated snapshot; absent `responseHeadersMs` stays `null`, and no
+elapsed-minus-header timing is derived. The whitelist never includes config,
+model, alias, URL, environment variable names, credentials, raw bodies, prompts
+or headers. Reading old snapshots does not migrate or rewrite them; the command
+makes no model/network/paid calls.
+
 ## Configured-runner CLI (`--driver fake` and explicit `--driver openai`)
 
 The accepted configured-runner CLI is exposed through `run --driver fake` and

@@ -1508,11 +1508,12 @@ async function recoveryCliRetryAfterAndBudgetDeadlineLimits(): Promise<void> {
 
   // Retry-After HTTP-date form is honored and retry succeeds.
   await withFixtureRoot(async (root) => {
-    const dateHeader = new Date(Date.now() + 2000).toUTCString();
     const server = await startFakeOpenAiServer((request, context) => {
       if (request.model === MODEL_A) {
         if (context.modelAttempt === 1) {
-          return chatError(429, { "Retry-After": dateHeader });
+          return chatError(429, {
+            "Retry-After": new Date(Date.now() + 2000).toUTCString(),
+          });
         }
         return waitOk("http-date retry a");
       }
