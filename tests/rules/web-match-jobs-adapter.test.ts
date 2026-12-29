@@ -525,3 +525,48 @@ test("Web template validation accepts model maxAttempts 2 only and keeps fake at
     );
   }
 });
+
+test("canonical adapter exposes trusted completed verification and rejects tampered stored result", async () => {
+  const { root, storeDir } = tempRoot();
+  try {
+    const service = createCanonicalWebMatchJobsService({ storeDir });
+    const started = await service.startJob({
+      templateId: "offline-fake",
+      template: scriptTemplate({
+        payload: {
+          ...(scriptTemplate().payload as Record<string, unknown>),
+          rules: { maxRounds: 1 },
+        },
+      }),
+    });
+    await waitCompleted(service, started.id);
+    const exported = await service.readCompletedLog(started.id);
+    assert.ok(exported);
+    const replayModule = await import("../../src/replay.ts");
+    const trusted = (exported as { readonly verified?: unknown }).verified;
+    assert.equal(
+      (replayModule as unknown as { isVerifiedGameLog?: (value: unknown) => boolean }).isVerifiedGameLog?.(trusted),
+      true,
+    );
+    assert.equal(
+      (trusted as { readonly rawLog?: string }).rawLog,
+      exported.rawLog,
+    );
+
+    const snapshotPath = path.join(storeDir, started.id, "snapshot.json");
+    const snapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as {
+      result: { ranking: string[] };
+    };
+    snapshot.result.ranking = [...snapshot.result.ranking].reverse();
+    writeFileSync(snapshotPath, canonicalJson(snapshot), { mode: 0o600 });
+    await assert.rejects(
+      () => service.readCompletedLog(started.id),
+      (error: unknown) =>
+        error instanceof WebMatchApiError &&
+        error.code === "match_corrupted" &&
+        error.status === 409,
+    );
+  } finally {
+    cleanup(root);
+  }
+});

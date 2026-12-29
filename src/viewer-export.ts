@@ -7,16 +7,18 @@ import {
 } from "node:fs";
 import { canonicalJson, hashCanonicalState } from "./canonical-json.ts";
 import {
-  foldStateUpdates,
   materializeAction,
   materializeEvent,
 } from "./events.ts";
 import type {
   GameLogHeader,
-  GameLogRound,
   LoggedDecision,
 } from "./events.ts";
-import { replayGameLog } from "./replay.ts";
+import {
+  isVerifiedGameLog,
+  verifyGameLog,
+  type VerifiedGameLog,
+} from "./replay.ts";
 import type { GameEvent, State } from "./types.ts";
 
 /**
@@ -325,17 +327,17 @@ export function readViewerExportInputFile(
  * Throws ReplayError for malformed/tampered logs and ViewerExportError for
  * configured bounds violations.
  */
-export function exportViewerLog(
-  raw: string,
-  options: ViewerExportOptions = {},
-): ViewerExportResult {
-  if (typeof raw !== "string") {
-    throw new TypeError("viewer export input must be a string");
-  }
-  if (
-    typeof options !== "object" ||
-    options === null
-  ) {
+interface NormalizedViewerExportOptions {
+  readonly maxInputBytes: number;
+  readonly maxOutputBytes: number;
+  readonly maxRounds: number;
+  readonly knownDriverKind: "script" | "model" | undefined;
+}
+
+function normalizeViewerExportOptions(
+  options: ViewerExportOptions,
+): NormalizedViewerExportOptions {
+  if (typeof options !== "object" || options === null) {
     throw new TypeError("viewer export options must be an object");
   }
   const maxInputBytes = positiveIntegerOption(
@@ -360,99 +362,72 @@ export function exportViewerLog(
   ) {
     throw new TypeError('knownDriverKind must be "script" or "model"');
   }
-  if (raw.length > maxInputBytes) {
+  return {
+    maxInputBytes,
+    maxOutputBytes,
+    maxRounds,
+    knownDriverKind: options.knownDriverKind,
+  };
+}
+
+function validateViewerExportRawBounds(
+  raw: string,
+  options: NormalizedViewerExportOptions,
+): void {
+  if (raw.length > options.maxInputBytes) {
     throw new ViewerExportError(
       "input_too_large",
-      inputTooLargeMessage(maxInputBytes),
+      inputTooLargeMessage(options.maxInputBytes),
     );
   }
   const inputBytes = Buffer.byteLength(raw, "utf8");
-  if (inputBytes > maxInputBytes) {
+  if (inputBytes > options.maxInputBytes) {
     throw new ViewerExportError(
       "input_too_large",
-      inputTooLargeMessage(maxInputBytes),
+      inputTooLargeMessage(options.maxInputBytes),
     );
   }
 
   // Bound round count before verification/materialization. A canonical log has
   // one header line plus one line per round.
   const lineCount = countLines(raw);
-  if (lineCount > 1 && lineCount - 1 > maxRounds) {
+  if (lineCount > 1 && lineCount - 1 > options.maxRounds) {
     throw new ViewerExportError(
       "round_limit_exceeded",
-      `input log has ${lineCount - 1} rounds, above the bounded round limit of ${maxRounds}`,
+      `input log has ${lineCount - 1} rounds, above the bounded round limit of ${options.maxRounds}`,
     );
   }
+}
 
-  // Reuse the accepted two-path replay verifier; never re-simulate here.
-  const replay = replayGameLog(raw);
-
-  const records = raw
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as unknown);
-  const header = records[0] as GameLogHeader;
-  const rawRounds = records.slice(1) as GameLogRound[];
-  if (rawRounds.length !== replay.rounds) {
-    throw new ViewerExportError(
-      "state_mismatch",
-      "verified round count does not match parsed log rounds",
-    );
-  }
-
+function renderVerifiedViewerExport(
+  verified: VerifiedGameLog,
+  options: NormalizedViewerExportOptions,
+): ViewerExportResult {
+  const header = verified.header;
+  const replay = verified.report;
   const rounds: ViewerExportRound[] = [];
   let state = header.initialState;
-  const eliminationRounds: Record<string, number | null> = {};
-  for (const player of header.initialState.players) {
-    eliminationRounds[player.id] = null;
-  }
-
-  rawRounds.forEach((rawRound, index) => {
+  verified.rounds.forEach((round, index) => {
     const expectedRound = index + 1;
-    if (rawRound.round !== expectedRound) {
+    if (round.round !== expectedRound) {
       throw new ViewerExportError(
         "state_mismatch",
-        `verified round ${rawRound.round} is out of sequence`,
+        `verified round ${round.round} is out of sequence`,
       );
     }
-    const endState = foldStateUpdates(
-      state,
-      rawRound.updates,
-      expectedRound,
-      `export round ${expectedRound} updates`,
-    );
-    const decisions = rawRound.decisions.map(copyDecision);
-    const events = rawRound.events.map((event) =>
+    const decisions = round.decisions.map(copyDecision);
+    const events = round.events.map((event) =>
       materializeEvent(event),
     );
-    for (const event of events) {
-      if (event.type === "elimination" && typeof event.actorId === "string") {
-        const eventRound =
-          typeof event.round === "number" ? event.round : expectedRound;
-        const previous = eliminationRounds[event.actorId];
-        if (
-          previous === undefined ||
-          previous === null ||
-          eventRound > previous
-        ) {
-          eliminationRounds[event.actorId] = eventRound;
-        }
-      }
-    }
-    for (const player of endState.players) {
-      if (!player.alive && eliminationRounds[player.id] === null) {
-        eliminationRounds[player.id] = expectedRound;
-      }
-    }
     rounds.push(
       Object.freeze({
         round: expectedRound,
-        endState,
+        endState: round.endState,
         decisions: Object.freeze(decisions),
         events: Object.freeze(events),
       }),
     );
-    state = endState;
+    state = round.endState;
   });
 
   if (canonicalJson(state) !== canonicalJson(replay.finalState)) {
@@ -495,16 +470,53 @@ export function exportViewerLog(
     rounds: Object.freeze(rounds),
     ranking: replay.ranking,
     teamRanking: replay.teamRanking,
-    eliminationRounds: Object.freeze({ ...eliminationRounds }),
+    eliminationRounds: Object.freeze({ ...verified.eliminationRounds }),
   });
 
   const json = `${canonicalJson(document)}\n`;
   const byteLength = Buffer.byteLength(json, "utf8");
-  if (byteLength > maxOutputBytes) {
+  if (byteLength > options.maxOutputBytes) {
     throw new ViewerExportError(
       "output_too_large",
-      `exported viewer document exceeds the bounded output limit of ${maxOutputBytes} bytes`,
+      `exported viewer document exceeds the bounded output limit of ${options.maxOutputBytes} bytes`,
     );
   }
   return Object.freeze({ document, json, byteLength });
+}
+
+/**
+ * Derive the portable viewer export from an already trusted terminal replay
+ * verification result, applying the same input/output bounds without
+ * re-verifying or reparsing the raw log.
+ */
+export function exportViewerLogFromVerified(
+  verified: VerifiedGameLog,
+  options: ViewerExportOptions = {},
+): ViewerExportResult {
+  if (!isVerifiedGameLog(verified)) {
+    throw new TypeError(
+      "exportViewerLogFromVerified requires a trusted verifyGameLog result",
+    );
+  }
+  const normalized = normalizeViewerExportOptions(options);
+  validateViewerExportRawBounds(verified.rawLog, normalized);
+  return renderVerifiedViewerExport(verified, normalized);
+}
+
+/**
+ * Verify and export a v1/v2 game log as the portable spectator view document.
+ * Throws ReplayError for malformed/tampered logs and ViewerExportError for
+ * configured bounds violations.
+ */
+export function exportViewerLog(
+  raw: string,
+  options: ViewerExportOptions = {},
+): ViewerExportResult {
+  if (typeof raw !== "string") {
+    throw new TypeError("viewer export input must be a string");
+  }
+  const normalized = normalizeViewerExportOptions(options);
+  validateViewerExportRawBounds(raw, normalized);
+  const verified = verifyGameLog(raw);
+  return renderVerifiedViewerExport(verified, normalized);
 }

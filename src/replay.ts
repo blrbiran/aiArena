@@ -64,6 +64,75 @@ export interface ReplayPrefixReport {
   readonly terminal: boolean;
 }
 
+type DeepReadonly<T> = T extends (...args: never[]) => unknown
+  ? T
+  : T extends readonly (infer U)[]
+    ? readonly DeepReadonly<U>[]
+    : T extends object
+      ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+      : T;
+
+/**
+ * Trusted terminal match verification result. Only values created by
+ * verifyGameLog are branded as trusted; callers must not fabricate this shape
+ * to skip replay verification. `rounds` are the normalized settled rounds
+ * (with authoritative start/end states, decisions, events, updates) and
+ * `report` is the same terminal replay report returned by replayGameLog.
+ */
+export interface VerifiedGameLog {
+  readonly rawLog: string;
+  readonly header: DeepReadonly<GameLogHeader>;
+  readonly rules: DeepReadonly<Ruleset>;
+  readonly initialState: DeepReadonly<State>;
+  readonly rounds: readonly DeepReadonly<ReplayPrefixRound>[];
+  readonly report: DeepReadonly<ReplayReport>;
+  readonly eliminationRounds: DeepReadonly<EliminationRounds>;
+}
+
+const trustedVerifiedGameLogs = new WeakSet<object>();
+
+/**
+ * Freeze the complete normalized owned graph exactly once before it is branded.
+ * Already shallow-frozen containers are still traversed because their nested
+ * decisions, coordinates, event paths and state updates may be mutable.
+ */
+function deepFreezeOwnedGraph<T>(value: T, seen = new WeakSet<object>()): T {
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  const objectValue = value as object;
+  if (seen.has(objectValue)) {
+    return value;
+  }
+  seen.add(objectValue);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, index);
+      if (descriptor !== undefined && "value" in descriptor) {
+        deepFreezeOwnedGraph(descriptor.value, seen);
+      }
+    }
+    Object.freeze(value);
+    return value;
+  }
+  for (const key of Reflect.ownKeys(objectValue)) {
+    const descriptor = Object.getOwnPropertyDescriptor(objectValue, key);
+    if (descriptor !== undefined && "value" in descriptor) {
+      deepFreezeOwnedGraph(descriptor.value, seen);
+    }
+  }
+  Object.freeze(objectValue);
+  return value;
+}
+
+export function isVerifiedGameLog(value: unknown): value is VerifiedGameLog {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    trustedVerifiedGameLogs.has(value)
+  );
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;
@@ -665,8 +734,10 @@ export function replayGameLogPrefix(raw: string): ReplayPrefixReport {
  * round with resolveRound from logged decisions. Both must match every
  * checkpoint, every logged event/update, and the full canonical byte stream.
  */
-export function replayGameLog(raw: string): ReplayReport {
-  const verified = verifyLog(raw, true);
+function buildReplaySummary(verified: VerifiedLog): {
+  readonly report: ReplayReport;
+  readonly eliminationRounds: EliminationRounds;
+} {
   const {
     rules,
     initialState,
@@ -715,12 +786,41 @@ export function replayGameLog(raw: string): ReplayReport {
     rules.gameMode === "fixed-teams"
       ? rankFixedTeams(recomputeState, rules, frozenEliminationRounds).ranking
       : null;
-
-  return {
+  const report: ReplayReport = Object.freeze({
     rounds: recomputedRounds.length,
     finalState: recomputeState,
     finalStateHash: stateHash,
-    ranking,
-    teamRanking,
+    ranking: Object.freeze([...ranking]),
+    teamRanking:
+      teamRanking === null ? null : Object.freeze([...teamRanking]),
+  });
+  return { report, eliminationRounds: frozenEliminationRounds };
+}
+
+/**
+ * Verify a complete canonical match log once with the unchanged two-path
+ * verifier (event fold + decision recomputation + canonical byte equality) and
+ * return a branded trusted result exposing normalized rounds and report.
+ */
+export function verifyGameLog(raw: string): VerifiedGameLog {
+  const verified = verifyLog(raw, true);
+  const summary = buildReplaySummary(verified);
+  const result: VerifiedGameLog = {
+    rawLog: raw,
+    header: verified.header,
+    rules: verified.rules,
+    initialState: verified.initialState,
+    rounds: verified.rounds,
+    report: summary.report,
+    eliminationRounds: summary.eliminationRounds,
   };
+  // Freeze the complete normalized graph once, before the WeakSet brand makes
+  // the result trusted; never brand a partially mutable projection.
+  deepFreezeOwnedGraph(result);
+  trustedVerifiedGameLogs.add(result);
+  return result;
+}
+
+export function replayGameLog(raw: string): ReplayReport {
+  return verifyGameLog(raw).report;
 }

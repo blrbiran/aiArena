@@ -1,14 +1,15 @@
 import { rankFixedTeams } from "./engine.ts";
 import type { FixedTeamStanding } from "./engine.ts";
-import {
-  foldStateUpdates,
-} from "./events.ts";
 import type {
   GameLogHeader,
-  GameLogRound,
   LoggedDecision,
 } from "./events.ts";
-import { replayGameLog } from "./replay.ts";
+import {
+  isVerifiedGameLog,
+  verifyGameLog,
+  type ReplayPrefixRound,
+  type VerifiedGameLog,
+} from "./replay.ts";
 import { POST_MOVE_SHOT_RULES_VERSION } from "./rules.ts";
 import type {
   GameEvent,
@@ -430,24 +431,11 @@ function playerEliminationLayer(
   return finalPlayer !== undefined && !finalPlayer.alive ? 0 : null;
 }
 
-function parseVerifiedLog(rawLog: string): {
-  readonly header: GameLogHeader;
-  readonly rounds: readonly GameLogRound[];
-} {
-  const records = rawLog
-    .slice(0, -1)
-    .split("\n")
-    .map((line) => JSON.parse(line) as unknown);
-  return {
-    header: records[0] as GameLogHeader,
-    rounds: records.slice(1) as GameLogRound[],
-  };
-}
-
 function buildInputStats(
   rules: Ruleset,
-  rounds: readonly GameLogRound[],
+  rounds: readonly ReplayPrefixRound[],
   initialState: State,
+  verifiedEliminationRounds: Readonly<Record<string, number | null>>,
 ): {
   readonly actorMetrics: ReadonlyMap<string, MutableActorMetrics>;
   readonly initialPlayers: readonly PlayerState[];
@@ -459,39 +447,15 @@ function buildInputStats(
   for (const player of initialPlayers) {
     actorMetrics.set(player.id, createActorMetrics());
   }
-  const eliminationRounds: Record<string, number | null> = {};
-  for (const player of initialState.players) {
-    eliminationRounds[player.id] = null;
-  }
-  const startStates: State[] = [];
-  let folded = initialState;
-  for (const round of rounds) {
-    startStates.push(folded);
-    for (const event of round.events) {
-      if (event.type === "elimination" && typeof event.actorId === "string") {
-        const eventRound =
-          typeof event.round === "number" ? event.round : round.round;
-        const previous = eliminationRounds[event.actorId];
-        if (previous === undefined || previous === null || eventRound > previous) {
-          eliminationRounds[event.actorId] = eventRound;
-        }
-      }
-    }
-    folded = foldStateUpdates(folded, round.updates, round.round);
-    for (const player of folded.players) {
-      if (!player.alive && eliminationRounds[player.id] === null) {
-        eliminationRounds[player.id] = round.round;
-      }
-    }
-  }
-
+  const eliminationRounds: Readonly<Record<string, number | null>> =
+    verifiedEliminationRounds;
   const postMoveTiming = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
   const grazeRuleEnabled = rules.damage.distinguishGrazes === true;
   let unexpectedDecisionRecords = 0;
 
   for (let index = 0; index < rounds.length; index += 1) {
     const round = rounds[index];
-    const startState = startStates[index];
+    const startState = round.startState;
     const expectedPlayers = startState.players
       .filter((player) => player.alive)
       .sort(comparePlayersBySlot);
@@ -667,14 +631,19 @@ function buildInputStats(
 }
 
 /**
- * Pure offline helper: verifies the canonical JSONL match through
- * replayGameLog, then derives a versioned single-match scorecard.
+ * Derive the versioned single-match scorecard from an already trusted
+ * terminal replay verification result; never re-verifies or reparses raw logs.
  */
-export function buildMatchScorecard(rawLog: string): MatchScorecard {
-  const report = replayGameLog(rawLog);
-  const { header, rounds } = parseVerifiedLog(rawLog);
-  const rules = header.rules;
-  const initialState = header.initialState;
+export function buildMatchScorecardFromVerified(
+  verified: VerifiedGameLog,
+): MatchScorecard {
+  if (!isVerifiedGameLog(verified)) {
+    throw new TypeError(
+      "buildMatchScorecardFromVerified requires a trusted verifyGameLog result",
+    );
+  }
+  const { header, rules, initialState, rounds, report, eliminationRounds } =
+    verified;
   const finalState = report.finalState;
   const postMoveTiming = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
   const grazeRuleEnabled = rules.damage.distinguishGrazes === true;
@@ -682,9 +651,8 @@ export function buildMatchScorecard(rawLog: string): MatchScorecard {
   const {
     actorMetrics,
     initialPlayers,
-    eliminationRounds,
     unexpectedDecisionRecords,
-  } = buildInputStats(rules, rounds, initialState);
+  } = buildInputStats(rules, rounds, initialState, eliminationRounds);
 
   const allActors = [...actorMetrics.values()];
   const topDecisionCoverage = buildCoverage(allActors);
@@ -956,4 +924,12 @@ export function buildMatchScorecard(rawLog: string): MatchScorecard {
     participants,
     seats,
   });
+}
+
+/**
+ * Public raw-log API: verifies the canonical JSONL once via the trusted
+ * two-path verifier, then derives the scorecard from that verified result.
+ */
+export function buildMatchScorecard(rawLog: string): MatchScorecard {
+  return buildMatchScorecardFromVerified(verifyGameLog(rawLog));
 }

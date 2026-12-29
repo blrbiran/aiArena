@@ -2,7 +2,7 @@ import {
   createMatchJob,
   getMatchJob,
   listMatchJobs,
-  readCompletedMatchLog,
+  readCompletedMatchLogRecord,
   requestMatchPause,
   runMatchJob,
 } from "./match-jobs.ts";
@@ -14,6 +14,7 @@ import {
   isPracticeRecordId,
   listPracticeRecords,
   readPracticeRecord,
+  readPracticeRecordVerification,
   type NormalizedPracticeSettings,
   type PracticeRecord,
   type PracticeRecordSummary,
@@ -600,9 +601,9 @@ export function createCanonicalWebMatchJobsService(
         throw error;
       }
       if (isPracticeRecordId(id)) {
-        let record: PracticeRecord;
+        let verification: ReturnType<typeof readPracticeRecordVerification>;
         try {
-          record = readPracticeRecord(store, id);
+          verification = readPracticeRecordVerification(store, id);
         } catch (error) {
           const code = errorCodeOf(error);
           if (code === "not_found" || code === "invalid_id") {
@@ -610,11 +611,15 @@ export function createCanonicalWebMatchJobsService(
           }
           throw mapCanonicalError(error);
         }
-        return { rawLog: record.rawLog, driverKind: "script" };
+        return {
+          rawLog: verification.rawLog,
+          driverKind: "script",
+          verified: verification.verified,
+        };
       }
-      let view: CanonicalJobView;
+      let record: ReturnType<typeof readCompletedMatchLogRecord>;
       try {
-        view = parseCanonicalView(getMatchJob(store, id));
+        record = readCompletedMatchLogRecord(store, id);
       } catch (error) {
         const code = errorCodeOf(error);
         if (code === "not_found" || code === "invalid_id") {
@@ -622,22 +627,17 @@ export function createCanonicalWebMatchJobsService(
         }
         throw mapCanonicalError(error);
       }
-      if (view.status !== "completed") {
+      if (record === null) {
         throw new WebMatchApiError(
           "match_not_completed",
           409,
           "Match is not completed",
         );
       }
-      let rawLog: string;
-      try {
-        rawLog = readCompletedMatchLog(store, id);
-      } catch (error) {
-        throw mapCanonicalError(error);
-      }
       return {
-        rawLog,
-        driverKind: view.driverKind === "fake" ? "script" : "model",
+        rawLog: record.rawLog,
+        driverKind: record.driverKind === "fake" ? "script" : "model",
+        verified: record.verified,
       };
     },
   });

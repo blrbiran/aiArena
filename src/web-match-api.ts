@@ -6,7 +6,7 @@ import {
   isStaticMatchResumeBlockedReason,
   type MatchResumeBlockedReason,
 } from "./match-protocol.ts";
-import { buildMatchScorecard } from "./match-scorecard.ts";
+import { buildMatchScorecard, buildMatchScorecardFromVerified } from "./match-scorecard.ts";
 import {
   normalizePracticeSettings,
   type NormalizedPracticeSettings,
@@ -14,7 +14,8 @@ import {
 import {
   DURABLE_MAX_ATTEMPTS_DEFAULT,
 } from "./resume-hooks.ts";
-import { exportViewerLog } from "./viewer-export.ts";
+import { exportViewerLog, exportViewerLogFromVerified } from "./viewer-export.ts";
+import { isVerifiedGameLog, type VerifiedGameLog } from "./replay.ts";
 import { isStrictSerializedDate } from "./serialized-date.ts";
 import {
   buildWebMatchTemplateCreateOptionsRaw,
@@ -110,6 +111,12 @@ export interface WebMatchTemplate {
 export interface WebMatchExportLog {
   readonly rawLog: string;
   readonly driverKind?: "script" | "model";
+  /**
+   * Server-side trusted verification result from the canonical store path.
+   * Optional; untrusted/custom-service values are ignored and rawLog is
+   * verified by the public scorecard/export helpers instead.
+   */
+  readonly verified?: VerifiedGameLog;
 }
 
 export interface StartWebMatchRequest {
@@ -426,11 +433,17 @@ function sanitizeExportLog(value: unknown): WebMatchExportLog {
       "Completed match export is not available",
     );
   }
+  const rawVerified = (value as { readonly verified?: unknown }).verified;
+  const verified =
+    isVerifiedGameLog(rawVerified) && rawVerified.rawLog === value.rawLog
+      ? rawVerified
+      : undefined;
   return Object.freeze({
     rawLog: value.rawLog,
     ...(value.driverKind === undefined
       ? {}
       : { driverKind: value.driverKind }),
+    ...(verified === undefined ? {} : { verified }),
   });
 }
 
@@ -1021,11 +1034,14 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
     const log = sanitizeExportLog(rawLog);
     let json: string;
     try {
-      json = exportViewerLog(log.rawLog, {
+      const options = {
         ...(log.driverKind === undefined
           ? {}
           : { knownDriverKind: log.driverKind }),
-      }).json;
+      };
+      json = log.verified === undefined
+        ? exportViewerLog(log.rawLog, options).json
+        : exportViewerLogFromVerified(log.verified, options).json;
     } catch {
       throw new WebMatchApiError(
         "match_export_unavailable",
@@ -1071,10 +1087,12 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
     const log = sanitizeExportLog(rawLog);
     let scorecard: ReturnType<typeof buildMatchScorecard>;
     try {
-      // Consistency-first verification: readCompletedLog already verified the
-      // stored completed log via replay; buildMatchScorecard independently
-      // replays/verifies the same canonical log before deriving metrics.
-      scorecard = buildMatchScorecard(log.rawLog);
+      // Canonical store path returns one trusted verification; reuse it.
+      // Raw logs/custom services carry no trusted verified result and are
+      // verified once by the public scorecard helper.
+      scorecard = log.verified === undefined
+        ? buildMatchScorecard(log.rawLog)
+        : buildMatchScorecardFromVerified(log.verified);
     } catch {
       throw new WebMatchApiError(
         "match_scorecard_unavailable",

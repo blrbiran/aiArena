@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { canonicalJsonl, createGameLog } from "../../src/events.ts";
 import { buildMatchScorecard } from "../../src/match-scorecard.ts";
+import { exportViewerLog } from "../../src/viewer-export.ts";
 import { normalizeNewMatchRuleset } from "../../src/rules.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
@@ -271,6 +272,7 @@ async function createFixture(
   options: {
     readonly templates?: readonly WebMatchTemplate[];
     readonly setup?: (service: FakeService) => void;
+    readonly service?: WebMatchJobsService;
   } = {},
 ): Promise<{ service: FakeService; server: WebPreviewServer }> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiarena-b-score-"));
@@ -286,7 +288,7 @@ async function createFixture(
     distDir: dist,
     commit: COMMIT,
     port: 0,
-    matchJobs: service,
+    matchJobs: options.service ?? service,
     matchTemplates: options.templates ?? [SCRIPT_TEMPLATE, MODEL_TEMPLATE],
   });
   t.after(async () => {
@@ -384,6 +386,71 @@ test("GET /api/matches/:id/scorecard returns verified completed scorer output an
   assert.equal(service.startCalls, 0);
   assert.equal(service.resumeCalls, 0);
   assert.equal(service.pauseCalls, 0);
+});
+
+test("custom raw-log service fallback verifies raw logs and ignores untrusted claimed verification", async (t) => {
+  const completedLog = makeCompletedLog();
+  const tampered = `${completedLog}${completedLog}`;
+  const { service, server } = await createFixture(t, {
+    setup: (fake) => {
+      fake.addJob(
+        {
+          id: "forged-001",
+          phase: "completed",
+          settledRounds: 2,
+          maxRounds: 2,
+          exportAvailable: true,
+        },
+        completedLog,
+      );
+    },
+  });
+  const forgedVerified = Object.freeze({
+    rawLog: tampered,
+    header: {},
+    rounds: [],
+    report: {},
+  });
+  (service as unknown as { readCompletedLog: (id: string) => Promise<WebMatchExportLog | null> }).readCompletedLog =
+    async (id: string) =>
+      id === "forged-001"
+        ? ({
+            rawLog: tampered,
+            driverKind: "script",
+            verified: forgedVerified,
+          } as unknown as WebMatchExportLog)
+        : null;
+  const scorecard = await rawRequest(server.port, "/api/matches/forged-001/scorecard");
+  assert.equal(scorecard.status, 409);
+  assert.equal(
+    (jsonBody(scorecard).error as Record<string, unknown>).code,
+    "match_scorecard_unavailable",
+  );
+  const exported = await rawRequest(server.port, "/api/matches/forged-001/export");
+  assert.equal(exported.status, 409);
+  assert.equal(
+    (jsonBody(exported).error as Record<string, unknown>).code,
+    "match_export_unavailable",
+  );
+
+  (service as unknown as { readCompletedLog: (id: string) => Promise<WebMatchExportLog | null> }).readCompletedLog =
+    async (id: string) =>
+      id === "forged-001"
+        ? ({
+            rawLog: completedLog,
+            driverKind: "script",
+            verified: forgedVerified,
+          } as unknown as WebMatchExportLog)
+        : null;
+  const validScorecard = await rawRequest(server.port, "/api/matches/forged-001/scorecard");
+  assert.equal(validScorecard.status, 200);
+  assert.deepEqual(jsonBody(validScorecard), buildMatchScorecard(completedLog));
+  const validExport = await rawRequest(server.port, "/api/matches/forged-001/export");
+  assert.equal(validExport.status, 200);
+  assert.deepEqual(
+    validExport.body,
+    Buffer.from(exportViewerLog(completedLog, { knownDriverKind: "script" }).json, "utf8"),
+  );
 });
 
 test("approved-template list exposes canonical budget summaries and opaque server-version tokens without private config", async (t) => {

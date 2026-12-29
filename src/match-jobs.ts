@@ -51,7 +51,7 @@ import {
   type ConfiguredMatchResume,
   type ConfiguredRequestLedger,
 } from "./resume-hooks.ts";
-import { replayGameLog } from "./replay.ts";
+import { replayGameLog, verifyGameLog, type VerifiedGameLog } from "./replay.ts";
 import { normalizePublicSerializedDate } from "./serialized-date.ts";
 import type { Action, Ruleset } from "./types.ts";
 
@@ -369,8 +369,18 @@ export function requestMatchPause(store: MatchStore, id: string): MatchJobView {
   return viewFromCheckpoint(store, state.manifest, state.snapshot);
 }
 
-export function readCompletedMatchLog(store: MatchStore, id: string): string {
-  const state = readMatchCheckpoint(store, id);
+export interface CompletedMatchLogVerification {
+  readonly rawLog: string;
+  readonly verified: VerifiedGameLog;
+}
+
+export interface CompletedMatchLogRecord extends CompletedMatchLogVerification {
+  readonly driverKind: MatchDriverKind;
+}
+
+function verifyCompletedMatchSnapshot(
+  state: ReturnType<typeof readMatchCheckpoint>,
+): CompletedMatchLogRecord {
   if (state.snapshot.status !== "completed" || state.snapshot.result === undefined) {
     throw new MatchStoreError(
       "invalid_state",
@@ -378,7 +388,8 @@ export function readCompletedMatchLog(store: MatchStore, id: string): string {
       "snapshot.status",
     );
   }
-  const report = replayGameLog(state.snapshot.prefixBytes);
+  const verified = verifyGameLog(state.snapshot.prefixBytes);
+  const report = verified.report;
   if (report.finalStateHash !== state.snapshot.result.finalStateHash) {
     throw new MatchStoreError(
       "corrupted_record",
@@ -398,7 +409,44 @@ export function readCompletedMatchLog(store: MatchStore, id: string): string {
       "snapshot.result",
     );
   }
-  return state.snapshot.prefixBytes;
+  return Object.freeze({
+    rawLog: state.snapshot.prefixBytes,
+    verified,
+    driverKind: state.manifest.driverKind,
+  });
+}
+
+/**
+ * Validate a completed snapshot's stored result against one trusted terminal
+ * replay verification, returning both bytes and the verified result for
+ * scorecard/export reuse.
+ */
+export function readCompletedMatchLogVerification(
+  store: MatchStore,
+  id: string,
+): CompletedMatchLogVerification {
+  const record = verifyCompletedMatchSnapshot(readMatchCheckpoint(store, id));
+  return Object.freeze({ rawLog: record.rawLog, verified: record.verified });
+}
+
+/**
+ * Single-checkpoint-open service read: returns null for an existing but
+ * non-completed job, and the trusted verification plus canonical driver kind
+ * for a completed job.
+ */
+export function readCompletedMatchLogRecord(
+  store: MatchStore,
+  id: string,
+): CompletedMatchLogRecord | null {
+  const state = readMatchCheckpoint(store, id);
+  if (state.snapshot.status !== "completed") {
+    return null;
+  }
+  return verifyCompletedMatchSnapshot(state);
+}
+
+export function readCompletedMatchLog(store: MatchStore, id: string): string {
+  return readCompletedMatchLogVerification(store, id).rawLog;
 }
 
 function normalizeStoredDecision(

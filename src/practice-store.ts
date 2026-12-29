@@ -28,7 +28,11 @@ import {
   validatePracticeConfig,
   type PracticeConfig,
 } from "./practice-limits.ts";
-import { replayGameLog } from "./replay.ts";
+import {
+  isVerifiedGameLog,
+  verifyGameLog,
+  type VerifiedGameLog,
+} from "./replay.ts";
 import { normalizeRuleset } from "./rules.ts";
 import { isStrictSerializedDate } from "./serialized-date.ts";
 import { simulate } from "./simulate.ts";
@@ -503,7 +507,8 @@ function validateLegacyPracticeRecord(
 function validatePracticePayload(
   rawLog: unknown,
   metadata: PracticeRecordMetadata,
-): string {
+  preverified?: VerifiedGameLog,
+): VerifiedGameLog {
   if (
     typeof rawLog !== "string" ||
     rawLog.length === 0 ||
@@ -555,13 +560,31 @@ function validatePracticePayload(
   ) {
     throw practiceError("corrupted_record", "practice log end round mismatch", "game-log.jsonl");
   }
-  // Full replay verification on Watch/Scorecard/Export (never on list).
-  let replay;
-  try {
-    replay = replayGameLog(rawLog);
-  } catch {
-    throw practiceError("corrupted_record", "practice log failed replay verification", "game-log.jsonl");
+  // Full trusted two-path replay verification on Watch/Scorecard/Export
+  // (never on list). Reuse an in-process result only when it was created for
+  // these exact raw bytes by verifyGameLog.
+  let verified: VerifiedGameLog;
+  if (preverified !== undefined) {
+    if (!isVerifiedGameLog(preverified) || preverified.rawLog !== rawLog) {
+      throw practiceError(
+        "corrupted_record",
+        "practice log verification does not match raw bytes",
+        "game-log.jsonl",
+      );
+    }
+    verified = preverified;
+  } else {
+    try {
+      verified = verifyGameLog(rawLog);
+    } catch {
+      throw practiceError(
+        "corrupted_record",
+        "practice log failed replay verification",
+        "game-log.jsonl",
+      );
+    }
   }
+  const replay = verified.report;
   if (
     replay.rounds !== metadata.committedRounds ||
     replay.finalStateHash !== metadata.finalStateHash ||
@@ -570,7 +593,7 @@ function validatePracticePayload(
   ) {
     throw practiceError("corrupted_record", "practice log replay result mismatch", "game-log.jsonl");
   }
-  return rawLog;
+  return verified;
 }
 
 function validatePrivateDirectory(
@@ -819,11 +842,26 @@ function validateLogFileStat(
   }
 }
 
+interface PracticeRecordWithVerification {
+  readonly record: PracticeRecord;
+  readonly verified: VerifiedGameLog;
+}
+
+function readPracticeRecordDirectory(
+  dirPath: string,
+  id: string,
+  includePayload: false,
+): PracticeRecordSummary;
+function readPracticeRecordDirectory(
+  dirPath: string,
+  id: string,
+  includePayload: true,
+): PracticeRecordWithVerification;
 function readPracticeRecordDirectory(
   dirPath: string,
   id: string,
   includePayload: boolean,
-): PracticeRecordSummary | PracticeRecord {
+): PracticeRecordSummary | PracticeRecordWithVerification {
   const recordDir = path.join(dirPath, id);
   validatePrivateDirectory(recordDir, `practice/${id}`, "not_found");
   let entries: string[];
@@ -864,15 +902,16 @@ function readPracticeRecordDirectory(
         : { createdAt: meta.createdAt }),
     });
   }
-  const rawLog = validatePracticePayload(
-    readRegularPrivateText(
-      logPath,
-      `practice/${id}/${PRACTICE_LOG_FILE}`,
-      PRACTICE_RAW_LOG_MAX_BYTES,
-    ),
-    meta,
+  const rawLog = readRegularPrivateText(
+    logPath,
+    `practice/${id}/${PRACTICE_LOG_FILE}`,
+    PRACTICE_RAW_LOG_MAX_BYTES,
   );
-  return Object.freeze({ ...meta, rawLog });
+  const verified = validatePracticePayload(rawLog, meta);
+  return Object.freeze({
+    record: Object.freeze({ ...meta, rawLog }),
+    verified,
+  });
 }
 
 function parseLegacySummary(
@@ -1010,10 +1049,15 @@ export function listPracticeRecords(
   return Object.freeze(records);
 }
 
-export function readPracticeRecord(
+export interface PracticeRecordVerification {
+  readonly rawLog: string;
+  readonly verified: VerifiedGameLog;
+}
+
+function readPracticeRecordWithVerification(
   store: MatchStore,
   id: string,
-): PracticeRecord {
+): PracticeRecordWithVerification {
   if (!isPracticeRecordId(id)) {
     throw practiceError("invalid_id", "practice id is invalid", "id");
   }
@@ -1035,7 +1079,7 @@ export function readPracticeRecord(
       throw practiceError("unsafe_path", `practice/${id} must not be a symlink`, `practice/${id}`);
     }
     if (stat.isDirectory()) {
-      return readPracticeRecordDirectory(dirPath, id, true) as PracticeRecord;
+      return readPracticeRecordDirectory(dirPath, id, true);
     }
     throw practiceError("corrupted_record", `practice/${id} has invalid record shape`, `practice/${id}`);
   }
@@ -1058,8 +1102,23 @@ export function readPracticeRecord(
     `practice/${legacyName}`,
   );
   const legacy = validateLegacyPracticeRecord(parsed, id);
-  validatePracticePayload(legacy.rawLog, legacy);
-  return legacy;
+  const verified = validatePracticePayload(legacy.rawLog, legacy);
+  return Object.freeze({ record: legacy, verified });
+}
+
+export function readPracticeRecord(
+  store: MatchStore,
+  id: string,
+): PracticeRecord {
+  return readPracticeRecordWithVerification(store, id).record;
+}
+
+export function readPracticeRecordVerification(
+  store: MatchStore,
+  id: string,
+): PracticeRecordVerification {
+  const read = readPracticeRecordWithVerification(store, id);
+  return Object.freeze({ rawLog: read.record.rawLog, verified: read.verified });
 }
 
 function fsyncDirectory(dirPath: string): void {
@@ -1252,7 +1311,8 @@ export function createPracticeRecord(
       "game-log.jsonl",
     );
   }
-  const replay = replayGameLog(rawLog);
+  const verified = verifyGameLog(rawLog);
+  const replay = verified.report;
   if (replay.rounds < 1) {
     throw practiceError(
       "invalid_practice_settings",
@@ -1300,7 +1360,7 @@ export function createPracticeRecord(
     },
     id,
   );
-  validatePracticePayload(rawLog, meta);
+  validatePracticePayload(rawLog, meta, verified);
   writePracticeRecordDirectory(store, meta, rawLog);
   return Object.freeze({ ...meta, rawLog });
 }
