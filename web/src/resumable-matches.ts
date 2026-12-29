@@ -1,4 +1,4 @@
-import { validatePracticeConfig } from "../../src/practice-limits.ts";
+import { validateEffectivePracticeConfig } from "../../src/practice-limits.ts";
 import type { Ruleset } from "../../src/types.ts";
 import type { MessageKey } from "./i18n.ts";
 import {
@@ -479,7 +479,7 @@ export async function startPracticeMatch(
       "Invalid public practice settings",
     );
   }
-  const validation = validatePracticeConfig(
+  const validation = validateEffectivePracticeConfig(
     {
       seed: config.seed,
       playerCount: config.playerCount,

@@ -7,9 +7,14 @@ import { fileURLToPath } from "node:url";
 import {
   PRACTICE_LIMITS,
   maxFeasibleMinSpawnDistance,
+  validateEffectivePracticeConfig,
   validatePracticeConfig,
 } from "../../src/practice-limits.ts";
-import { normalizeNewMatchRuleset } from "../../src/rules.ts";
+import {
+  POST_MOVE_SHOT_RULES_VERSION,
+  normalizeNewMatchRuleset,
+  normalizeRuleset,
+} from "../../src/rules.ts";
 
 const SRC_ROOT = path.join(
   fileURLToPath(new URL("../", import.meta.url)),
@@ -162,7 +167,7 @@ test("Web Settings and browser client use the shared contract instead of duplica
     "utf8",
   );
   assert.match(settings, /validatePracticeConfig/);
-  assert.match(client, /validatePracticeConfig/);
+  assert.match(client, /validateEffectivePracticeConfig/);
   assert.match(app, /PRACTICE_LIMITS/);
   assert.match(app, /maxFeasibleMinSpawnDistance/);
   assert.match(app, /min=\{PRACTICE_LIMITS\.boardSizeMin\}/);
@@ -176,4 +181,89 @@ test("Web Settings and browser client use the shared contract instead of duplica
   assert.doesNotMatch(settings, /validatePracticeConfig[\s\S]*101/);
   assert.match(i18n, /geometric upper bound/i);
   assert.match(i18n, /几何上限/);
+});
+
+
+test("fresh config applies through-aim/ring defaults once while effective validation preserves explicit false and absent ring", () => {
+  const rawBase = {
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    maxRounds: 2,
+  };
+  const freshDefault = validatePracticeConfig({
+    seed: 42,
+    playerCount: 4,
+    rules: rawBase,
+  });
+  assert.equal(freshDefault.ok, true);
+  if (freshDefault.ok) {
+    assert.equal(freshDefault.config.rules.damage.continuePastTarget, true);
+    assert.equal(freshDefault.config.rules.ring?.enabled, true);
+  }
+
+  const freshExplicitFalse = validatePracticeConfig({
+    seed: 42,
+    playerCount: 4,
+    rules: {
+      ...rawBase,
+      ring: { enabled: false },
+      damage: { continuePastTarget: false },
+    },
+  });
+  assert.equal(freshExplicitFalse.ok, true);
+  if (freshExplicitFalse.ok) {
+    assert.equal(
+      freshExplicitFalse.config.rules.damage.continuePastTarget,
+      undefined,
+    );
+    assert.equal(freshExplicitFalse.config.rules.ring, undefined);
+    // Effective-layer validation must not reapply new-match defaults.
+    const effective = validateEffectivePracticeConfig({
+      seed: 42,
+      playerCount: 4,
+      rules: freshExplicitFalse.config.rules,
+    });
+    assert.equal(effective.ok, true);
+    if (effective.ok) {
+      assert.equal(
+        effective.config.rules.damage.continuePastTarget,
+        undefined,
+      );
+      assert.equal(effective.config.rules.ring, undefined);
+    }
+    assert.equal(
+      validateEffectivePracticeConfig({
+        seed: 42,
+        playerCount: 4,
+        rules: normalizeNewMatchRuleset(rawBase),
+      }).ok,
+      true,
+    );
+  }
+
+  // Absent ring + explicit continuePastTarget=false keeps legacy damage off
+  // while fresh ring default applies once.
+  const freshRingDefaultFalseDamage = validatePracticeConfig({
+    seed: 42,
+    playerCount: 4,
+    rules: { ...rawBase, damage: { continuePastTarget: false } },
+  });
+  assert.equal(freshRingDefaultFalseDamage.ok, true);
+  if (freshRingDefaultFalseDamage.ok) {
+    assert.equal(
+      freshRingDefaultFalseDamage.config.rules.damage.continuePastTarget,
+      undefined,
+    );
+    assert.equal(freshRingDefaultFalseDamage.config.rules.ring?.enabled, true);
+    const expectedLegacyRingRules = normalizeRuleset({
+      rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+      ...rawBase,
+      ring: { enabled: true },
+    });
+    // ring default true + continue absent matches pre-through-aim ring rules.
+    assert.deepEqual(
+      freshRingDefaultFalseDamage.config.rules,
+      expectedLegacyRingRules,
+    );
+  }
 });

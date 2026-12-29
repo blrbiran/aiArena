@@ -24,14 +24,12 @@ import type { MatchStore } from "./match-checkpoints.ts";
 import {
   PRACTICE_LIMITS,
   maxFeasibleMinSpawnDistance,
+  validateEffectivePracticeConfig,
   validatePracticeConfig,
   type PracticeConfig,
 } from "./practice-limits.ts";
 import { replayGameLog } from "./replay.ts";
-import {
-  POST_MOVE_SHOT_RULES_VERSION,
-  normalizeNewMatchRuleset,
-} from "./rules.ts";
+import { normalizeRuleset } from "./rules.ts";
 import { simulate } from "./simulate.ts";
 import type { Ruleset, RulesetInput } from "./types.ts";
 
@@ -185,7 +183,9 @@ function normalizePracticeRules(
   }
   let normalized: Ruleset;
   try {
-    normalized = normalizeNewMatchRuleset(value as RulesetInput);
+    // Historical archive validation must not apply current new-match defaults
+    // (through-aim continuePastTarget, default ring, etc.).
+    normalized = normalizeRuleset(value as RulesetInput);
   } catch {
     throw practiceError(code, "practice rules are invalid", "rules");
   }
@@ -193,19 +193,6 @@ function normalizePracticeRules(
     throw practiceError(
       code,
       "practice rules must be the normalized effective ruleset",
-      "rules",
-    );
-  }
-  if (
-    normalized.rulesVersion !== POST_MOVE_SHOT_RULES_VERSION ||
-    normalized.shield !== undefined ||
-    normalized.ultimate !== undefined ||
-    normalized.gameMode === "fixed-teams" ||
-    normalized.players.teams !== undefined
-  ) {
-    throw practiceError(
-      code,
-      "practice rules must use public FFA script settings only",
       "rules",
     );
   }
@@ -1177,7 +1164,14 @@ export function createPracticeRecord(
   store: MatchStore,
   settings: NormalizedPracticeSettings,
 ): PracticeRecord {
-  const normalized = normalizePracticeSettings(settings);
+  const validation = validateEffectivePracticeConfig(settings, {
+    exactKeys: true,
+  });
+  if (!validation.ok) {
+    const first = validation.issues[0]!;
+    throw practiceError("invalid_practice_settings", first.message, first.path);
+  }
+  const normalized = validation.config;
   ensurePracticeCapacity(store);
   let simulation;
   try {

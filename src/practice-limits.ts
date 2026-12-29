@@ -1,6 +1,7 @@
 import {
   POST_MOVE_SHOT_RULES_VERSION,
   normalizeNewMatchRuleset,
+  normalizeRuleset,
 } from "./rules.ts";
 import type { Ruleset, RulesetInput } from "./types.ts";
 
@@ -97,6 +98,40 @@ function exactKeys(
   );
 }
 
+function deepEqualJson(a: unknown, b: unknown): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let index = 0; index < a.length; index += 1) {
+      if (!deepEqualJson(a[index], b[index])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    if (aKeys.length !== bKeys.length) {
+      return false;
+    }
+    for (const key of aKeys) {
+      if (
+        !Object.prototype.hasOwnProperty.call(b, key) ||
+        !deepEqualJson(a[key], b[key])
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
 function issue(
   code: PracticeLimitIssueCode,
   path: string,
@@ -105,22 +140,120 @@ function issue(
   return Object.freeze({ code, path, message });
 }
 
-/**
- * Validate and normalize a newly submitted public offline-practice config.
- * Does not validate or rewrite previously stored logs/records.
- */
-export function validatePracticeConfig(
-  value: unknown,
-  options: { readonly exactKeys?: boolean } = {},
-): PracticeConfigValidation {
-  if (!isPlainObject(value)) {
-    return {
-      ok: false,
-      issues: Object.freeze([
-        issue("request", "$", "practice settings must be an object"),
-      ]),
-    };
+function validatePublicEffectiveRules(
+  rules: Ruleset,
+  playerCount: unknown,
+  issues: PracticeLimitIssue[],
+): void {
+  if (rules.rulesVersion !== POST_MOVE_SHOT_RULES_VERSION) {
+    issues.push(
+      issue(
+        "rules",
+        "rules.rulesVersion",
+        "rulesVersion must use the current new-match rules version",
+      ),
+    );
   }
+  if (
+    rules.shield !== undefined ||
+    rules.ultimate !== undefined ||
+    rules.gameMode === "fixed-teams" ||
+    rules.players.teams !== undefined
+  ) {
+    issues.push(
+      issue(
+        "rules",
+        "rules",
+        "rules must use public FFA script settings only",
+      ),
+    );
+  }
+  if (
+    rules.boardSize < PRACTICE_LIMITS.boardSizeMin ||
+    rules.boardSize > PRACTICE_LIMITS.boardSizeMax
+  ) {
+    issues.push(
+      issue(
+        "boardSize",
+        "boardSize",
+        `boardSize must be between ${PRACTICE_LIMITS.boardSizeMin} and ${PRACTICE_LIMITS.boardSizeMax}`,
+      ),
+    );
+  }
+  if (
+    rules.maxRounds < PRACTICE_LIMITS.maxRoundsMin ||
+    rules.maxRounds > PRACTICE_LIMITS.maxRoundsMax
+  ) {
+    issues.push(
+      issue(
+        "maxRounds",
+        "maxRounds",
+        `maxRounds must be between ${PRACTICE_LIMITS.maxRoundsMin} and ${PRACTICE_LIMITS.maxRoundsMax}`,
+      ),
+    );
+  }
+  if (
+    rules.map.maxLayoutAttempts < PRACTICE_LIMITS.maxLayoutAttemptsMin ||
+    rules.map.maxLayoutAttempts > PRACTICE_LIMITS.maxLayoutAttemptsMax
+  ) {
+    issues.push(
+      issue(
+        "maxLayoutAttempts",
+        "maxLayoutAttempts",
+        `maxLayoutAttempts must be between ${PRACTICE_LIMITS.maxLayoutAttemptsMin} and ${PRACTICE_LIMITS.maxLayoutAttemptsMax}`,
+      ),
+    );
+  }
+  if (rules.map.minSpawnDistance < PRACTICE_LIMITS.minSpawnDistanceMin) {
+    issues.push(
+      issue(
+        "minSpawnDistance",
+        "minSpawnDistance",
+        "minSpawnDistance must be non-negative",
+      ),
+    );
+  } else if (
+    typeof playerCount === "number" &&
+    Number.isInteger(playerCount) &&
+    playerCount >= PRACTICE_LIMITS.playerCountMin &&
+    playerCount <= PRACTICE_LIMITS.playerCountMax &&
+    rules.boardSize >= PRACTICE_LIMITS.boardSizeMin &&
+    rules.boardSize <= PRACTICE_LIMITS.boardSizeMax
+  ) {
+    const maxSpawn = maxFeasibleMinSpawnDistance(
+      rules.boardSize,
+      playerCount,
+    );
+    if (rules.map.minSpawnDistance > maxSpawn) {
+      issues.push(
+        issue(
+          "minSpawnDistance",
+          "minSpawnDistance",
+          `minSpawnDistance must be between ${PRACTICE_LIMITS.minSpawnDistanceMin} and ${maxSpawn} for boardSize ${rules.boardSize} and ${playerCount} players`,
+        ),
+      );
+    }
+  }
+  if (
+    typeof playerCount === "number" &&
+    (playerCount < rules.players.min || playerCount > rules.players.max)
+  ) {
+    issues.push(
+      issue(
+        "playerCount",
+        "playerCount",
+        `playerCount must be between ${rules.players.min} and ${rules.players.max}`,
+      ),
+    );
+  }
+}
+
+function validateTopLevel(
+  value: Record<string, unknown>,
+  options: { readonly exactKeys?: boolean },
+):
+  | Readonly<{ ok: false; issues: readonly PracticeLimitIssue[] }>
+  | Readonly<{ ok: true; seed: number; playerCount: number; rawRules: Record<string, unknown>; issues: PracticeLimitIssue[] }> {
   if (
     options.exactKeys === true &&
     !exactKeys(value, ["seed", "playerCount", "rules"])
@@ -145,11 +278,7 @@ export function validatePracticeConfig(
     seed > PRACTICE_LIMITS.seedMax
   ) {
     issues.push(
-      issue(
-        "seed",
-        "seed",
-        "seed must be an unsigned 32-bit integer",
-      ),
+      issue("seed", "seed", "seed must be an unsigned 32-bit integer"),
     );
   }
   const playerCount = value.playerCount;
@@ -167,11 +296,43 @@ export function validatePracticeConfig(
       ),
     );
   }
-  const rawRules = value.rules;
-  let rules: Ruleset | null = null;
-  if (!isPlainObject(rawRules)) {
+  if (!isPlainObject(value.rules)) {
     issues.push(issue("rules", "rules", "rules must be an object"));
-  } else if (
+  }
+  return {
+    ok: true,
+    seed: seed as number,
+    playerCount: playerCount as number,
+    rawRules: value.rules as Record<string, unknown>,
+    issues,
+  };
+}
+
+/**
+ * Validate and normalize a newly submitted public offline-practice config.
+ * Does not validate or rewrite previously stored logs/records.
+ */
+export function validatePracticeConfig(
+  value: unknown,
+  options: { readonly exactKeys?: boolean } = {},
+): PracticeConfigValidation {
+  if (!isPlainObject(value)) {
+    return {
+      ok: false,
+      issues: Object.freeze([
+        issue("request", "$", "practice settings must be an object"),
+      ]),
+    };
+  }
+  const top = validateTopLevel(value, options);
+  if (!top.ok) {
+    return top;
+  }
+  const { seed, playerCount, rawRules, issues } = top;
+  if (!isPlainObject(rawRules)) {
+    return { ok: false, issues: Object.freeze(issues) };
+  }
+  if (
     rawRules.rulesVersion !== undefined &&
     rawRules.rulesVersion !== POST_MOVE_SHOT_RULES_VERSION
   ) {
@@ -182,119 +343,111 @@ export function validatePracticeConfig(
         "rulesVersion must use the current new-match rules version",
       ),
     );
-  } else {
-    try {
-      rules = normalizeNewMatchRuleset(rawRules as RulesetInput);
-    } catch (error) {
-      issues.push(
-        issue(
-          "rules",
-          "rules",
-          error instanceof Error ? error.message : "rules are invalid",
-        ),
-      );
-    }
+  }
+  let rules: Ruleset | null = null;
+  try {
+    rules = normalizeNewMatchRuleset(rawRules as RulesetInput);
+  } catch (error) {
+    issues.push(
+      issue(
+        "rules",
+        "rules",
+        error instanceof Error ? error.message : "rules are invalid",
+      ),
+    );
   }
   if (rules !== null) {
-    if (
-      rules.shield !== undefined ||
-      rules.ultimate !== undefined ||
-      rules.gameMode === "fixed-teams" ||
-      rules.players.teams !== undefined
-    ) {
-      issues.push(
-        issue(
-          "rules",
-          "rules",
-          "rules must use public FFA script settings only",
-        ),
-      );
-    }
-    if (
-      rules.boardSize < PRACTICE_LIMITS.boardSizeMin ||
-      rules.boardSize > PRACTICE_LIMITS.boardSizeMax
-    ) {
-      issues.push(
-        issue(
-          "boardSize",
-          "boardSize",
-          `boardSize must be between ${PRACTICE_LIMITS.boardSizeMin} and ${PRACTICE_LIMITS.boardSizeMax}`,
-        ),
-      );
-    }
-    if (
-      rules.maxRounds < PRACTICE_LIMITS.maxRoundsMin ||
-      rules.maxRounds > PRACTICE_LIMITS.maxRoundsMax
-    ) {
-      issues.push(
-        issue(
-          "maxRounds",
-          "maxRounds",
-          `maxRounds must be between ${PRACTICE_LIMITS.maxRoundsMin} and ${PRACTICE_LIMITS.maxRoundsMax}`,
-        ),
-      );
-    }
-    if (
-      rules.map.maxLayoutAttempts < PRACTICE_LIMITS.maxLayoutAttemptsMin ||
-      rules.map.maxLayoutAttempts > PRACTICE_LIMITS.maxLayoutAttemptsMax
-    ) {
-      issues.push(
-        issue(
-          "maxLayoutAttempts",
-          "maxLayoutAttempts",
-          `maxLayoutAttempts must be between ${PRACTICE_LIMITS.maxLayoutAttemptsMin} and ${PRACTICE_LIMITS.maxLayoutAttemptsMax}`,
-        ),
-      );
-    }
-    if (
-      rules.map.minSpawnDistance < PRACTICE_LIMITS.minSpawnDistanceMin
-    ) {
-      issues.push(
-        issue(
-          "minSpawnDistance",
-          "minSpawnDistance",
-          "minSpawnDistance must be non-negative",
-        ),
-      );
-    } else if (
-      typeof playerCount === "number" &&
-      Number.isInteger(playerCount) &&
-      playerCount >= PRACTICE_LIMITS.playerCountMin &&
-      playerCount <= PRACTICE_LIMITS.playerCountMax &&
-      rules.boardSize >= PRACTICE_LIMITS.boardSizeMin &&
-      rules.boardSize <= PRACTICE_LIMITS.boardSizeMax
-    ) {
-      const maxSpawn = maxFeasibleMinSpawnDistance(
-        rules.boardSize,
-        playerCount,
-      );
-      if (rules.map.minSpawnDistance > maxSpawn) {
-        issues.push(
-          issue(
-            "minSpawnDistance",
-            "minSpawnDistance",
-            `minSpawnDistance must be between ${PRACTICE_LIMITS.minSpawnDistanceMin} and ${maxSpawn} for boardSize ${rules.boardSize} and ${playerCount} players`,
-          ),
-        );
-      }
-    }
-    if (
-      typeof playerCount === "number" &&
-      (playerCount < rules.players.min || playerCount > rules.players.max)
-    ) {
-      issues.push(
-        issue(
-          "playerCount",
-          "playerCount",
-          `playerCount must be between ${rules.players.min} and ${rules.players.max}`,
-        ),
-      );
-    }
+    validatePublicEffectiveRules(rules, playerCount, issues);
   }
-  if (issues.length > 0 || rules === null || typeof seed !== "number" || typeof playerCount !== "number") {
+  if (
+    issues.length > 0 ||
+    rules === null ||
+    typeof seed !== "number" ||
+    typeof playerCount !== "number"
+  ) {
     return {
       ok: false,
-      issues: Object.freeze(issues.length > 0 ? issues : [issue("request", "$", "practice settings are invalid")]),
+      issues: Object.freeze(
+        issues.length > 0
+          ? issues
+          : [issue("request", "$", "practice settings are invalid")],
+      ),
+    };
+  }
+  return {
+    ok: true,
+    config: Object.freeze({ seed, playerCount, rules }),
+  };
+}
+
+/**
+ * Validate an already-effective practice config (for service/factory/client
+ * layers after fresh POST/Settings normalization). Uses historical
+ * normalizeRuleset with a canonical equality check so absent ring or explicit
+ * continuePastTarget=false values are preserved rather than re-defaulted.
+ */
+export function validateEffectivePracticeConfig(
+  value: unknown,
+  options: { readonly exactKeys?: boolean } = {},
+): PracticeConfigValidation {
+  if (!isPlainObject(value)) {
+    return {
+      ok: false,
+      issues: Object.freeze([
+        issue("request", "$", "practice settings must be an object"),
+      ]),
+    };
+  }
+  const top = validateTopLevel(value, options);
+  if (!top.ok) {
+    return top;
+  }
+  const { seed, playerCount, rawRules, issues } = top;
+  if (!isPlainObject(rawRules)) {
+    return { ok: false, issues: Object.freeze(issues) };
+  }
+  if (rawRules.rulesVersion !== POST_MOVE_SHOT_RULES_VERSION) {
+    issues.push(
+      issue(
+        "rules",
+        "rules.rulesVersion",
+        "rulesVersion must use the current new-match rules version",
+      ),
+    );
+  }
+  let effective: Ruleset | null = null;
+  try {
+    const normalized = normalizeRuleset(rawRules as RulesetInput);
+    if (deepEqualJson(normalized, rawRules)) {
+      effective = rawRules as unknown as Ruleset;
+    } else {
+      issues.push(
+        issue(
+          "rules",
+          "rules",
+          "rules must be the normalized effective ruleset",
+        ),
+      );
+    }
+  } catch {
+    issues.push(issue("rules", "rules", "rules are invalid"));
+  }
+  if (effective !== null) {
+    validatePublicEffectiveRules(effective, playerCount, issues);
+  }
+  if (
+    issues.length > 0 ||
+    effective === null ||
+    typeof seed !== "number" ||
+    typeof playerCount !== "number"
+  ) {
+    return {
+      ok: false,
+      issues: Object.freeze(
+        issues.length > 0
+          ? issues
+          : [issue("request", "$", "practice settings are invalid")],
+      ),
     };
   }
   return {
@@ -302,7 +455,7 @@ export function validatePracticeConfig(
     config: Object.freeze({
       seed,
       playerCount,
-      rules,
+      rules: effective,
     }),
   };
 }

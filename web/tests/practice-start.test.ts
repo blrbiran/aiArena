@@ -4,7 +4,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { normalizeNewMatchRuleset } from "../../src/rules.ts";
+import {
+  POST_MOVE_SHOT_RULES_VERSION,
+  normalizeNewMatchRuleset,
+  normalizeRuleset,
+} from "../../src/rules.ts";
 import {
   PRACTICE_LIMITS,
   maxFeasibleMinSpawnDistance,
@@ -289,4 +293,34 @@ test("practice client uses shared geometry/seed limits before any request and ma
     },
   );
   assert.equal(layoutUnavailable.calls.length, 1);
+});
+
+
+test("practice client validates already-effective settings without re-defaulting explicit false/ring-off", async () => {
+  const legacyRules = normalizeRuleset({
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    boardSize: 5,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    maxRounds: 1,
+    ring: { enabled: false },
+    damage: { continuePastTarget: false },
+  });
+  assert.equal(legacyRules.damage.continuePastTarget, undefined);
+  assert.equal(legacyRules.ring, undefined);
+  const recorded = recordingFetcher(async () => jsonResponse({ match: PRACTICE_MATCH }));
+  const started = await startPracticeMatch(
+    { seed: 42, playerCount: 4, rules: legacyRules },
+    recorded.fetcher,
+  );
+  assert.deepEqual(started, PRACTICE_MATCH);
+  const body = JSON.parse(String(recorded.calls[0].init?.body)) as {
+    rule: unknown;
+    rules: Record<string, unknown>;
+  };
+  assert.equal(body.rules.rulesVersion, POST_MOVE_SHOT_RULES_VERSION);
+  assert.equal(
+    (body.rules.damage as Record<string, unknown>).continuePastTarget,
+    undefined,
+  );
+  assert.equal(body.rules.ring, undefined);
 });

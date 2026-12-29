@@ -13,7 +13,6 @@ import {
   createPracticeRecord,
   isPracticeRecordId,
   listPracticeRecords,
-  normalizePracticeSettings,
   readPracticeRecord,
   type NormalizedPracticeSettings,
   type PracticeRecord,
@@ -472,10 +471,10 @@ export function createCanonicalWebMatchJobsService(
       const store = openStore(true);
       let record: PracticeRecord;
       try {
-        // Re-enter the same bounded public normalizer so direct service calls
-        // cannot bypass request validation.
-        const normalized = normalizePracticeSettings(settings);
-        record = createPracticeRecord(store, normalized);
+        // The POST boundary normalized fresh raw settings once. Service/factory
+        // layers validate the already-effective config without re-defaulting
+        // absent ring or explicit continuePastTarget=false.
+        record = createPracticeRecord(store, settings);
       } catch (error) {
         throw mapCanonicalError(error);
       }

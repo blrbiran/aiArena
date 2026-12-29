@@ -30,6 +30,7 @@ import { normalize } from "../../src/player-config.ts";
 import {
   POST_MOVE_SHOT_RULES_VERSION,
   normalizeNewMatchRuleset,
+  normalizeRuleset,
 } from "../../src/rules.ts";
 import { simulate } from "../../src/simulate.ts";
 import { exportViewerLog } from "../../src/viewer-export.ts";
@@ -940,3 +941,224 @@ interface TranscriptEntry {
   readonly phase: string;
   readonly settledRounds: number;
 }
+
+
+function preThroughAimRules(ringEnabled: boolean) {
+  // Effective rules produced before the through-aim release: no continuePastTarget.
+  return normalizeRuleset({
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    boardSize: 5,
+    maxRounds: 2,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    ring: { enabled: ringEnabled },
+  });
+}
+
+function writeLegacyV1PracticeRecord(
+  pdir: string,
+  id: string,
+  rules: ReturnType<typeof normalizeRuleset>,
+): { readonly rawLog: string; readonly meta: Record<string, unknown> } {
+  const simulation = simulate(42, 4, rules);
+  const rawLog = canonicalJsonl(createGameLog(simulation));
+  const meta = {
+    schema: "ai-arena-practice-record/1",
+    id,
+    source: "offline-practice",
+    seed: 42,
+    playerCount: 4,
+    rules,
+    rulesetHash: sha256(canonicalJson(rules)),
+    rawLog,
+    rawLogHash: sha256(rawLog),
+    committedRounds: simulation.rounds.length,
+    maxRounds: rules.maxRounds,
+    ranking: simulation.ranking,
+    teamRanking: null,
+    finalStateHash: sha256(canonicalJson(simulation.finalState)),
+  };
+  writeFileSync(path.join(pdir, `${id}.json`), canonicalJson(meta), {
+    mode: 0o600,
+  });
+  return { rawLog, meta };
+}
+
+function writeV2PracticeDirectory(
+  pdir: string,
+  id: string,
+  rules: ReturnType<typeof normalizeRuleset>,
+): { readonly rawLog: string; readonly meta: Record<string, unknown> } {
+  const simulation = simulate(42, 4, rules);
+  const rawLog = canonicalJsonl(createGameLog(simulation));
+  const recordDir = path.join(pdir, id);
+  mkdirSync(recordDir, { mode: 0o700 });
+  chmodSync(recordDir, 0o700);
+  writeFileSync(path.join(recordDir, PRACTICE_LOG_FILE), rawLog, {
+    mode: 0o600,
+  });
+  const meta = {
+    schema: "ai-arena-practice-record/2",
+    id,
+    source: "offline-practice",
+    seed: 42,
+    playerCount: 4,
+    rules,
+    rulesetHash: sha256(canonicalJson(rules)),
+    rawLogHash: sha256(rawLog),
+    rawLogBytes: Buffer.byteLength(rawLog, "utf8"),
+    committedRounds: simulation.rounds.length,
+    maxRounds: rules.maxRounds,
+    ranking: simulation.ranking,
+    teamRanking: null,
+    finalStateHash: sha256(canonicalJson(simulation.finalState)),
+  };
+  writeFileSync(path.join(recordDir, PRACTICE_META_FILE), canonicalJson(meta), {
+    mode: 0o600,
+  });
+  return { rawLog, meta };
+}
+
+test("pre-through-aim archived practice records in BOTH v1 single-file and v2 directory formats remain listable/exportable/scorable", async (t) => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "matches");
+    const pdir = practiceDir(storeDir);
+    mkdirSync(pdir, { recursive: true, mode: 0o700 });
+    chmodSync(pdir, 0o700);
+    const v1Id = "practice_111111111111111111111111";
+    const v2Id = "practice_222222222222222222222222";
+    const v1Rules = preThroughAimRules(true);
+    const v2Rules = preThroughAimRules(false);
+    assert.equal(Object.prototype.hasOwnProperty.call(v1Rules, "continuePastTarget"), false);
+    assert.equal(v1Rules.damage.continuePastTarget, undefined);
+    assert.equal(v2Rules.damage.continuePastTarget, undefined);
+    assert.equal(v2Rules.ring, undefined);
+    const v1 = writeLegacyV1PracticeRecord(pdir, v1Id, v1Rules);
+    const v2 = writeV2PracticeDirectory(pdir, v2Id, v2Rules);
+
+    const server = await startPracticeServer(t, dir, storeDir);
+    const list = await rawRequest(server.port, "/api/matches");
+    assert.equal(list.status, 200);
+    const matches = jsonBody(list).matches as TranscriptEntry[];
+    assert.deepEqual(
+      matches.map((entry) => entry.id).sort(),
+      [v1Id, v2Id].sort(),
+    );
+    for (const [id, fixture] of [
+      [v1Id, v1],
+      [v2Id, v2],
+    ] as const) {
+      const exported = await rawRequest(
+        server.port,
+        `/api/matches/${id}/export`,
+      );
+      assert.equal(exported.status, 200, `export ${id}`);
+      assert.equal(
+        exported.body.toString("utf8"),
+        exportViewerLog(fixture.rawLog, { knownDriverKind: "script" }).json,
+      );
+      const scorecard = await rawRequest(
+        server.port,
+        `/api/matches/${id}/scorecard`,
+      );
+      assert.equal(scorecard.status, 200, `scorecard ${id}`);
+      assert.deepEqual(
+        jsonBody(scorecard),
+        buildMatchScorecard(fixture.rawLog) as unknown as Record<string, unknown>,
+      );
+    }
+  });
+});
+
+test("POST fresh absent continuePastTarget/ring defaults true, while raw explicit false persists legacy old hash and replay without repeated normalization", async (t) => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "matches");
+    const server = await startPracticeServer(t, dir, storeDir);
+    const baseRawRules = {
+      boardSize: 5,
+      maxRounds: 1,
+      map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    };
+    const freshAbsent = await rawRequest(server.port, "/api/practice", {
+      method: "POST",
+      headers: securePostHeaders(server.port),
+      body: JSON.stringify({
+        seed: 42,
+        playerCount: 4,
+        rules: baseRawRules,
+      }),
+    });
+    assert.equal(freshAbsent.status, 201);
+    const freshId = (jsonBody(freshAbsent).match as unknown as PublicMatchJob).id;
+    const freshMeta = readPracticeMeta(storeDir, freshId);
+    const expectedNewRules = normalizeNewMatchRuleset(baseRawRules);
+    assert.deepEqual(freshMeta.rules, expectedNewRules);
+    assert.equal(
+      (freshMeta.rules as { damage: Record<string, unknown> }).damage
+        .continuePastTarget,
+      true,
+    );
+    assert.ok((freshMeta.rules as { ring?: unknown }).ring !== undefined);
+    assert.equal(
+      freshMeta.rulesetHash,
+      sha256(canonicalJson(expectedNewRules)),
+    );
+
+    const rawFalseRules = {
+      ...baseRawRules,
+      ring: { enabled: false },
+      damage: { continuePastTarget: false },
+    };
+    const legacyHash = await rawRequest(server.port, "/api/practice", {
+      method: "POST",
+      headers: securePostHeaders(server.port),
+      body: JSON.stringify({
+        seed: 42,
+        playerCount: 4,
+        rules: rawFalseRules,
+      }),
+    });
+    assert.equal(legacyHash.status, 201);
+    const legacyId = (jsonBody(legacyHash).match as unknown as PublicMatchJob).id;
+    const legacyMeta = readPracticeMeta(storeDir, legacyId);
+    const expectedLegacyRules = normalizeRuleset({
+      rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+      ...rawFalseRules,
+    });
+    assert.equal(expectedLegacyRules.damage.continuePastTarget, undefined);
+    assert.equal(expectedLegacyRules.ring, undefined);
+    assert.deepEqual(legacyMeta.rules, expectedLegacyRules);
+    assert.equal(
+      (legacyMeta.rules as { damage: Record<string, unknown> }).damage
+        .continuePastTarget,
+      undefined,
+    );
+    assert.equal((legacyMeta.rules as { ring?: unknown }).ring, undefined);
+    assert.equal(
+      legacyMeta.rulesetHash,
+      sha256(canonicalJson(expectedLegacyRules)),
+    );
+    assert.notEqual(legacyMeta.rulesetHash, freshMeta.rulesetHash);
+    const legacyRawLog = readPracticeLog(storeDir, legacyId);
+    const header = JSON.parse(legacyRawLog.split("\n")[0]) as Record<string, unknown>;
+    assert.deepEqual(header.rules, expectedLegacyRules);
+    assert.equal(header.rulesetHash, legacyMeta.rulesetHash);
+
+    for (const id of [freshId, legacyId]) {
+      const exported = await rawRequest(
+        server.port,
+        `/api/matches/${id}/export`,
+      );
+      assert.equal(exported.status, 200);
+      const scorecard = await rawRequest(
+        server.port,
+        `/api/matches/${id}/scorecard`,
+      );
+      assert.equal(scorecard.status, 200);
+    }
+    const freshRaw = readPracticeLog(storeDir, freshId);
+    assert.equal(
+      (JSON.parse(freshRaw.split("\n")[0]) as { rulesetHash: string }).rulesetHash,
+      freshMeta.rulesetHash,
+    );
+  });
+});
