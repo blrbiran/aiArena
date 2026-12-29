@@ -1,0 +1,126 @@
+# Offline runbook (AI Arena prototype)
+
+All commands below are offline/local-only. Do not use real provider endpoints,
+real credentials, or paid models; no command here publishes or deploys
+anything. Use fresh paths under `scratch/` (gitignored) and remove temporary
+stores/logs when done.
+
+## 1. Setup and baseline validation
+
+```sh
+npm install --offline --ignore-scripts --no-package-lock
+npm --prefix web ci --offline --ignore-scripts
+npm test
+npm run typecheck
+npm --prefix web test
+npm --prefix web typecheck
+npm --prefix web run build -- --outDir ../scratch/web-dist
+```
+
+Optional recovery fixture gate (fake-only loopback/offline, zero skips):
+
+```sh
+node scripts/run-llm-recovery-fixtures.ts --require-recovery
+```
+
+## 2. Offline CLI quick checks
+
+```sh
+mkdir -p scratch
+node src/cli.ts simulate --seed 42 --players 2 --max-rounds 12 --ring off --out scratch/legacy.jsonl
+node src/cli.ts replay scratch/legacy.jsonl
+node src/cli.ts export-viewer scratch/legacy.jsonl --out scratch/legacy-viewer.json
+node scripts/score-match.ts scratch/legacy.jsonl > scratch/legacy-scorecard.json
+node scripts/verify-aiarena.ts scratch/verify-evidence
+```
+
+Notes:
+
+- `simulate`/`run` new matches default to the signed ring; `--ring off` keeps
+  legacy no-ring bytes/hash. Old logs/checkpoints read their recorded rules.
+- `score-match` verifies a complete log through `replayGameLog` and prints
+  `ai-arena-match-scorecard/1` (or exits 1/2 with static non-sensitive errors);
+  see `docs/MATCH-SCORECARD-NOTES.md`.
+- `verify-aiarena.ts` requires a fresh evidence directory and writes
+  `report.md`/`report.json` plus fixtures.
+
+## 3. Durable matches, diagnostics, and recovery
+
+Create a fake checkpoint job in an isolated store and inspect it read-only:
+
+```sh
+node src/cli.ts run --config examples/fake-configured-runner.json --driver fake \
+  --seed 42 --max-rounds 2 --timeout-ms 200 --checkpoint \
+  --store-dir scratch/docs-store --out scratch/docs-run.jsonl
+node src/cli.ts status <matchId> --store-dir scratch/docs-store
+node scripts/match-diagnostics.ts <matchId> --store-dir "$(pwd)/scratch/docs-store"
+```
+
+Replace `<matchId>` with the id printed by `run`; diagnostics requires an
+absolute store path and never creates/mutates the store. For exact durable
+recovery behavior use `--driver openai --checkpoint --max-attempts 1|2` only
+against a local fake loopback endpoint with dummy credentials; never against a
+real provider. New durable jobs default to `maxAttempts=1`; `2` allows one
+bounded retry only after HTTP 429/503. Resume preserves recorded rules/budget.
+
+```sh
+node src/cli.ts resume <matchId> --store-dir scratch/docs-store --out scratch/resumed.jsonl
+```
+
+## 4. Local Web preview with an isolated fake template
+
+`examples/fake-approved-template.json` is a generic offline script template
+(no provider or secret). Build/serve on an ephemeral loopback port (`--port 0`)
+so nothing occupies 4790; the process prints
+`AI Arena web preview listening on http://127.0.0.1:<port>/` and stops on
+Ctrl-C/SIGINT.
+
+```sh
+rm -rf scratch/docs-web-dist scratch/docs-web-store
+npm --prefix web run build -- --outDir ../scratch/docs-web-dist
+node src/web-preview.ts \
+  --dist scratch/docs-web-dist \
+  --commit "$(git rev-parse HEAD)" \
+  --port 0 \
+  --match-store scratch/docs-web-store \
+  --match-template examples/fake-approved-template.json
+```
+
+In another terminal using the printed `http://127.0.0.1:<port>/` URL:
+
+```sh
+curl -fsS http://127.0.0.1:<port>/api/health
+curl -fsS http://127.0.0.1:<port>/api/matches
+```
+
+Expected: health JSON contains `ok: true` and the built commit SHA; matches JSON
+lists `offline-smoke` under `templates` and initial `matches: []`. Mutating API
+requests require the exact loopback Host, same-origin `Origin`,
+`Content-Type: application/json`, and header `X-AI-Arena-Request: 1`; the
+browser never submits configs, models, credentials, or paths. Read-only GETs
+never auto-start/resume jobs.
+
+Use `docs/BROWSER-SMOKE-PLAN.md` for the browser checklist (home Start script,
+replay/history/results/benchmark, desktop/mobile/keyboard, isolated fake
+template/resumable panel). The UI lane is in development for some planned
+budget-preview/scorecard work; note the checked commit/scope in the plan.
+
+## 5. Script batch and benchmark page
+
+```sh
+node scripts/run-script-batch.ts --seeds 42,43,44,45 --max-rounds 12 --out scratch/docs-batch
+```
+
+Open the Web **Benchmark** page and load `scratch/docs-batch/summary.json`.
+This is an offline script-only summary (`ai-arena-script-batch/1`), not
+verified model logs or a model leaderboard; tiny samples can report
+`insufficient_evidence` and degenerate intervals.
+
+## 6. Cleanup
+
+```sh
+rm -rf scratch/docs-store scratch/docs-run.jsonl scratch/resumed.jsonl \
+  scratch/docs-web-dist scratch/docs-web-store scratch/docs-batch
+```
+
+Stop any preview server you started yourself; never stop unrelated processes.

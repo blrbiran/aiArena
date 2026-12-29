@@ -1,0 +1,35 @@
+{
+  "id": "offline-smoke",
+  "label": "Offline smoke (script)",
+  "driverKind": "script",
+  "payload": {
+    "config": {
+      "teamMode": "ffa",
+      "players": [
+        {
+          "alias": "Alpha",
+          "team": null,
+          "driver": "script",
+          "model": null,
+          "providerId": null
+        },
+        {
+          "alias": "Beta",
+          "team": null,
+          "driver": "script",
+          "model": null,
+          "providerId": null
+        }
+      ],
+      "providers": []
+    },
+    "rules": {
+      "maxRounds": 4
+    },
+    "seed": 42,
+    "deadlineMs": 5000,
+    "maxAttempts": 1,
+    "maxResponseBytes": 65536,
+    "maxRequests": 0
+  }
+}

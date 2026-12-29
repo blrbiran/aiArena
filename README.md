@@ -20,6 +20,18 @@ The Web shell has its own `web/package.json` / `web/package-lock.json` and
 installs only cached React/Vite/TypeScript packages offline with
 `npm --prefix web ci --offline --ignore-scripts` (see below).
 
+Tracked operational references for this branch:
+
+- `docs/PROTOTYPE-RULES.md` — short tracked rules summary (the author's longer
+  design docs may exist untracked in an operator checkout and are not edited
+  here).
+- `docs/RUNBOOK.md` — offline validation, CLI/preview operations, and cleanup.
+- `docs/BROWSER-SMOKE-PLAN.md` — browser smoke checklist with the isolated fake
+  template and recorded validation scope (UI lane in development note included).
+- `docs/BALANCE-REPORT.md` — verified offline script-only balance facts and
+  limits.
+- `docs/MATCH-SCORECARD-NOTES.md` — `score-match` scorecard design and limits.
+
 ## Commands
 
 Run the full rule + CLI tests and typecheck:
@@ -154,6 +166,29 @@ model, alias, URL, environment variable names, credentials, raw bodies, prompts
 or headers. Reading old snapshots does not migrate or rewrite them; the command
 makes no model/network/paid calls.
 
+## Offline match scorecard (`score-match`)
+
+Verify a completed game log through the existing `replayGameLog` verifier and
+print a versioned `ai-arena-match-scorecard/1` JSON document:
+
+```sh
+node scripts/score-match.ts <completed.jsonl>
+```
+
+The command uses the same bounded single-fd no-follow regular-file reader as
+`export-viewer` (4 MiB limit; symlinks/directories/FIFOs/devices/sockets
+rejected without blocking), prints only the deterministic scorecard JSON on
+success, and writes one static non-sensitive error line on failure (exit 1 for
+input/verification failures, exit 2 for wrong argument count). It preserves the
+official replay ranking, reports pairwise scores only for verified complete
+logs, and exposes raw metrics with explicit denominators (`0/0` kept raw) and
+unscored reasons for missing/incomplete/all-abstained/unresolved-failure
+records. It never calls a model or network and never echoes raw reasons,
+provider identities, paths, or secrets. See `docs/MATCH-SCORECARD-NOTES.md` for
+the scoring method, metrics, and omitted fields; the browser does not yet
+compute or expose this scorecard (Web scorecard UI/read API is a parallel UI
+lane).
+
 ## Configured-runner CLI (`--driver fake` and explicit `--driver openai`)
 
 The accepted configured-runner CLI is exposed through `run --driver fake` and
@@ -221,6 +256,45 @@ case-sensitive. Use the same `run --driver fake` command with that config;
 its `teamRanking` (also printed by `replay` for that log) is a team result, not a
 personal win or a model evaluation.
 The Web Play button still runs the offline FFA demo.
+
+## Resumable matches and bounded LLM recovery (CLI)
+
+Durable match jobs live in the same private store used by the Web Resumable
+matches panel (default `~/.aiArena/matches` or `AI_ARENA_MATCH_STORE`; select an
+isolated root with `--store-dir <dir>`). New-job creation and resume use the
+shared lock/job service so CLI and local Web cannot double-run or duplicate
+settlement:
+
+```sh
+node src/cli.ts run --config examples/fake-configured-runner.json --driver fake \
+  --seed 42 --max-rounds 2 --timeout-ms 200 --checkpoint \
+  --store-dir scratch/store --out scratch/run.jsonl
+node src/cli.ts status <matchId> --store-dir scratch/store
+node src/cli.ts resume <matchId> --store-dir scratch/store --out scratch/resumed.jsonl
+node scripts/match-diagnostics.ts <matchId> --store-dir "$(pwd)/scratch/store"
+```
+
+`--checkpoint` durably records decisions, committed prefixes and request
+reservations; pause signals/crash recovery resume without resetting the saved
+request budget, and completed matches never call a runner on resume. Old
+single-reservation jobs/manifests remain readable/unchanged.
+
+For durable `--checkpoint --driver openai` matches, `--max-attempts` accepts
+only `1` (default, single attempt) or `2` (at most one automatic recovery retry
+only after an explicit HTTP 429 or 503; each attempt counts toward
+`--max-requests`; no retry on timeout/other HTTP/malformed/invalid/oversized/
+network/pause/deadline/budget exhaustion). Durable receipts store only safe
+normalized fields (optional HTTP status, `elapsedMs`, optional
+`responseHeadersMs` telemetry for recovery-enabled matches); later
+committed/completed receipts are safe no-ops while current-round storage
+failures propagate. Recovery-enabled matches never switch provider/model or
+replay an unknown/interrupted send; old non-recovery/default single-attempt
+paths keep their behavior. Fake-only loopback/offline fixtures can be checked
+with:
+
+```sh
+node scripts/run-llm-recovery-fixtures.ts --require-recovery
+```
 
 One-command offline verification (also available as the project
 `verify-aiarena` skill in `.pi/skills/verify-aiarena/SKILL.md`):
@@ -395,6 +469,17 @@ environment. The adapter uses the canonical static `src/match-jobs.ts` and
 `src/match-checkpoints.ts` exports directly and fails closed with static errors
 if the store is unavailable or invalid.
 
+For an offline operator smoke with an isolated store and the generic fake
+template at `examples/fake-approved-template.json` (no provider or secret),
+use the exact ephemeral-port command and checklist in
+`docs/BROWSER-SMOKE-PLAN.md` / `docs/RUNBOOK.md`. The Web Resumable matches
+panel polls job status while active, starts only operator-approved templates
+(script or explicit model), supports pause/resume and completed spectator-log
+export/import, and never auto-starts/resumes on reload; it is not a live board
+spectator for in-progress turns. Planned safe-template budget
+preview/confirmation and Web scorecard UI/read API are being developed in a
+parallel UI lane and are not part of this base.
+
 ## Log format (`ai-arena-game-log/1`; `run` emits `ai-arena-game-log/2`)
 
 Canonical JSONL: one canonical JSON object per line, keys sorted recursively,
@@ -442,56 +527,91 @@ origin, producer, upload-authenticity or absolute tamper-proofness proof.
 
 ## Supported in this slice
 
-- Default 19×19 FFA board seeded layout with **4% default obstacle density** and
-  spawn constraints from the accepted engine.
-- 2–4 players, `move`, `fire`, `reload`, `wait`, script `abstain`, basic
-  movement collisions, line-of-sight/shot blocking, damage falloff, ammo/reload
-  flow, illegal penalties, elimination and max-round cap, full ranking.
+- Default 19×19 FFA board seeded deterministic layout with **4% default obstacle
+  density** and spawn constraints from the accepted engine; 2–4 players.
+- Actions `move`, `fire`, `reload`, `wait` with script `abstain` handling:
+  post-move cannon shots, line-of-sight/obstacle blocking, movement collisions,
+  distance/flat damage and direct/graze options, ammo/reload flow, illegal
+  penalties, elimination/round-cap settlement and full ranking; fixed teams in
+  CLI/configured-runner with best-eligible-member team ranking.
 - New matches default to the signed electromagnetic ring (`startRound=5`,
   `shrinkEvery=3`, `insetPerShrink=1`, `minInset=9`, `maxInset=19`; damage
-  `4 + (round - 5)` only once the safe rectangle shrinks), with
-  `ringDamage`/`elimination.cause="ring"` wire records and recorded-rule Web
-  display plus per-entrypoint `--ring on|off` / Settings/template disable.
-- Deterministic offline `simulate` and `replay` commands with fresh-output and
-  canonical-log checks, plus `scripts/verify-aiarena.ts` (`verify-aiarena`
-  skill) for one-command offline verification.
-- Accepted configured-runner CLI (`run --config <json> --driver fake` or
-  explicit `--driver openai` with caller config/env credential names), validated
-  player configs, deterministic fake decisions, v2 logs and v1/v2 `replay`
-  support; openai path bounded by timeout attempts/response bytes/per-match
-  requests with deterministic counters and no bundled credentials or paid
-  fallback.
-- Local offline Web FFA replay demo: square Canvas backing scaled from CSS/Dpr,
-  persistent turret headings from settled shot events, bilingual EN/简体中文 UI,
-  current-round sidebar details, and terminal current-match **本局名次** results;
-  local loopback preview server via `src/web-preview.ts` (default `4790`) with
-  `/api/health`.
+  `4 + (round - 5)` once the safe rectangle shrinks at round 8), with
+  `ringDamage`/`elimination.cause="ring"` wire records, prompt lines, recorded-
+  rule Web display (toggle/safe-zone/damage markers) and per-entrypoint
+  `--ring on|off` / Settings/template disable preserving legacy no-ring hashes.
+- Engine-level opt-in shield/ultimate rules (`normalizeAbilitiesRuleset` or
+  explicit `rules.shield`/`rules.ultimate`) with cooldowns, shared absorption
+  pool, ultimate area/self-hit/obstacle rules, events and tests. They are off
+  by default and not exposed in current CLI/Web new-match defaults; prompt/Web
+  UI ability exposure and copy are a parallel lane.
+- Deterministic offline `simulate` and `replay` (v1/v2 logs, independent
+  event-fold and decision-recompute verification, `verify-aiarena.ts` skill)
+  and spectator `export-viewer` / Web viewer import with bounded input/output
+  and explicit `authenticity: "not_claimed"` metadata.
+- Offline diagnostics (`scripts/match-diagnostics.ts` with receipt
+  `responseHeadersMs`/unknown distinction, read-only/no store creation) and
+  offline match scorecard (`scripts/score-match.ts` /
+  `docs/MATCH-SCORECARD-NOTES.md`, unscored reasons/raw denominators).
+- Configured-runner CLI (`run --driver fake` or explicit `--driver openai`
+  with caller config/env-var names only), validated player/fixed-team configs,
+  deterministic fake decisions, bounded timeout/attempts/response-bytes/request
+  caps, deterministic counters and no bundled credentials or paid fallback.
+- Durable resumable matches (`run --checkpoint`, `resume`, `status`, shared
+  private store/locks/budgets, pause/crash recovery) and bounded durable LLM
+  recovery (`--max-attempts` 1 default or 2 for 429/503-only single retry,
+  normalized receipts/telemetry, late-receipt safety, legacy compatibility),
+  plus operator-approved local Web templates and the Resumable matches panel
+  (list/start/pause/resume/export, whitelisted local API, status polling).
+- Offline script batch (`scripts/run-script-batch.ts`) with seed/slot rotation
+  and insufficient-evidence handling; Web Benchmark summary import; bilingual
+  EN/简体中文 Web replay UI with recorded-rule cues, ring/safe-zone display,
+  current-round details/history disclosure, current-match final results at
+  terminal cursor, player-config Settings draft/export, terrain cover notes,
+  loopback preview server (`src/web-preview.ts`, default `4790`, `/api/health`).
+- Default fog-off observation (full map/positions; own full state; opponents
+  position/alive) and last-round authorized public feedback projection in model
+  prompts for non-first rounds.
 
 ## Not covered (explicitly unsupported / gated)
 
-- **Automatic/default real model runs / paid fallback** (not included):
-  `run --driver openai` exists only as an explicit opt-in using caller-provided
-  config and environment variable credentials; there are no bundled real
-  credentials, no default provider selection, no automatic paid fallback, no
-  live model evaluation/benchmarking and no Web provider calls.
-- **Fixed teams in Web Play** (gated): edit and export their config in
-  Settings and run it via the offline fake CLI; Web Play is still FFA. No
-  airdrops, `rules.yml` file loading, or real player directories yet.
-- **Model leaderboards** (gated): the offline `scripts/run-script-batch.ts`
-  benchmark compares the two built-in scripts with seed and slot rotation and
-  can report `insufficient_evidence`. No real-model ranking or Elo/
-  Bradley–Terry product leaderboard; the Web shows the current match's
-  **本局名次** once settled.
-- **Full fog** and hidden-observation slices (`showAllState`, observation
-  encoding fixtures, prompt/history R15 integration, previous-round feedback
-  rendering, dev feedback/reply helper wired into the CLI) are not shipped.
-- **Terrain destructible rules** are not shipped; accepted procedural cover
-  artwork (timber crates, rocks, steel barricades) is indestructible cover
-  only — do not promise destructible terrain.
-- `shield`, `ultimate`, energy/shield/ultimate cooldowns beyond basic energy
-  bookkeeping, live spectating, POV rendering, and `play`/`web`/`ratings` CLI
-  subcommands are not shipped (`run` is the configured-runner CLI; local preview
-  uses `src/web-preview.ts`).
-- Retry network/parse flows and latency/timestamp sidecar logging are not
-  shipped; the CLI records only stable game records and does not re-run models
-  during replay.
+- **Automatic/default real model runs / paid fallback / model leaderboard**
+  (not included): `run --driver openai` is explicit opt-in with caller config
+  and environment variable credential names; operator-approved model templates
+  are server-side only and require explicit operator action. No bundled real
+  credentials/default provider/automatic paid fallback; no live model
+  evaluation or multi-match LLM Elo/Bradley–Terry product leaderboard.
+- **Fixed teams in Web Play Start** (gated): Settings can edit/export a player
+  config draft and CLI/configured-runner handles fixed teams, but the Web Play
+  Start button still runs the local FFA script demo.
+- **Web scorecard UI/read API and safe approved-template budget
+  preview/confirmation** (gated/parallel UI lane): `score-match` CLI and
+  `docs/MATCH-SCORECARD-NOTES.md` exist, Web Benchmark imports offline script
+  summaries, and current-match results appear at terminal cursor; the browser
+  scorecard view/endpoint and pre-start approved-template budget summary/
+  confirmation are not in this base and should be rechecked after the UI lane.
+- **Live spectating / POV** (gated): the Resumable matches panel polls job
+  status, allows control actions, and exports completed spectator logs for
+  import/replay, but there is no live turn-by-turn board/event streaming for an
+  in-progress job and no POV rendering. CLI `play`/`web`/`ratings` subcommands
+  are not shipped (`run` is the configured-runner CLI; local preview uses
+  `src/web-preview.ts`).
+- **Full fog / hidden observation / older prompt history** (gated): fog-of-war
+  hidden cells, `showAllState`, observation encoding fixtures and full
+  restricted POV are not shipped; default observation is fog-off only. Model
+  prompts include only the previous settled round's authorized public feedback
+  (round 0 has none); older-round history variants (`prompt.history`
+  full/summary/lastN) are not implemented and history remains disabled.
+- **Shield/ultimate exposure in default CLI/Web/prompt** (parallel lane):
+  engine opt-in rules/tests exist, but default new-match rules do not enable
+  them and the model prompt/Web UI action contract/copy still describes only
+  move/fire/reload/wait; current Web `not available` copy for shield/ultimate
+  should be reconciled by the parallel prompt/UI fix.
+- **Terrain destructible rules, airdrops, `rules.yml` loading, real player
+  data directory** (gated/not shipped): procedural cover art (timber crates,
+  rocks, steel barricades) is indestructible cover only; no destructible
+  terrain or airdrops.
+- **Latency/timestamp sidecars and unrestricted retry/live provider flows**
+  (gated): game logs stay deterministic with no timestamps/volatile metadata;
+  durable recovery is narrowly bounded as above, no arbitrary network/parse
+  retry loop or live spectating/provider evaluation is included.

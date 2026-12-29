@@ -1,0 +1,114 @@
+# Browser smoke plan (offline, isolated preview)
+
+Scope: manual/operator browser verification of the current local Web preview.
+No real model/provider calls, no external network, no main/push/deploy, and no
+dependency or lockfile changes. Use only an isolated temporary match store and
+the generic fake template `examples/fake-approved-template.json` (script
+driver, providers `[]`, no secrets). UI lane note: planned safe approved-
+template budget preview/confirmation and Web scorecard UI/read endpoint are in
+development and are not part of this base; record the exact commit and scope
+when testing, and re-run after that UI lane lands.
+
+## Exact offline command to build and serve
+
+Run from the repository root; use a fresh `scratch/` directory and `--port 0`
+so an existing preview on 4790 is never disturbed:
+
+```sh
+rm -rf scratch/smoke-dist scratch/smoke-store
+npm --prefix web run build -- --outDir ../scratch/smoke-dist
+node src/web-preview.ts \
+  --dist scratch/smoke-dist \
+  --commit "$(git rev-parse HEAD)" \
+  --port 0 \
+  --match-store scratch/smoke-store \
+  --match-template examples/fake-approved-template.json
+```
+
+Wait for `AI Arena web preview listening on http://127.0.0.1:<port>/`. Check
+health and template exposure in another terminal:
+
+```sh
+curl -fsS http://127.0.0.1:<port>/api/health
+curl -fsS http://127.0.0.1:<port>/api/matches
+```
+
+Expected: health contains `ok: true` and the built commit; templates contains
+`offline-smoke` / `Offline smoke (script)` and no provider/config/secret/path
+fields. Stop the server with Ctrl-C/SIGINT and remove `scratch/smoke-*` after
+finishing.
+
+## Browser checklist
+
+1. **Home / Play — Start (local script)**
+   - Load the preview home/Play page; confirm the board preview, language
+     switch (EN/简体中文), Settings and Benchmark navigation.
+   - Click **Start**. It runs the local offline script simulation only (no
+     provider/model/network calls; no browser credentials). Confirm the board
+     renders, round pill advances, play/pause/step/speed/scrubber work, and no
+     console errors appear.
+   - Confirm new-match default electromagnetic ring status/overlay toggle works
+     and does not show danger cells before round 8/inset > 0; legacy/imported
+     ring-free replays show no ring overlay/panel.
+   - Check round 0 has no expanded round detail; current settled round expands
+     and older/current round details use public reasons and settled results.
+
+2. **Replay / history / results / benchmark**
+   - Step, play, pause, scratch and open an older round manually; verify the
+     replay cursor is independent of manual disclosure and terminal current-
+     match results appear only at the final cursor for a completed match
+     (elimination or round cap), never guessed from current HP.
+   - Use `export-viewer` on a saved log and import the viewer JSON from the Web
+     panel; verify invalid/oversized/wrong-schema files leave the active replay
+     unchanged, and Exit returns to the local Script Start replay. This is the
+     current replay/history path; there is no external-multi-match leaderboard.
+   - Open **Benchmark** and load a fresh offline script-batch `summary.json`
+     (command in `docs/RUNBOOK.md`); verify it is labeled as offline script
+     evidence, not a model leaderboard, and survives tab switches in memory.
+   - Confirm the **Resumable matches** panel is separate from live spectating:
+     it lists shared-store jobs/templates and polls status while active; it does
+     not auto-start/resume on reload and does not stream a running board. Start
+     the approved fake template, observe phase/count changes, pause/resume
+     where allowed, and export a completed spectator JSON (viewer-export/1).
+
+3. **Isolated fake template / local API security**
+   - Start `offline-smoke` from the Resumable matches panel; confirm only the
+     approved template label is shown, the isolated store receives the job,
+     and no browser-supplied endpoint/model/credential/path input exists.
+   - Verify `/api/matches`/job fields expose only whitelisted status/progress;
+     invalid Host/Origin/header/content-type/body or arbitrary paths are
+     rejected by the local API. Do not use real provider credentials.
+
+4. **Desktop / mobile / keyboard**
+   - Desktop: board dominant, round details in the right column, header/nav and
+     controls usable without overlap.
+   - Mobile 375px: board remains square/usable; details panel moves below the
+     board with internal scrolling; no horizontal page overflow; ring/terrain
+     notes and controls wrap; touch targets remain usable.
+   - Keyboard: tab through Start/transport/ring toggle/round disclosure/import/
+     resumable controls/language/benchmark actions with visible focus; space/
+     enter activate; select/range/checkbox controls work; language buttons
+     expose `aria-pressed`; headings/landmarks/aria labels identify regions.
+
+## Recorded validation for this lane
+
+Run on documentation branch base commit
+`b73b65946b2b33f063ab74dafaec3a41d2094376` (no real browser automation or
+provider calls were used in this lane; scope is offline build + preview CLI +
+local HTTP API + test suites):
+
+- `npm test` -> 409 pass / 0 fail / 0 skipped, exit 0; `npm run typecheck` -> exit 0
+- `npm --prefix web test` -> 123 pass / 0 fail / 0 skipped, exit 0
+- `npm --prefix web run typecheck` -> exit 0
+- `npm --prefix web run build -- --outDir ../scratch/smoke-dist` -> exit 0
+- Preview server started with the exact command above on an ephemeral loopback
+  port and the isolated fake template:
+  - `GET /api/health` returned `ok: true` with the built commit
+  - `GET /api/matches` returned `templates: [offline-smoke]` and no leaked
+    provider/config/secret fields
+  - Starting `offline-smoke` through the secured local API completed a 4-round
+    script job (fake template only) and `GET /api/matches/<id>/export` returned
+    a valid `ai-arena-viewer-export/1` spectator document (`rounds: 4`).
+  - The manual browser checklist above (including desktop/mobile/keyboard
+    visual checks) remains the operator step; no Chrome/manual click session
+    was claimed by this lane.
