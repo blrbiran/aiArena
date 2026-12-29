@@ -64,92 +64,6 @@
   color: var(--ink-soft, #5c4a33);
 }
 
-.benchmark-import {
-  margin: 14px 0 0;
-  padding: 12px 14px 14px;
-  border: 2px solid var(--ink, #2b2925);
-  border-radius: 18px;
-  background: var(--cream, #fff7e6);
-  box-shadow: 0 4px 0 rgba(43, 41, 37, 0.16);
-  min-width: 0;
-}
-
-.benchmark-import h2 {
-  margin: 0;
-  font-size: 1rem;
-  line-height: 1.2;
-}
-
-.benchmark-import-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
-  gap: 12px;
-  margin-top: 10px;
-  min-width: 0;
-}
-
-.benchmark-picker,
-.benchmark-paste {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.benchmark-field-label {
-  font-size: 0.78rem;
-  font-weight: 800;
-  color: #3b352c;
-}
-
-.benchmark-picker input[type="file"] {
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  font: inherit;
-  font-size: 0.78rem;
-}
-
-.benchmark-hint {
-  font-size: 0.68rem;
-  line-height: 1.35;
-  color: var(--ink-soft, #5c4a33);
-}
-
-.benchmark-paste textarea {
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  min-height: 82px;
-  padding: 8px 10px;
-  border: 2px solid var(--ink, #2b2925);
-  border-radius: 12px;
-  background: #fffdf6;
-  color: var(--ink, #2b2925);
-  font: inherit;
-  font-size: 0.76rem;
-  line-height: 1.4;
-  resize: vertical;
-}
-
-.benchmark-paste .btn {
-  align-self: flex-start;
-  min-height: 40px;
-  padding: 0 14px;
-  border: 2px solid var(--ink, #2b2925);
-  border-radius: 999px;
-  background: var(--asphalt, #333533);
-  color: var(--cream, #fff7e6);
-  font-weight: 800;
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-
-.benchmark-paste .btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .benchmark-error {
   margin: 10px 0 0;
   padding: 8px 10px;
@@ -249,43 +163,15 @@
   color: var(--ink-soft, #5c4a33);
 }
 
-.benchmark-advanced-import {
-  margin: 14px 0 0;
-  padding: 8px 12px;
-  border: 1.5px solid rgba(43, 41, 37, 0.3);
-  border-radius: 14px;
-  min-width: 0;
-}
-
-.benchmark-advanced-import > summary {
-  cursor: pointer;
-  font-size: 0.78rem;
-  font-weight: 800;
-  line-height: 1.4;
-}
-
-.benchmark-advanced-import .benchmark-import {
-  margin-top: 10px;
-}
-
 @media (max-width: 480px) {
   .benchmark-page {
     padding: 8px 12px 6px;
   }
 
-  .benchmark-import,
   .benchmark-model-ranking,
   .benchmark-library {
     padding: 10px;
     border-radius: 14px;
-  }
-
-  .benchmark-import-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .benchmark-paste .btn {
-    align-self: stretch;
   }
 
   .benchmark-source,

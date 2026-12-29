@@ -230,8 +230,11 @@ test("Benchmark page auto-load wiring and labels include library, honest provena
   );
   assert.match(pageSource, /fetchBenchmarkLibrary/);
   assert.match(pageSource, /No eligible model ranking yet/);
-  assert.match(pageSource, /benchmark-advanced-import/);
   assert.doesNotMatch(pageSource, /\bfetch\s*\(/);
+  assert.doesNotMatch(
+    pageSource,
+    /type="file"|<input|<textarea|file\.text\(|file\.size|advanced-import|paste/i,
+  );
   const librarySource = readFileSync(
     new URL("../src/benchmark-library.ts", import.meta.url),
     "utf8",

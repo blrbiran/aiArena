@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { BenchmarkLibraryReport } from "../../src/benchmark-library-contract.ts";
 import { BatchResults } from "./BatchResults.tsx";
@@ -9,15 +9,8 @@ import {
   type BenchmarkLibraryErrorCode,
   type BenchmarkLibraryFetcher,
 } from "./benchmark-library.ts";
-import {
-  SCRIPT_BATCH_SUMMARY_MAX_BYTES,
-  applyScriptBatchText,
-  type BenchmarkImportState,
-  type ScriptBatchImportError,
-} from "./script-batch-summary.ts";
 
 export type BenchmarkPageLanguage = "en" | "zh-CN";
-export type BenchmarkUiError = ScriptBatchImportError | "unreadable";
 
 export interface BenchmarkPageLabels {
   readonly navLabel: string;
@@ -37,20 +30,10 @@ export interface BenchmarkPageLabels {
   readonly libraryErrorForbidden: string;
   readonly libraryErrorUnavailable: string;
   readonly libraryErrorInvalidResponse: string;
-  readonly advancedImportTitle: string;
-  readonly importTitle: string;
-  readonly pickerLabel: string;
-  readonly pickerHint: string;
-  readonly pasteLabel: string;
-  readonly pastePlaceholder: string;
-  readonly loadPasted: string;
   readonly loadedAria: string;
-  readonly loadedFile: string;
-  readonly loadedPaste: string;
   readonly sourceLabel: string;
   readonly caveatLabel: string;
   readonly empty: string;
-  readonly errors: Readonly<Record<BenchmarkUiError, string>>;
 }
 
 export const BENCHMARK_PAGE_LABELS: Readonly<
@@ -64,13 +47,13 @@ export const BENCHMARK_PAGE_LABELS: Readonly<
     notice:
       "Offline script summary — producer-declared script evidence; NOT verified logs (not replay-verified) and NOT a model ranking.",
     privacyNote:
-      "Saved reports are read through the same local loopback server; nothing is uploaded, and match/player-config drafts stay untouched. Advanced local file or pasted-text import remains optional.",
+      "Saved reports are read through the same local loopback server and stay local; match and player-config drafts on the other pages stay untouched.",
     modelRankingTitle: "No eligible model ranking yet",
     modelRankingNotice:
       "No replay-verified model evidence with pinned protocol and condition grouping is available yet. Script-batch summaries below are producer-declared script evidence only and are never substituted for a model leaderboard.",
     libraryTitle: "Saved local reports",
     libraryLede:
-      "Saved script-batch summaries load automatically from the local benchmark library. No file chooser or pasted text is required.",
+      "Saved script-batch summaries load automatically from the local benchmark library.",
     libraryLoading: "Loading saved local reports…",
     libraryRefresh: "Refresh saved reports",
     libraryReportSource: "Saved local library report",
@@ -79,36 +62,11 @@ export const BENCHMARK_PAGE_LABELS: Readonly<
     libraryErrorUnavailable: "The local benchmark library is unavailable.",
     libraryErrorInvalidResponse:
       "The local benchmark library returned invalid data.",
-    advancedImportTitle: "Advanced import (local file or pasted text)",
-    importTitle: "Import local summary.json",
-    pickerLabel: "Choose summary.json",
-    pickerHint:
-      "Local text file only (max {maxKb} KB); nothing is uploaded.",
-    pasteLabel: "Or paste summary.json text",
-    pastePlaceholder:
-      '{"schema":"ai-arena-script-batch/1","evidenceKind":"script",...}',
-    loadPasted: "Load pasted text",
-    loadedAria: "Imported script-batch summary",
-    loadedFile: "Loaded file: {name}",
-    loadedPaste: "Loaded pasted summary text.",
+    loadedAria: "Saved local script-batch summary",
     sourceLabel: "Summary source",
     caveatLabel: "Original summary caveat",
     empty:
-      "No script-batch summary loaded yet. Saved local reports will appear here automatically.",
-    errors: Object.freeze({
-      invalid_json: "Input is not valid JSON.",
-      invalid_shape: "Summary has an unexpected shape.",
-      invalid_schema:
-        "Only ai-arena-script-batch/1 summaries are supported.",
-      invalid_evidence:
-        "Only script-only summaries are supported (model runs are rejected).",
-      invalid_values:
-        "Summary contains out-of-range or inconsistent values.",
-      bounds_exceeded:
-        "Summary exceeds allowed seed, participant, game, or round bounds.",
-      too_large: "Summary file is too large (max {maxKb} KB).",
-      unreadable: "The local file could not be read.",
-    }),
+      "No saved local benchmark reports yet. Run scripts/run-script-batch.ts without --out to save one.",
   }),
   "zh-CN": Object.freeze({
     navLabel: "基准测试",
@@ -118,13 +76,13 @@ export const BENCHMARK_PAGE_LABELS: Readonly<
     notice:
       "离线脚本摘要 — 仅由生成器声明的脚本证据；不是经过验证的日志（非回放验证），也不是模型排名。",
     privacyNote:
-      "已保存报告通过同一本机回环服务读取，不会上传，也不会改动对局或玩家配置草稿；高级本地文件或粘贴导入仍为可选项。",
+      "已保存报告通过同一本机回环服务读取并留在本机；其他页面的对局与玩家配置草稿不受影响。",
     modelRankingTitle: "暂无合格模型排名",
     modelRankingNotice:
       "当前还没有按协议与比较条件分组且经过回放验证的模型证据。下方脚本批处理摘要只是生成器声明的脚本证据，绝不会替代模型排行榜。",
     libraryTitle: "本机已保存报告",
     libraryLede:
-      "本机基准库会自动载入已保存的脚本批处理摘要，常规使用无需选择文件或粘贴文本。",
+      "本机基准库会自动载入已保存的脚本批处理摘要。",
     libraryLoading: "正在载入本机已保存报告…",
     libraryRefresh: "刷新已保存报告",
     libraryReportSource: "本机基准库保存的报告",
@@ -132,32 +90,11 @@ export const BENCHMARK_PAGE_LABELS: Readonly<
     libraryErrorForbidden: "本机基准库拒绝了该请求。",
     libraryErrorUnavailable: "本机基准库不可用。",
     libraryErrorInvalidResponse: "本机基准库返回了无效数据。",
-    advancedImportTitle: "高级导入（本地文件或粘贴文本）",
-    importTitle: "导入本地 summary.json",
-    pickerLabel: "选择 summary.json",
-    pickerHint: "仅限本地文本文件（最大 {maxKb} KB）；不会上传。",
-    pasteLabel: "或粘贴 summary.json 文本",
-    pastePlaceholder:
-      '{"schema":"ai-arena-script-batch/1","evidenceKind":"script",...}',
-    loadPasted: "载入粘贴文本",
-    loadedAria: "已导入的脚本批处理摘要",
-    loadedFile: "已载入文件：{name}",
-    loadedPaste: "已载入粘贴的摘要文本。",
+    loadedAria: "已保存的本机脚本批处理摘要",
     sourceLabel: "摘要来源",
     caveatLabel: "原始摘要说明",
     empty:
-      "尚未载入脚本批处理摘要。本机已保存报告会自动显示在这里。",
-    errors: Object.freeze({
-      invalid_json: "输入不是有效的 JSON。",
-      invalid_shape: "摘要结构不符合预期。",
-      invalid_schema: "仅支持 ai-arena-script-batch/1 摘要。",
-      invalid_evidence: "仅支持纯脚本摘要（模型运行结果会被拒绝）。",
-      invalid_values: "摘要包含超出范围或不一致的值。",
-      bounds_exceeded:
-        "摘要超出允许的种子、参与者、对局或回合数量上限。",
-      too_large: "摘要文件过大（最大 {maxKb} KB）。",
-      unreadable: "无法读取本地文件。",
-    }),
+      "还没有本机保存的基准报告。可在运行 scripts/run-script-batch.ts 时省略 --out 以保存一份。",
   }),
 });
 
@@ -167,20 +104,6 @@ export function benchmarkPageLabels(
   return BENCHMARK_PAGE_LABELS[language] ?? BENCHMARK_PAGE_LABELS.en;
 }
 
-function formatLabel(template: string, name: string, value: string): string {
-  return template.replace(`{${name}}`, value);
-}
-
-function formatError(
-  labels: BenchmarkPageLabels,
-  error: BenchmarkUiError,
-): string {
-  const maxKb = String(
-    Math.max(1, Math.round(SCRIPT_BATCH_SUMMARY_MAX_BYTES / 1024)),
-  );
-  return formatLabel(labels.errors[error], "maxKb", maxKb);
-}
-
 export interface BenchmarkLibraryUiState {
   readonly status: "loading" | "ready" | "error";
   readonly reports: readonly BenchmarkLibraryReport[];
@@ -188,32 +111,18 @@ export interface BenchmarkLibraryUiState {
 }
 
 export interface BenchmarkUiState {
-  readonly imported: BenchmarkImportState | null;
-  readonly error: BenchmarkUiError | null;
-  readonly pasteText: string;
   readonly library?: BenchmarkLibraryUiState;
 }
 
 export interface BenchmarkPageProps {
   readonly language?: BenchmarkPageLanguage;
-  readonly initialSummaryText?: string;
   readonly state?: BenchmarkUiState;
   readonly onStateChange?: (next: BenchmarkUiState) => void;
   readonly fetcher?: BenchmarkLibraryFetcher;
 }
 
-export function createBenchmarkUiState(
-  initialSummaryText?: string,
-): BenchmarkUiState {
-  if (initialSummaryText === undefined) {
-    return { imported: null, error: null, pasteText: "" };
-  }
-  const applied = applyScriptBatchText(null, initialSummaryText, null);
-  return {
-    imported: applied.state,
-    error: applied.error,
-    pasteText: "",
-  };
+export function createBenchmarkUiState(): BenchmarkUiState {
+  return {};
 }
 
 function libraryErrorText(
@@ -235,22 +144,18 @@ function libraryErrorText(
 
 export function BenchmarkPage({
   language = "en",
-  initialSummaryText,
   state: controlledState,
   onStateChange,
   fetcher,
 }: BenchmarkPageProps) {
   const labels = benchmarkPageLabels(language);
-  const pasteId = useId();
   const [internalUi, setInternalUi] = useState<BenchmarkUiState>(() =>
-    createBenchmarkUiState(initialSummaryText),
+    createBenchmarkUiState(),
   );
   const ui = controlledState ?? internalUi;
   const latestUiRef = useRef<BenchmarkUiState>(ui);
   latestUiRef.current = ui;
-  const updateUi = (
-    updater: (current: BenchmarkUiState) => BenchmarkUiState,
-  ) => {
+  const updateUi = (updater: (current: BenchmarkUiState) => BenchmarkUiState) => {
     const next = updater(latestUiRef.current);
     latestUiRef.current = next;
     if (controlledState !== undefined && onStateChange !== undefined) {
@@ -318,38 +223,6 @@ export function BenchmarkPage({
     // remains available without polling or replaying match logs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetcher]);
-
-  const importText = (text: string, sourceName: string | null) => {
-    updateUi((current) => {
-      const applied = applyScriptBatchText(current.imported, text, sourceName);
-      if (applied.error !== null) {
-        return { ...current, error: applied.error };
-      }
-      return { ...current, imported: applied.state, error: null };
-    });
-  };
-
-  const loadPastedText = () => {
-    importText(latestUiRef.current.pasteText, null);
-  };
-
-  const importFile = (file: File | null) => {
-    if (file === null) {
-      return;
-    }
-    if (file.size > SCRIPT_BATCH_SUMMARY_MAX_BYTES) {
-      updateUi((current) => ({ ...current, error: "too_large" }));
-      return;
-    }
-    void file.text().then(
-      (text) => {
-        importText(text, file.name);
-      },
-      () => {
-        updateUi((current) => ({ ...current, error: "unreadable" }));
-      },
-    );
-  };
 
   const library = ui.library;
   const libraryReports = library?.reports ?? [];
@@ -439,110 +312,6 @@ export function BenchmarkPage({
           </section>
         ))}
       </section>
-
-      {ui.imported === null ? null : (
-        <section
-          className="benchmark-loaded benchmark-imported-report"
-          aria-label={labels.loadedAria}
-        >
-          <p className="benchmark-source">
-            <span className="benchmark-source-label">
-              {labels.sourceLabel}:
-            </span>{" "}
-            <span>
-              {ui.imported.sourceName === null
-                ? labels.loadedPaste
-                : formatLabel(
-                    labels.loadedFile,
-                    "name",
-                    ui.imported.sourceName,
-                  )}
-            </span>
-          </p>
-          <BatchResults
-            {...ui.imported.summary.results}
-            language={language}
-          />
-          {ui.imported.summary.caveat === null ? null : (
-            <p className="benchmark-caveat">
-              <strong>{labels.caveatLabel}:</strong>{" "}
-              <span>{ui.imported.summary.caveat}</span>
-            </p>
-          )}
-        </section>
-      )}
-
-      <details className="benchmark-advanced-import">
-        <summary>{labels.advancedImportTitle}</summary>
-        <section
-          className="benchmark-import"
-          aria-labelledby="benchmark-import-title"
-        >
-          <h2 id="benchmark-import-title">{labels.importTitle}</h2>
-          <div className="benchmark-import-grid">
-            <label className="benchmark-picker" htmlFor="benchmark-file-input">
-              <span className="benchmark-field-label">
-                {labels.pickerLabel}
-              </span>
-              <input
-                id="benchmark-file-input"
-                type="file"
-                accept=".json,application/json"
-                onChange={(event) => {
-                  const input = event.currentTarget;
-                  const file = input.files?.[0] ?? null;
-                  importFile(file);
-                  input.value = "";
-                }}
-              />
-              <span className="benchmark-hint">
-                {formatLabel(
-                  labels.pickerHint,
-                  "maxKb",
-                  String(
-                    Math.max(
-                      1,
-                      Math.round(SCRIPT_BATCH_SUMMARY_MAX_BYTES / 1024),
-                    ),
-                  ),
-                )}
-              </span>
-            </label>
-
-            <div className="benchmark-paste">
-              <label className="benchmark-field-label" htmlFor={pasteId}>
-                {labels.pasteLabel}
-              </label>
-              <textarea
-                id={pasteId}
-                rows={4}
-                value={ui.pasteText}
-                placeholder={labels.pastePlaceholder}
-                onChange={(event) =>
-                  updateUi((current) => ({
-                    ...current,
-                    pasteText: event.currentTarget.value,
-                  }))
-                }
-              />
-              <button
-                type="button"
-                className="btn btn-ink"
-                onClick={loadPastedText}
-                disabled={ui.pasteText.trim().length === 0}
-              >
-                {labels.loadPasted}
-              </button>
-            </div>
-          </div>
-
-          {ui.error === null ? null : (
-            <p className="benchmark-error" role="alert">
-              {formatError(labels, ui.error)}
-            </p>
-          )}
-        </section>
-      </details>
     </main>
   );
 }

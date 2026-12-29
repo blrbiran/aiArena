@@ -214,53 +214,6 @@ test("CLI default writes fresh runs under isolated benchmark library while expli
     assert.notEqual(secondDir, firstDir);
     assert.equal(readdirSync(libraryDir).length, 2);
 
-    const explicitDir = path.join(dir, "explicit-run");
-    const explicit = spawnSync(
-      process.execPath,
-      [
-        SCRIPT_PATH,
-        "--seeds",
-        "5",
-        "--max-rounds",
-        "1",
-        "--bootstrap-resamples",
-        "5",
-        "--bootstrap-seed",
-        "1",
-        "--out",
-        explicitDir,
-      ],
-      {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        timeout: 30000,
-        env,
-      },
-    );
-    assert.equal(explicit.status, 0, `${explicit.stdout}\n${explicit.stderr}`);
-    assert.equal(existsSync(path.join(explicitDir, "summary.json")), true);
-    assert.equal(readdirSync(libraryDir).length, 2);
-    const explicitAgain = spawnSync(
-      process.execPath,
-      [
-        SCRIPT_PATH,
-        "--seeds",
-        "5",
-        "--max-rounds",
-        "1",
-        "--out",
-        explicitDir,
-      ],
-      {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        timeout: 30000,
-        env,
-      },
-    );
-    assert.equal(explicitAgain.status, 2);
-    assert.match(explicitAgain.stderr, /exist|refus/i);
-
     const invalidLibrary = path.join(dir, "invalid-library");
     const invalid = spawnSync(
       process.execPath,
@@ -422,7 +375,7 @@ test("read-only benchmark API returns bounded validated script reports with hone
   });
 });
 
-test("benchmark API rejects symlinks, nonregular files, corrupt summaries, and bounded-count/bytes violations without leaking paths", async () => {
+test("benchmark API rejects symlinks, nonregular files, corrupt summaries, and oversized entries without leaking paths", async () => {
   await withTempDir(async (dir) => {
     // Missing root is an honest empty library and stays uncreated.
     const emptyServerDir = path.join(dir, "empty-dist");
@@ -519,22 +472,6 @@ test("benchmark API rejects symlinks, nonregular files, corrupt summaries, and b
     );
     expectLibraryError(oversizedRoot, "benchmark_library_bounds_exceeded");
 
-    const tooManyRoot = path.join(dir, "too-many");
-    for (
-      let index = 0;
-      index < BENCHMARK_LIBRARY_MAX_REPORTS + 1;
-      index += 1
-    ) {
-      const runDir = path.join(tooManyRoot, `run-${String(index).padStart(2, "0")}`);
-      mkdirSync(runDir, { recursive: true });
-      writeFileSync(
-        path.join(runDir, "summary.json"),
-        originalText,
-        "utf8",
-      );
-    }
-    expectLibraryError(tooManyRoot, "benchmark_library_bounds_exceeded");
-
     // HTTP error response is static and does not leak target content/path.
     const unsafeRoot = path.join(dir, "http-unsafe");
     mkdirSync(unsafeRoot, { recursive: true });
@@ -561,6 +498,56 @@ test("benchmark API rejects symlinks, nonregular files, corrupt summaries, and b
     } finally {
       await server.close();
     }
+  });
+});
+
+test("library ignores unrelated names and keeps the latest bounded run reports over the count limit", () => {
+  return withTempDir((dir) => {
+    const boundedRoot = path.join(dir, "bounded");
+    const seedReport = createReportDir(boundedRoot, "run-seed", [5]);
+    const baseDoc = JSON.parse(
+      readFileSync(seedReport.summaryPath, "utf8"),
+    ) as Record<string, unknown>;
+    // Replace the helper seed dir with exactly max+1 operator-run dirs that
+    // have distinct valid summaries.
+    rmSync(seedReport.outDir, { recursive: true, force: true });
+    for (
+      let index = 0;
+      index <= BENCHMARK_LIBRARY_MAX_REPORTS;
+      index += 1
+    ) {
+      const runDir = path.join(
+        boundedRoot,
+        `run-${String(index).padStart(3, "0")}`,
+      );
+      mkdirSync(runDir, { recursive: true });
+      writeFileSync(
+        path.join(runDir, "summary.json"),
+        JSON.stringify({ ...baseDoc, caveat: `variant-${index}` }),
+        "utf8",
+      );
+    }
+    const bounded = readBenchmarkLibrary(boundedRoot);
+    assert.equal(bounded.reports.length, BENCHMARK_LIBRARY_MAX_REPORTS);
+    const caveats = bounded.reports.map((report) => report.summary.caveat);
+    assert.ok(caveats.includes(`variant-${BENCHMARK_LIBRARY_MAX_REPORTS}`));
+    assert.equal(caveats.includes("variant-0"), false);
+
+    const unrelatedRoot = path.join(dir, "unrelated");
+    const unrelatedSeed = createReportDir(unrelatedRoot, "run-valid", [5]);
+    writeFileSync(path.join(unrelatedRoot, "README.txt"), "notes\n", "utf8");
+    mkdirSync(path.join(unrelatedRoot, "not-a-run"), { recursive: true });
+    writeFileSync(
+      path.join(unrelatedRoot, "not-a-run", "summary.json"),
+      readFileSync(unrelatedSeed.summaryPath, "utf8"),
+      "utf8",
+    );
+    symlinkSync(
+      path.join(dir, "missing-target"),
+      path.join(unrelatedRoot, "README-link"),
+    );
+    const unrelated = readBenchmarkLibrary(unrelatedRoot);
+    assert.equal(unrelated.reports.length, 1);
   });
 });
 

@@ -82,13 +82,14 @@ finishing.
    - Create a fresh offline script-batch run without `--out` (or point
      `AI_ARENA_BENCHMARK_LIBRARY`/`--benchmark-library` at an isolated root),
      open **Leaderboard**, and verify saved local reports load automatically
-     without a file chooser; verify the page labels them producer-declared
-     script evidence (not replay-verified, not a model ranking), shows no
-     eligible model ranking yet, keeps advanced file/paste import collapsed,
-     and keeps loaded reports across tab switches in memory. `GET /api/benchmarks`
-     must be loopback same-origin read-only, reject symlink/nonregular/corrupt/
-     bounded-violation entries without leaking paths, dedupe identical reports,
-     and never mutate or replay logs.
+     with no browser file picker or paste UI; verify the page labels them
+     producer-declared script evidence (not replay-verified, not a model
+     ranking), shows no eligible model ranking yet, ignores unrelated library
+     names, keeps the latest bounded reports when older runs exceed the report
+     bound, and keeps loaded reports across tab switches in memory.
+     `GET /api/benchmarks` must be loopback same-origin read-only, reject
+     symlink/nonregular/corrupt/oversized known `run-*` entries without leaking
+     paths, dedupe identical reports, and never mutate or replay logs.
    - In **New Match**, confirm the explicit **Offline practice** / **Approved
      template** choice, default no paid/model template selection, budget
      summary and explicit confirmation for approved templates. In **History**,

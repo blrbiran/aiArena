@@ -122,11 +122,14 @@ node scripts/run-script-batch.ts --seeds 42,43,44,45 --max-rounds 12 --out scrat
 Open **Leaderboard** in the Web navigation; saved local reports load
 automatically from the configured benchmark library (use
 `AI_ARENA_BENCHMARK_LIBRARY=<dir>` or `--benchmark-library <dir>` for an
-isolated root). Explicit `--out` summaries can still be imported from the
-collapsed advanced import section. This is an offline producer-declared
-script-only summary (`ai-arena-script-batch/1`) — not replay-verified logs and
-not a model leaderboard; the page explicitly shows no eligible model ranking
-yet. Tiny samples can report `insufficient_evidence` and degenerate intervals.
+isolated root). Accepted library sources are direct `run-*` directories with
+`summary.json`; unrelated names are ignored and only the latest bounded report
+set is returned. Explicit `--out` remains available for CLI interoperability
+and standalone outputs, not as a Web picker. This is an offline
+producer-declared script-only summary (`ai-arena-script-batch/1`) — not
+replay-verified logs and not a model leaderboard; the page explicitly shows no
+eligible model ranking yet. Tiny samples can report `insufficient_evidence` and
+degenerate intervals.
 
 ## 6. Cleanup
 

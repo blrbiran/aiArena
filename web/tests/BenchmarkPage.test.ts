@@ -28,20 +28,13 @@ const SCRIPT_PATH = path.join(REPO_ROOT, "scripts", "run-script-batch.ts");
 
 interface BenchmarkPageProps {
   readonly language?: "en" | "zh-CN";
-  readonly initialSummaryText?: string;
   readonly state?: unknown;
   readonly onStateChange?: (next: unknown) => void;
 }
 
 interface BenchmarkPageModule {
   readonly BenchmarkPage: ComponentType<BenchmarkPageProps>;
-  readonly createBenchmarkUiState: (
-    initialSummaryText?: string,
-  ) => Readonly<{
-    imported: unknown;
-    error: unknown;
-    pasteText: string;
-  }>;
+  readonly createBenchmarkUiState: () => Readonly<Record<string, unknown>>;
   readonly BENCHMARK_PAGE_LABELS: Readonly<
     Record<"en" | "zh-CN", Readonly<Record<string, unknown>>>
   >;
@@ -91,9 +84,6 @@ async function loadBenchmarkPage(): Promise<BenchmarkPageModule> {
     const batchFile = path.join(scratch, "BatchResults.mjs");
     writeFileSync(batchFile, batchSource, "utf8");
 
-    const parserUrl = pathToFileURL(
-      path.join(WEB_ROOT, "src", "script-batch-summary.ts"),
-    ).href;
     const libraryUrl = pathToFileURL(
       path.join(WEB_ROOT, "src", "benchmark-library.ts"),
     ).href;
@@ -102,7 +92,6 @@ async function loadBenchmarkPage(): Promise<BenchmarkPageModule> {
     pageSource = pageSource
       .replaceAll('"./BatchResults.tsx"', JSON.stringify(batchUrl))
       .replaceAll("/BatchResults.tsx", "/BatchResults.mjs")
-      .replaceAll('"./script-batch-summary.ts"', JSON.stringify(parserUrl))
       .replaceAll('"./benchmark-library.ts"', JSON.stringify(libraryUrl));
     const pageFile = path.join(scratch, "BenchmarkPage.mjs");
     writeFileSync(pageFile, pageSource, "utf8");
@@ -226,10 +215,19 @@ test("real CLI neutral 42-45 summary.json round-trips through parser and EN/ZH p
     );
 
     const page = await loadBenchmarkPage();
-    const en = renderPage(page, {
-      language: "en",
-      initialSummaryText: raw,
-    });
+    const state = {
+      library: {
+        status: "ready",
+        reports: [
+          {
+            id: `benchmark:${"a".repeat(64)}`,
+            summary,
+          },
+        ],
+        error: null,
+      },
+    };
+    const en = renderPage(page, { language: "en", state });
     assert.match(en, /Offline script summary/i);
     assert.match(en, /NOT verified logs/i);
     assert.match(en, /NOT a model ranking/i);
@@ -239,12 +237,11 @@ test("real CLI neutral 42-45 summary.json round-trips through parser and EN/ZH p
     assert.ok(en.includes("aggressive"));
     assert.ok(en.includes("cautious"));
     assert.ok(en.includes(original.caveat));
-    assert.match(en, /type="file"/);
-    assert.match(en, /accept="\.json,application\/json"/);
+    assert.doesNotMatch(en, /type="file"|<input|<textarea|paste/i);
 
     const zh = renderPage(page, {
       language: "zh-CN",
-      initialSummaryText: raw,
+      state,
     });
     assert.match(zh, /离线脚本摘要/);
     assert.match(zh, /不是经过验证的日志/);
@@ -374,14 +371,16 @@ test("malformed or out-of-bounds summaries never replace the previously loaded s
   }
 });
 
-test("page renders empty states, caveat as text, and keeps no network or execution paths", async () => {
+test("page renders library empty states and keeps no picker, network or execution paths", async () => {
   const page = await loadBenchmarkPage();
   const enEmpty = renderPage(page, { language: "en" });
-  assert.match(enEmpty, /No script-batch summary loaded yet/);
+  assert.match(enEmpty, /No saved local benchmark reports yet/);
   assert.match(enEmpty, /Offline script summary/i);
+  assert.match(enEmpty, /No eligible model ranking yet/);
   const zhEmpty = renderPage(page, { language: "zh-CN" });
-  assert.match(zhEmpty, /尚未载入脚本批处理摘要/);
+  assert.match(zhEmpty, /还没有本机保存的基准报告/);
   assert.match(zhEmpty, /离线脚本摘要/);
+  assert.match(zhEmpty, /暂无合格模型排名/);
 
   const pageSource = readFileSync(
     new URL("../src/BenchmarkPage.tsx", import.meta.url),
@@ -397,10 +396,10 @@ test("page renders empty states, caveat as text, and keeps no network or executi
       /fetch\s*\(|XMLHttpRequest|localStorage|sessionStorage|dangerouslySetInnerHTML|\beval\s*\(|new\s+Function\s*\(/,
     );
   }
-  assert.match(pageSource, /type="file"/);
-  assert.match(pageSource, /accept="\.json,application\/json"/);
-  assert.match(pageSource, /file\.text\(\)/);
-  assert.match(pageSource, /file\.size/);
+  assert.doesNotMatch(
+    pageSource,
+    /type="file"|<input|<textarea|file\.text\(|file\.size|advanced-import/i,
+  );
 
   const css = readFileSync(
     new URL("../src/BenchmarkPage.css", import.meta.url),
@@ -456,13 +455,12 @@ test("saved library reports render automatically as producer-declared script evi
     assert.match(en, /NOT verified logs/i);
     assert.match(en, /not replay-verified/i);
     assert.match(en, /Insufficient \/ undecided/);
-    assert.match(en, /<details class="benchmark-advanced-import">/);
-    assert.doesNotMatch(en, /<details class="benchmark-advanced-import" open/);
+    assert.doesNotMatch(en, /type="file"|<input|<textarea|paste/i);
     const zh = renderPage(page, { language: "zh-CN", state });
     assert.match(zh, /暂无合格模型排名/);
     assert.match(zh, /本机已保存报告/);
     assert.match(zh, /非回放验证/);
-    assert.match(zh, /尚未载入脚本批处理摘要|已导入/);
+    assert.doesNotMatch(zh, /type="file"|<input|<textarea|粘贴/i);
   } finally {
     cleanup();
   }
@@ -473,8 +471,21 @@ test("controlled benchmark state preserves a loaded report across tab navigation
   try {
     const page = await loadBenchmarkPage();
     assert.equal(typeof page.createBenchmarkUiState, "function");
-    const state = page.createBenchmarkUiState(raw);
-    assert.ok(state.imported !== null);
+    const parsed = applyScriptBatchText(null, raw, "summary.json");
+    assert.ok(parsed.state !== null);
+    const state = {
+      ...page.createBenchmarkUiState(),
+      library: {
+        status: "ready",
+        reports: [
+          {
+            id: `benchmark:${"c".repeat(64)}`,
+            summary: parsed.state.summary,
+          },
+        ],
+        error: null,
+      },
+    };
 
     const firstRender = renderPage(page, { language: "en", state });
     const afterTabRoundTrip = renderPage(page, { language: "en", state });

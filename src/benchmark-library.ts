@@ -30,6 +30,9 @@ import {
 export const BENCHMARK_LIBRARY_DIR_ENV = "AI_ARENA_BENCHMARK_LIBRARY";
 export const BENCHMARK_LIBRARY_DEFAULT_DIRNAME = "benchmarks";
 export const BENCHMARK_LIBRARY_SUMMARY_FILENAME = "summary.json";
+export const BENCHMARK_LIBRARY_RUN_DIR_PATTERN =
+  /^run-[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+export const BENCHMARK_LIBRARY_MAX_CANDIDATE_SCANS = 128;
 
 export type BenchmarkLibraryErrorCode =
   | "benchmark_library_unsafe"
@@ -269,17 +272,12 @@ export function readBenchmarkLibrary(
     );
   }
   const entries = rawEntries
-    .filter((name) => !name.startsWith("."))
+    .filter((name) => BENCHMARK_LIBRARY_RUN_DIR_PATTERN.test(name))
     .sort()
     .reverse();
-  if (entries.length > BENCHMARK_LIBRARY_MAX_REPORTS) {
-    throw new BenchmarkLibraryError(
-      "benchmark_library_bounds_exceeded",
-      "benchmark library exceeds the bounded report count",
-    );
-  }
 
   let totalBytes = 0;
+  let scannedCandidates = 0;
   const seenIds = new Set<string>();
   const reports: Array<{
     readonly id: string;
@@ -287,6 +285,13 @@ export function readBenchmarkLibrary(
   }> = [];
 
   for (const name of entries) {
+    if (
+      reports.length >= BENCHMARK_LIBRARY_MAX_REPORTS ||
+      scannedCandidates >= BENCHMARK_LIBRARY_MAX_CANDIDATE_SCANS
+    ) {
+      break;
+    }
+    scannedCandidates += 1;
     const runDir = path.join(root, name);
     let runInfo;
     try {
@@ -339,13 +344,13 @@ export function readBenchmarkLibrary(
       summaryPath,
       BENCHMARK_LIBRARY_MAX_REPORT_BYTES,
     );
-    totalBytes += Buffer.byteLength(raw, "utf8");
-    if (totalBytes > BENCHMARK_LIBRARY_MAX_TOTAL_BYTES) {
-      throw new BenchmarkLibraryError(
-        "benchmark_library_bounds_exceeded",
-        "benchmark library exceeds the bounded total size",
-      );
+    const rawBytes = Buffer.byteLength(raw, "utf8");
+    if (totalBytes + rawBytes > BENCHMARK_LIBRARY_MAX_TOTAL_BYTES) {
+      // Keep the latest bounded candidate reports instead of turning the
+      // whole library unavailable when older reports exceed the byte budget.
+      break;
     }
+    totalBytes += rawBytes;
     const id =
       "benchmark:" +
       createHash("sha256").update(raw, "utf8").digest("hex");
@@ -361,12 +366,6 @@ export function readBenchmarkLibrary(
       );
     }
     reports.push({ id, summary: parsed.summary });
-    if (reports.length > BENCHMARK_LIBRARY_MAX_REPORTS) {
-      throw new BenchmarkLibraryError(
-        "benchmark_library_bounds_exceeded",
-        "benchmark library exceeds the bounded report count",
-      );
-    }
   }
 
   return validateBenchmarkLibraryResponse({
