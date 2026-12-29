@@ -291,6 +291,23 @@ test("all five phases and error states have bilingual EN/zh-CN labels", () => {
   assert.match(t("en", "resumableRounds", { settled: 3, total: 12 }), /3 \/ 12/);
   assert.match(t("zh-CN", "resumableRounds", { settled: 3, total: 12 }), /3 \/ 12/);
 
+  const enHint = t("en", "resumableHint");
+  const zhHint = t("zh-CN", "resumableHint");
+  assert.ok(!/no provider or external network calls/i.test(enHint));
+  assert.ok(!/不发起任何模型或外部网络请求/.test(zhHint));
+  assert.match(enHint, /Refresh status only reads status: it never runs a match or makes model requests/i);
+  assert.match(enHint, /Start or Resume may make model requests from the local server if the saved or configured match uses a model/i);
+  assert.match(enHint, /server-side provider charges/i);
+  assert.match(enHint, /request budgets are retained and enforced/i);
+  assert.match(enHint, /browser needs no credentials and never sends credentials or secrets/i);
+  assert.match(enHint, /offline Web Start demo and imported replays stay local and make no model calls/i);
+  assert.match(zhHint, /刷新状态只读取状态，不会运行对局，也不会发起模型请求/);
+  assert.match(zhHint, /开始或继续时，如果保存或配置的对局使用模型，本机服务端可能会发起模型请求/);
+  assert.match(zhHint, /服务端模型费用/);
+  assert.match(zhHint, /请求预算会保留并强制执行/);
+  assert.match(zhHint, /浏览器无需凭证，也绝不会发送凭证或密钥/);
+  assert.match(zhHint, /离线 Web 开始演示与导入回放仍仅在本地运行，不会调用模型/);
+
   const errorKeys = [
     "resumableErrorNetwork",
     "resumableErrorInvalidResponse",

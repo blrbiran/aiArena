@@ -176,7 +176,7 @@ const EN_MESSAGES = {
   resumableEyebrow: "Local resumable matches",
   resumableTitle: "Resumable matches",
   resumableHint:
-    "Lists matches from the same local store used by the CLI. Reloading only reads status; it never starts or resumes a match automatically. This panel makes no provider or external network calls.",
+    "Lists matches from the same local store used by the CLI. Refresh status only reads status: it never runs a match or makes model requests. Start or Resume may make model requests from the local server if the saved or configured match uses a model, which can incur server-side provider charges; saved request budgets are retained and enforced. The browser needs no credentials and never sends credentials or secrets. The separate offline Web Start demo and imported replays stay local and make no model calls.",
   resumableRefresh: "Refresh status",
   resumableLoading: "Loading matches…",
   resumableEmpty: "No resumable matches in the local store yet.",
@@ -445,7 +445,7 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   resumableEyebrow: "本机可续跑对局",
   resumableTitle: "可续跑对局",
   resumableHint:
-    "列出与 CLI 共用同一本地存储的对局。重载页面只读取状态，不会自动开始或恢复对局；此面板不发起任何模型或外部网络请求。",
+    "列出与 CLI 共用同一本地存储的对局。刷新状态只读取状态，不会运行对局，也不会发起模型请求。开始或继续时，如果保存或配置的对局使用模型，本机服务端可能会发起模型请求，从而产生服务端模型费用；已保存的请求预算会保留并强制执行。浏览器无需凭证，也绝不会发送凭证或密钥。独立的离线 Web 开始演示与导入回放仍仅在本地运行，不会调用模型。",
   resumableRefresh: "刷新状态",
   resumableLoading: "正在读取对局…",
   resumableEmpty: "本地存储中还没有可续跑对局。",
