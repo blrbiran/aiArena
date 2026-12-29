@@ -1089,7 +1089,7 @@ test("CLI resume rejects unsupported legacy and version-mismatched protocols bef
   });
 });
 
-test("Web adapter maps unsupported protocol resume to existing 409 contract without lock/mutation", async () => {
+test("Web adapter exposes blocked protocol views and maps resume to distinct 409 error without lock/mutation", async () => {
   await withTempDir(async (dir) => {
     const storeDir = path.join(dir, "matches");
     const store = openMatchStore(storeDir);
@@ -1102,6 +1102,9 @@ test("Web adapter maps unsupported protocol resume to existing 409 contract with
     assert.equal(listed.length, 1);
     assert.equal(listed[0].id, legacy.id);
     assert.equal(listed[0].phase, "resumable");
+    assert.equal(listed[0].canResume, false);
+    assert.equal(listed[0].readOnly, true);
+    assert.equal(listed[0].resumeBlockedReason, "legacy_model_unpinned");
     assert.deepEqual(
       Object.keys(listed[0]).sort(),
       [
@@ -1112,8 +1115,10 @@ test("Web adapter maps unsupported protocol resume to existing 409 contract with
         "interruptedResponses",
         "maxRounds",
         "phase",
+        "readOnly",
         "recoveryAttempts",
         "requestsReserved",
+        "resumeBlockedReason",
         "settledRounds",
         "templateId",
       ].sort(),
@@ -1122,7 +1127,7 @@ test("Web adapter maps unsupported protocol resume to existing 409 contract with
       () => service.resumeJob(legacy.id),
       (error: unknown) =>
         error instanceof WebMatchApiError &&
-        error.code === "match_invalid_state" &&
+        error.code === "resume_blocked" &&
         error.status === 409,
     );
     assert.equal(readFileSync(manifestPath(storeDir, legacy.id), "utf8"), manifestBefore);

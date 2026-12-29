@@ -85,6 +85,44 @@ export type MatchResumeProtocolPolicy =
 
 export type MatchProtocolEvidenceStatus = "pinned" | "legacy-unpinned";
 
+export const MATCH_RESUME_BLOCKED_REASONS = Object.freeze([
+  "legacy_model_unpinned",
+  "pinned_protocol_unsupported",
+] as const);
+
+export const MATCH_RESUME_BLOCKED_REASON_PATTERN =
+  /^[a-z][a-z0-9_]{0,63}$/;
+
+export type MatchResumeBlockedReason =
+  (typeof MATCH_RESUME_BLOCKED_REASONS)[number];
+
+export function isStaticMatchResumeBlockedReason(
+  value: unknown,
+): value is string {
+  return (
+    typeof value === "string" &&
+    MATCH_RESUME_BLOCKED_REASON_PATTERN.test(value)
+  );
+}
+
+export function isMatchResumeBlockedReason(
+  value: unknown,
+): value is MatchResumeBlockedReason {
+  return (
+    typeof value === "string" &&
+    (MATCH_RESUME_BLOCKED_REASONS as readonly string[]).includes(value)
+  );
+}
+
+export interface MatchResumeEligibility {
+  readonly resumable: boolean;
+  readonly readOnly: boolean;
+  readonly policy: MatchResumeProtocolPolicy;
+  readonly evidenceStatus: MatchProtocolEvidenceStatus;
+  readonly protocolId: string | null;
+  readonly blockedReason: MatchResumeBlockedReason | null;
+}
+
 export interface MatchResumeProtocolDecision {
   readonly allowed: true;
   readonly policy: "pinned-current" | "legacy-fake-compatible";
@@ -419,35 +457,54 @@ export function matchProtocolId(
   return `match-protocol:${hashCanonicalState(descriptor)}`;
 }
 
-export function resolveMatchResumeProtocol(
+function blockedResumeEligibility(
+  policy: "legacy-model-unpinned" | "pinned-unsupported",
+  evidenceStatus: MatchProtocolEvidenceStatus,
+  protocolId: string | null,
+  blockedReason: MatchResumeBlockedReason,
+): MatchResumeEligibility {
+  return Object.freeze({
+    resumable: false,
+    readOnly: true,
+    policy,
+    evidenceStatus,
+    protocolId,
+    blockedReason,
+  });
+}
+
+/**
+ * Pure resume eligibility calculation from the stored manifest only. It reads
+ * no snapshot/log body, credentials, network or runner; it only compares the
+ * stored descriptor against deterministic current runtime protocol support.
+ */
+export function evaluateMatchResumeEligibility(
   manifest: MatchProtocolManifestLike,
-): MatchResumeProtocolDecision {
+): MatchResumeEligibility {
   if (manifest.schema === MATCH_MANIFEST_SCHEMA_V1) {
     if (manifest.driverKind === "fake") {
       return Object.freeze({
-        allowed: true,
+        resumable: true,
+        readOnly: false,
         policy: "legacy-fake-compatible",
         evidenceStatus: "legacy-unpinned",
         protocolId: null,
+        blockedReason: null,
       });
     }
-    throw new MatchProtocolUnsupportedError(
-      "legacy unpinned model match cannot resume on this runtime; the old log remains viewable and is excluded from pinned evidence",
-      {
-        legacy: true,
-        policy: "legacy-model-unpinned",
-        protocolId: null,
-      },
+    return blockedResumeEligibility(
+      "legacy-model-unpinned",
+      "legacy-unpinned",
+      null,
+      "legacy_model_unpinned",
     );
   }
   if (manifest.schema !== MATCH_MANIFEST_SCHEMA_V2) {
-    throw new MatchProtocolUnsupportedError(
-      "unsupported match manifest protocol cannot resume",
-      {
-        legacy: false,
-        policy: "pinned-unsupported",
-        protocolId: null,
-      },
+    return blockedResumeEligibility(
+      "pinned-unsupported",
+      "legacy-unpinned",
+      null,
+      "pinned_protocol_unsupported",
     );
   }
   const storedProtocolId =
@@ -456,26 +513,22 @@ export function resolveMatchResumeProtocol(
   try {
     storedDescriptor = validateMatchProtocolDescriptor(manifest.protocol);
   } catch {
-    throw new MatchProtocolUnsupportedError(
-      "pinned match protocol is not supported by this runtime; resume refused without changing the match",
-      {
-        legacy: false,
-        policy: "pinned-unsupported",
-        protocolId: storedProtocolId,
-      },
+    return blockedResumeEligibility(
+      "pinned-unsupported",
+      "pinned",
+      storedProtocolId,
+      "pinned_protocol_unsupported",
     );
   }
   if (
     storedProtocolId === null ||
     storedProtocolId !== matchProtocolId(storedDescriptor)
   ) {
-    throw new MatchProtocolUnsupportedError(
-      "pinned match protocol identity is invalid; resume refused without changing the match",
-      {
-        legacy: false,
-        policy: "pinned-unsupported",
-        protocolId: storedProtocolId,
-      },
+    return blockedResumeEligibility(
+      "pinned-unsupported",
+      "pinned",
+      storedProtocolId,
+      "pinned_protocol_unsupported",
     );
   }
   let currentDescriptor: MatchProtocolDescriptor;
@@ -487,31 +540,72 @@ export function resolveMatchResumeProtocol(
       maxAttempts: manifest.maxAttempts,
     });
   } catch {
-    throw new MatchProtocolUnsupportedError(
-      "pinned match protocol is not supported by this runtime; resume refused without changing the match",
-      {
-        legacy: false,
-        policy: "pinned-unsupported",
-        protocolId: storedProtocolId,
-      },
+    return blockedResumeEligibility(
+      "pinned-unsupported",
+      "pinned",
+      storedProtocolId,
+      "pinned_protocol_unsupported",
     );
   }
   if (canonicalJson(storedDescriptor) !== canonicalJson(currentDescriptor)) {
-    throw new MatchProtocolUnsupportedError(
-      "pinned match protocol is not supported by this runtime; resume refused without changing the match",
-      {
-        legacy: false,
-        policy: "pinned-unsupported",
-        protocolId: storedProtocolId,
-      },
+    return blockedResumeEligibility(
+      "pinned-unsupported",
+      "pinned",
+      storedProtocolId,
+      "pinned_protocol_unsupported",
     );
   }
   return Object.freeze({
-    allowed: true,
+    resumable: true,
+    readOnly: false,
     policy: "pinned-current",
     evidenceStatus: "pinned",
     protocolId: storedProtocolId,
+    blockedReason: null,
   });
+}
+
+export function resolveMatchResumeProtocol(
+  manifest: MatchProtocolManifestLike,
+): MatchResumeProtocolDecision {
+  const eligibility = evaluateMatchResumeEligibility(manifest);
+  if (eligibility.resumable) {
+    if (eligibility.policy === "legacy-fake-compatible") {
+      return Object.freeze({
+        allowed: true,
+        policy: "legacy-fake-compatible",
+        evidenceStatus: eligibility.evidenceStatus,
+        protocolId: null,
+      });
+    }
+    return Object.freeze({
+      allowed: true,
+      policy: "pinned-current",
+      evidenceStatus: eligibility.evidenceStatus,
+      protocolId: eligibility.protocolId,
+    });
+  }
+  if (eligibility.blockedReason === "legacy_model_unpinned") {
+    throw new MatchProtocolUnsupportedError(
+      "legacy unpinned model match is read-only and cannot resume on this runtime; the old log remains viewable and is excluded from pinned evidence",
+      {
+        legacy: true,
+        policy: "legacy-model-unpinned",
+        protocolId: null,
+      },
+    );
+  }
+  throw new MatchProtocolUnsupportedError(
+    manifest.schema !== MATCH_MANIFEST_SCHEMA_V1 &&
+      manifest.schema !== MATCH_MANIFEST_SCHEMA_V2
+      ? "unsupported match manifest protocol cannot resume"
+      : "pinned match protocol is not supported by this runtime; match is read-only and resume was refused without changing it",
+    {
+      legacy: false,
+      policy: "pinned-unsupported",
+      protocolId: eligibility.protocolId,
+    },
+  );
 }
 
 export function assertMatchResumeSupported(

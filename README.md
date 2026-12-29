@@ -277,7 +277,12 @@ node scripts/match-diagnostics.ts <matchId> --store-dir "$(pwd)/scratch/store"
 `--checkpoint` durably records decisions, committed prefixes and request
 reservations; pause signals/crash recovery resume without resetting the saved
 request budget, and completed matches never call a runner on resume. Old
-single-reservation jobs/manifests remain readable/unchanged.
+single-reservation jobs/manifests remain readable/unchanged. Incomplete legacy
+unpinned model jobs and pinned jobs whose saved protocol is unavailable on the
+current runtime are read-only: `status` reports the static block reason and
+resume refuses before lock, mutation, credentials or network work. Completed
+historical logs remain readable/exportable, and legacy fake jobs retain the
+explicit compatible resume policy while staying excluded from pinned evidence.
 
 For durable `--checkpoint --driver openai` matches, `--max-attempts` accepts
 only `1` (default, single attempt) or `2` (at most one automatic recovery retry
@@ -425,9 +430,13 @@ The local API is loopback-only and intentionally narrow:
 - `GET /api/matches` and `GET /api/matches/<id>` return a whitelist projection
   (match id, optional template id, phase, settled/max rounds, recorded
   recovery-attempt count, reserved request count, interrupted-response count,
-  and action/export flags). Paths, configs,
+  action/export flags, and optional `readOnly` plus static
+  `resumeBlockedReason` for protocol-blocked jobs). Paths, configs,
   provider URLs, environment names, prompts, and raw service errors are never
   returned.
+- `POST /api/matches/<id>/resume` on a protocol-blocked read-only job returns
+  HTTP 409 with static error code `resume_blocked` before capacity, lock,
+  mutation, credential or network work.
 - `POST /api/matches` with `{"templateId":"<approved-id>"}` starts a
   server-prepared template. `POST /api/matches/<id>/pause` and
   `POST /api/matches/<id>/resume` accept only `{}`.
