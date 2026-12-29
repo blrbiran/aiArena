@@ -10,7 +10,9 @@ import {
 } from "../../src/decision-prompt.ts";
 import type { Observation, ObservedPlayer, SelfObservation } from "../../src/observation.ts";
 import { projectLastRoundFeedback, type LastRoundFeedback } from "../../src/round-feedback.ts";
-import { normalizeRuleset } from "../../src/rules.ts";
+import { createInitialState } from "../../src/board.ts";
+import { buildDecisionContext } from "../../src/decision-context.ts";
+import { normalizeNewMatchRuleset, normalizeRuleset } from "../../src/rules.ts";
 import { CELL_OBSTACLE, CELL_OPEN, type Cell, type Coord, type Grid } from "../../src/types.ts";
 
 function coord(row: number, col: number): Coord {
@@ -375,7 +377,7 @@ test("legacy FFA prompt bytes and version stay unchanged", () => {
   });
   assert.equal(
     createHash("sha256").update(prompt).digest("hex"),
-    "d0fc91ef3d329fb110b3bedf76d8b7618eb46cd9b77ede3f5699c522c8a0c2b3",
+    "7da5e209a2724aaf79243e427b316c7767f94386864cda020f90f5dbc2537e83",
   );
   assert.ok(prompt.includes(`PROMPT_VERSION: ${DECISION_PROMPT_VERSION}\n`));
   assert.equal(prompt.includes("gameMode=fixed-teams"), false);
@@ -701,4 +703,26 @@ test("prompt conditionally documents shield and ultimate rules, strict shapes, s
   assert.match(bothPrompt, /shield \(enabled\)/i);
   assert.match(bothPrompt, /ultimate \(enabled\)/i);
   assert.match(bothPrompt, /unknown extra fields|extra fields are rejected/i);
+});
+
+test("default new-match prompt stays concise while grouping decision-critical rules", () => {
+  const rules = normalizeNewMatchRuleset();
+  const state = createInitialState(42, 4, rules);
+  const prompt = buildDecisionContext({ state, actorId: "p1" }).prompt;
+  const bytes = new TextEncoder().encode(prompt).length;
+  assert.ok(
+    bytes <= 8300,
+    `default new-match prompt must stay concise (seed42, 4 seats, round1, ring on), got ${bytes} bytes`,
+  );
+  assert.match(prompt, /ROUND: 0/);
+  assert.match(prompt, /synchronous snapshot/);
+  assert.match(prompt, /reverse chronological elimination|elimination layer/i);
+  assert.match(prompt, /unoccupied at round start/i);
+  assert.match(prompt, /1 ammo\+fireCost|consumes 1 ammo/i);
+  assert.match(prompt, /corner tie group/i);
+  assert.match(prompt, /stopFraction=1\/4/);
+  assert.match(
+    prompt,
+    /Supported action types in this version: "move", "fire", "reload", "wait"\./,
+  );
 });

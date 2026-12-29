@@ -277,11 +277,11 @@ function renderRingLines(
     config: ring,
   });
   return [
-    `- ring: enabled=true startRound=${ring.startRound} shrinkEvery=${ring.shrinkEvery} insetPerShrink=${ring.insetPerShrink} minInset=${ring.minInset} maxInset=${ring.maxInset}; inset(r)=min(maxInset,minInset,floor((boardSize-1)/2),floor(max(0,r-startRound)/shrinkEvery)*insetPerShrink). Safe cells have edge distance >= inset(r), i.e. row and col in [inset, boardSize-1-inset] inclusive; boundary itself is safe. inset=0 means no danger cells.`,
-    `- ring damage formula: 4 + (round - startRound) when round >= startRound (0 before startRound or when disabled); ringDamage amount is capped at current HP (amount=min(HP,damage)) and can eliminate.`,
+    `- ring: enabled startRound=${ring.startRound} shrinkEvery=${ring.shrinkEvery} insetPerShrink=${ring.insetPerShrink} minInset=${ring.minInset} maxInset=${ring.maxInset}; inset(r)=min(maxInset,minInset,floor((boardSize-1)/2),floor(max(0,r-startRound)/shrinkEvery)*insetPerShrink); safe row/col [inset,boardSize-1-inset] inclusive; inset=0 no danger.`,
+    `- ring damage: 4 + (round - startRound) when round>=startRound else 0; ringDamage amount=min(HP,damage), can eliminate.`,
     renderRingRoundLine("current", current),
     renderRingRoundLine("next", next),
-    "- ring settlement: at the end of each round AFTER movement, combat, collision, reload and wait settle, and BEFORE survival energy reward, elimination ranking and next-round start, each still-living tank standing outside the safe rectangle takes ring damage once. Use each tank's final position after movement and collision failures (colliding movers stay at their round-start cells); ring damage does not damage obstacles, cannot be absorbed by shield, does not grant attack energy, and never hits already-eliminated tanks. Completed wait charge still settles even if ring damage later eliminates the tank.",
+    "- ring settlement: after move/combat/collision/reload/wait, before survival/ranking, each living tank outside safe rect takes ring damage once at final post-move position after collision failures; obstacles/already-eliminated ignored; cannot be absorbed by shield; does not grant attack energy.",
   ];
 }
 
@@ -290,13 +290,13 @@ function renderAbilityLines(rules: Ruleset): readonly string[] {
   if (rules.shield !== undefined) {
     const shield = rules.shield;
     lines.push(
-      `- shield (enabled): legal action type "shield" has strict shape {"type":"shield","reason":"..."}; it costs shield energyCost=${shield.energyCost} (requires at least that energy, no ammo cost; illegal no_energy if insufficient), is illegal while reloading (must_reload) and while shieldCooldownRemaining>0 (shield_cooldown). On legal activation the energy cost is charged even if no damage arrives; before combat it creates one round-only active shield pool absorptionPool=${shield.absorptionPool} for the acting tank only (not teammates), shared across all fire and ultimate damage instances that tank receives that round (including teammate fire/ultimate when friendly fire is allowed): all incoming shot/ultimate damage is absorbed from this pool first in simultaneous resolution order, overflow spills to HP, the pool breaks once when depleted, and the pool expires at end of round. Shield does not absorb ring damage, collision damage, illegal penalties, or non-fire/ultimate damage; a fully absorbed hit grants no attack energy to the attacker. Cooldown: after a round where shield was successfully used shieldCooldownRemaining is set to cooldownRounds=${shield.cooldownRounds}; otherwise it decreases by 1 to minimum 0 at round end; cooldownRounds=N blocks use for the next N rounds (cooldownRounds=${shield.cooldownRounds} blocks the next ${shield.cooldownRounds} rounds; 0 allows consecutive uses).`,
+      `- shield (enabled): cost energyCost=${shield.energyCost} (round-start balance; no_energy if short; charged even if unused); illegal reloading (must_reload) or shieldCooldownRemaining>0 (shield_cooldown). Before combat: round-only pool absorptionPool=${shield.absorptionPool} for self only (not teammates); shared across all fire/ultimate damage to self that round (including allowed teammate hits): absorb pool first in simultaneous order, overflow to HP, break once, expires round end; cannot absorb ring, collision, penalties or other damage; fully absorbed hit grants no attack energy. Cooldown: use sets shieldCooldownRemaining=cooldownRounds=${shield.cooldownRounds} at round end; else decrement 1 to 0; cooldownRounds=${shield.cooldownRounds} blocks next ${shield.cooldownRounds} rounds; 0 allows consecutive.`,
     );
   }
   if (rules.ultimate !== undefined) {
     const ultimate = rules.ultimate;
     lines.push(
-      `- ultimate (enabled): legal action type "ultimate" has strict shape {"type":"ultimate","target":{"row":R,"col":C},"reason":"..."}; it costs ultimate energyCost=${ultimate.energyCost} (requires at least that energy, no ammo cost; charged even if the area is empty), is illegal while reloading (must_reload), when target is out of bounds (out_of_bounds), when ultimateCooldownRemaining>0 (ultimate_cooldown), and under fixed-teams friendlyFirePolicy=illegal when a visible living teammate other than self is within Chebyshev radius of the target (friendly_fire; no cost/cooldown). It may target your own cell; there is no damage-range, line-of-sight, or obstacle requirement beyond in-bounds coordinates, and obstacles do not block or absorb the area. Resolution uses round-start positions of all round-start-living tanks: every tank with Chebyshev(position, target) <= radius=${ultimate.radius} (complete square, clipped naturally at board edges) is affected, including the caster if within radius (self-hit; hitsCaster=true). Each affected tank takes raw ultimate damage=${ultimate.damage}, absorbed by that tank's own active shield pool first (shared with all fire damage that round), overflow to HP, can eliminate with cause=ultimate; attack energy gains +1 per affected enemy non-self/non-teammate instance that deducts at least 1 actual HP, while self/teammate damage grants no attack energy. Under fixed-teams friendlyFirePolicy=allow teammate damage resolves normally through shield/HP but grants no attack energy; under friendlyFirePolicy=illegal a hidden or unauthorized teammate in the resolved area is protected: the cast is legal and consumes energy/cooldown, that teammate takes 0 damage and their shield is not consumed, no friendly_fire or hidden identity is revealed, and other affected tanks resolve normally. Cooldown: after a round where ultimate was successfully used ultimateCooldownRemaining is set to cooldownRounds=${ultimate.cooldownRounds}; otherwise it decreases by 1 to minimum 0 at round end; cooldownRounds=N blocks use for the next N rounds (cooldownRounds=${ultimate.cooldownRounds} blocks the next ${ultimate.cooldownRounds} rounds; 0 allows consecutive uses).`,
+      `- ultimate (enabled): cost energyCost=${ultimate.energyCost} (round-start balance; no_energy if short; charged even if area empty); illegal reloading (must_reload), out_of_bounds target, ultimateCooldownRemaining>0 (ultimate_cooldown), or fixed-teams friendlyFirePolicy=illegal with visible living teammate != self within radius of target (friendly_fire; no cost/cooldown). May target own cell; no range/LOS/obstacle requirement (obstacles do not block). Uses round-start positions of round-start-living tanks: affected = Chebyshev(position,target)<=radius=${ultimate.radius} square (clipped at edges), including caster if inside (self-hit; hitsCaster=true). Each affected tank takes damage=${ultimate.damage} through its own active shield pool first (shared with fire that round), overflow to HP, can eliminate cause=ultimate; +1 attack energy per affected enemy != self/non-teammate deducting >=1 actual HP; self/teammate damage gives no attack energy. friendlyFirePolicy=allow: teammate damage resolves normally through shield/HP, no attack energy; friendlyFirePolicy=illegal: hidden/unauthorized teammate in area protected (cast legal/costs energy/cooldown, teammate takes 0 and shield unchanged, no friendly_fire/identity leak; other affected tanks resolve). Cooldown: use sets ultimateCooldownRemaining=cooldownRounds=${ultimate.cooldownRounds} at round end; else decrement 1 to 0; cooldownRounds=${ultimate.cooldownRounds} blocks next ${ultimate.cooldownRounds} rounds; 0 allows consecutive.`,
     );
   }
   return lines;
@@ -310,118 +310,56 @@ function renderRules(
 ): readonly string[] {
   const damageTable = JSON.stringify(rules.damage.table);
   const fixedTeams = rules.gameMode === "fixed-teams";
-  const roundCapLine = fixedTeams
-    ? `- round cap: the match runs at most maxRounds=${rules.maxRounds} rounds and also ends when at most one team remains alive (last team standing).`
-    : `- round cap: the match runs at most maxRounds=${rules.maxRounds} rounds and also ends when at most one player remains alive.`;
   const hasShield = rules.shield !== undefined;
   const hasUltimate = rules.ultimate !== undefined;
   const hasRing = ringLines.length > 0;
+  const abilityPhase = hasShield ? " -> shield activation" : "";
+  const ultimatePhase = hasUltimate ? "; ultimates use round-start positions" : "";
+  const ringPhase = hasRing ? " -> active ring" : "";
   const turnResolutionLine = postMove
-    ? `- turn resolution: synchronous snapshot; all round-start living actors decide simultaneously from the same round-start state, so decision order and response arrival order never matter; movement/collision uses round-start positions, then all shots resolve using post-move positions (after movement/collision, before combat damage)${hasUltimate ? ", while ultimates use round-start positions" : ""}.`
-    : `- turn resolution: synchronous snapshot; all round-start living actors decide simultaneously from the same round-start state, so decision order and response arrival order never matter; all actions resolve from the round-start state, shots use round-start positions${hasUltimate ? ", and ultimates use round-start positions" : ""}.`;
-  const resolutionPhases = [
-    "validate every action and apply illegal penalties (malformed replies are rejected before settlement and never become legal/illegal actions)",
-    ...(hasShield ? ["activate legal shields"] : []),
-    "resolve simultaneous movement and collision outcomes (colliding movers stay at their round-start cells)",
-    `compute and apply all shot${hasUltimate ? " and ultimate" : ""} damage simultaneously${hasShield ? " (each target's active shield pool first, then HP)" : ""}`,
-    "apply collision damage to still-living colliding movers",
-    "advance legal reloads",
-    "apply explicit wait charge",
-    ...(hasRing ? ["apply active ring damage"] : []),
-    "grant survival energy to still-living tanks",
-    ...(hasShield || hasUltimate ? ["set/decrement ability cooldowns"] : []),
-    "finalize energy",
-    "emit eliminations and ranking",
-  ];
-  const resolutionOrderLine = `- resolution order: ${resolutionPhases.join(" -> ")}.`;
-  const fireLine = shotDamage === null
-    ? postMove
-      ? `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance from the shooter's post-move position; obstacles and living actors at post-move positions block the shared supercover ray, including non-45-degree rays.`
-      : `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance; obstacles and living actors block the shared supercover ray, including non-45-degree rays.`
-    : shotDamage.distanceFalloffOff
-      ? `- fire: targets use Chebyshev distance within range ${rules.damage.range} against the committed fixed target cell; damage distance is measured from the shooter's post-move position to the actual first intercepted living tank, but distance falloff is disabled so every direct hit deals fixed flatDamage=${shotDamage.flatDamage} regardless of impact distance. Obstacles and living actors at post-move positions block the shared supercover ray, including non-45-degree rays.`
-      : `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance from the shooter's post-move position; obstacles and living actors at post-move positions block the shared supercover ray, including non-45-degree rays.`;
-  let damageLine = `- damage: range=${rules.damage.range} table=${damageTable} collisionDamageHp=${rules.movement.collisionDamageHp}`;
-  if (shotDamage !== null) {
-    const damageParts = [`range=${rules.damage.range}`];
-    if (shotDamage.distanceFalloffOff) {
-      damageParts.push("distanceFalloff=false");
-      damageParts.push(`flatDamage=${shotDamage.flatDamage}`);
-    } else {
-      damageParts.push(`table=${damageTable}`);
-    }
-    if (shotDamage.grazeDistinctionOn) {
-      damageParts.push("distinguishGrazes=true");
-      damageParts.push(`grazeDamageBps=${shotDamage.grazeDamageBps}`);
-    }
-    damageParts.push(
-      `collisionDamageHp=${rules.movement.collisionDamageHp}`,
-    );
-    damageLine = `- damage: ${damageParts.join(" ")}`;
-  }
-  const shooterPositionLabel = postMove
-    ? "shooter's post-move position"
-    : "shooter's round-start position";
-  const targetPositionLabel = postMove
-    ? "first hit tank's post-move position"
-    : "first hit tank's round-start position";
-  const fireLegalityLine = `- fire legality and target: coordinates are zero-based (row 0..${rules.boardSize - 1}, col 0..${rules.boardSize - 1}); a legal fire target must be in bounds, must not be your round-start cell (invalid_target), and must satisfy Chebyshev distance max(|row - yourRow|, |col - yourCol|) <= range=${rules.damage.range} measured from your round-start position; the target is a committed fixed target cell, not locked to a vehicle, and the target cell does not change after movement.`;
-  const geometryLine = `- shot geometry (shared supercover ray): ordinary fire traces an inclusive center-to-center supercover ray from the shooter's ${postMove ? "post-move" : "round-start"} cell center to the fixed target cell center using zero-based (row,col) coordinates. The start cell is group 0 and is not a blocker; each boundary crossing adds a cell group, and an exact corner crossing is a corner tie group containing both side cells [(rowSide),(colSide)] followed by the diagonal cell at the same exact fraction; the target cell is included. Obstacles come from the fixed round-start grid and have cover precedence: within each group obstacles are checked before living tanks, so an obstacle blocks first (outcome=blocked; stops at that cell) even if a tank is also in the same corner tie group. Otherwise the first living tank in the first occupied group stops the shot (outcome=hit; the first tank stops the shot and the shot does not pass through); multiple tanks in one corner tie group are resolved by seed order. If no obstacle or tank stops it through the inclusive target cell, outcome=miss. Non-45-degree rays use this same supercover geometry, never only eight directions.`;
+    ? `- turn: synchronous snapshot; all round-start living actors decide simultaneously; decision order and response arrival order never matter. Order: validate/penalty${abilityPhase} -> move/collision -> all shots use the post-move positions (after movement/collision, before combat damage)${ultimatePhase} -> collision damage -> reload/wait${ringPhase} -> survival -> energy -> ranking.`
+    : `- turn: synchronous snapshot; all round-start living actors decide simultaneously; decision order and response arrival order never matter. Order: validate/penalty${abilityPhase} -> move/collision -> shots${hasUltimate ? "/ultimates" : ""} use round-start positions -> collision damage -> reload/wait${ringPhase} -> survival -> energy -> ranking.`;
+  const damageLine = shotDamage === null
+    ? `- damage: range=${rules.damage.range} table=${damageTable} collisionDamageHp=${rules.movement.collisionDamageHp}`
+    : `- damage: range=${rules.damage.range}${shotDamage.distanceFalloffOff ? ` distanceFalloff=false flatDamage=${shotDamage.flatDamage}` : ` table=${damageTable}`}${shotDamage.grazeDistinctionOn ? ` distinguishGrazes=true grazeDamageBps=${shotDamage.grazeDamageBps}` : ""} collisionDamageHp=${rules.movement.collisionDamageHp}`;
+  const pos = postMove ? "post-move" : "round-start";
+  const fireDamagePhrase = shotDamage?.distanceFalloffOff
+    ? `impact distance is D from shooter ${pos} to first hit tank ${pos}; distanceFalloff=false fixed flatDamage=${shotDamage.flatDamage} regardless of impact distance (measured to actual first intercepted living tank)`
+    : `impact distance=Chebyshev shooter ${pos} -> first hit tank ${pos}; damage comes from table ${damageTable} by impact distance from the shooter's ${pos} position, indexed (impactDistance-1): distance minus one, distance 1 -> table[0], distance 2 -> table[1], ... capped last`;
+  const fireLine = postMove
+    ? `- fire: fixed target cell (row 0..${rules.boardSize - 1},col 0..${rules.boardSize - 1}), not locked to a vehicle; illegal out_of_bounds, own round-start cell (invalid_target), or D>range=${rules.damage.range} from round-start. Vehicles may move into or out of the shot path; all shots use the post-move positions (after movement/collision, before combat damage), obstacles fixed at round start; ${fireDamagePhrase}; blocked/miss 0. Legal fire consumes 1 ammo+fireCost=${rules.energy.fireCost} energy even on miss/blocked, +shotsSinceReload; illegal none+penaltyHp.`
+    : `- fire: fixed target cell (row 0..${rules.boardSize - 1},col 0..${rules.boardSize - 1}), not locked to a vehicle; illegal out_of_bounds, own round-start cell (invalid_target), or D>range=${rules.damage.range} from round-start; obstacles and living actors at round-start positions block the shared supercover ray; ${fireDamagePhrase}; blocked/miss 0. Legal fire consumes 1 ammo+fireCost=${rules.energy.fireCost} energy even on miss/blocked, +shotsSinceReload; illegal none+penaltyHp.`;
+  const geometryLine = `- shot ray: inclusive center-to-center supercover from ${pos} shooter cell center to fixed target center; start not blocker; boundary crossings form groups; exact corner crossing=corner tie group with both side cells [(rowSide),(colSide)] then diagonal same fraction; target included. Cover precedence: round-start obstacles before living tanks per group; obstacle blocks first (outcome=blocked) even if tank in group; else first living tank in first occupied group stops shot (outcome=hit; first tank stops, does not pass through; corner-tie tanks seed order); none through target=miss; non-45-degree rays included.`;
   const cornerExampleLine =
-    "- verified corner-blocker example: a shot from (row=0,col=0) to fixed target (row=2,col=2) reaches corner group [(row=1,col=0),(row=0,col=1)] at fraction 1/4 before diagonal (row=1,col=1); if (row=0,col=1) is an obstacle, the shot is blocked at (row=0,col=1) with stopFraction=1/4 and a tank at (row=1,col=1) is not hit (obstacle precedence over the corner group and diagonal).";
-  const damageIndexLine = shotDamage?.distanceFalloffOff
-    ? `- damage indexing: impact distance is Chebyshev distance from the ${shooterPositionLabel} to the ${targetPositionLabel}; distanceFalloff=false means every direct hit deals fixed flatDamage=${shotDamage.flatDamage} regardless of impact distance.`
-    : `- damage indexing: impact distance is Chebyshev distance from the ${shooterPositionLabel} to the ${targetPositionLabel}; by default the damage table ${damageTable} is indexed by (impactDistance - 1), so distance 1 -> table[0], distance 2 -> table[1], and so on (capped at the last table entry); blocked/miss shots deal 0 damage but still consume the legal firing cost.`;
-  const fireCostLine = `- fire cost: any legal fire consumes 1 ammo and energy fireCost=${rules.energy.fireCost} even if the shot hits, is blocked, or misses, and increments shotsSinceReload; an illegal fire has no action effect, consumes no ammo/energy, and applies illegal penaltyHp instead.`;
-  const reloadLine = `- reload: you may reload only while reloading; any other action while reloading is illegal (must_reload) with penaltyHp, and reload while not reloading is illegal (not_reloading). A legal fire triggers forced reload when ammo reaches 0 or shotsSinceReload reaches reloadEvery=${rules.ammo.reloadEvery} (first to occur): reloading=true and reloadRemaining=reloadRounds=${rules.ammo.reloadRounds}; if starting ammo is 0, you begin the match already reloading. Reloading lasts reloadRounds=${rules.ammo.reloadRounds} rounds; each legal reload action decreases reloadRemaining by 1, and when it reaches 0 sets reloading=false, reloadRemaining=0, ammo=max=${rules.ammo.max}, shotsSinceReload=0.`;
-  const energyCostParts = [
-    `legal fire costs fireCost=${rules.energy.fireCost}`,
-    ...(hasShield ? ["legal shield costs shield.energyCost"] : []),
-    ...(hasUltimate ? ["legal ultimate costs ultimate.energyCost"] : []),
-  ];
-  const energyAccountingLine = `- energy accounting: ${energyCostParts.join("; ")}; explicit wait grants waitCharge=${rules.energy.waitCharge}; surviving a round grants roundSurvived=${rules.energy.roundSurvived} only if still alive after all damage; attack energy grants +1 per shot${hasUltimate ? " or ultimate" : ""} damage instance that deducts at least 1 actual HP from another non-teammate enemy after shield absorption (self/teammate damage, excessive damage, fully absorbed damage, ring damage, collision damage and illegal penalties grant no attack energy); validation checks energy against the round-start balance (no future gains), costs are charged even on miss/blocked shot${hasUltimate ? " or empty ultimate" : ""}, final energy is clamped to [0, max=${rules.energy.max}], and completed wait charge still settles even if ring damage later eliminates the tank.`;
-  const rankingLine = fixedTeams
-    ? undefined
-    : "- ranking: alive/surviving players rank ahead of eliminated players, then remaining HP descending, then energy descending, then a deterministic seed-derived tie-break (rankTieBreak=hp,energy,seed); eliminations in the same round form the same elimination layer.";
-  const abilityLines = renderAbilityLines(rules);
+    "- corner example: shot (row=0,col=0) -> fixed target (row=2,col=2) corner group [(row=1,col=0),(row=0,col=1)] at fraction 1/4 over diagonal (row=1,col=1); obstacle at (row=0,col=1) blocks at (row=0,col=1) stopFraction=1/4; tank at (row=1,col=1) is not hit.";
+  const reloadLine = `- reload: you may reload only while reloading; other actions while reloading illegal (must_reload, penaltyHp); reload while not reloading illegal (not_reloading). Forced reload when legal fire leaves ammo=0 or shotsSinceReload>=reloadEvery=${rules.ammo.reloadEvery}: reloading=true, reloadRemaining=reloadRounds=${rules.ammo.reloadRounds} (starting ammo 0 reloads). Each reload decrements reloadRemaining by1; at0 reloading=false, reloadRemaining=0, ammo=max=${rules.ammo.max}, shotsSinceReload=0.`;
+  const energyAccountingLine = `- energy rules: validate round-start energy (no future gains); +1 attack energy per shot${hasUltimate ? "/ultimate" : ""} damage instance deducting >=1 actual HP from another non-teammate enemy after shield absorption (self/teammate/fully absorbed/excess/ring/collision/illegal none); waitCharge/roundSurvived as configured (survival only if alive after all damage); final energy clamps [0,max=${rules.energy.max}]; completed wait charge settles even if ring later eliminates.`;
   const unknownPredictionLine = postMove
-    ? "- unknown cells and movement prediction: `?` marks cells unknown to this observation (not guaranteed open or obstacle-free); you cannot see opponents' submitted actions for this round, only the observed state and prior settled round feedback. Each opponent may stay (non-move action) or move to one 4-neighbour in-bounds cell that is open and unoccupied at round start; colliding movers stay at their round-start cells. Estimate possible destination cells from the observed state before committing to a fixed target; shots into unknown cells stay unknown."
-    : "- unknown cells and prediction: `?` marks cells unknown to this observation (not guaranteed open or obstacle-free); you cannot see opponents' submitted actions for this round. Each opponent may stay or move to one 4-neighbour in-bounds open cell, and colliding movers stay at their round-start cells; use only the observed state and prior settled feedback, and shots into unknown cells stay unknown.";
+    ? "- observation: only this prompt + prior settled round feedback; you cannot see opponents' submitted actions for this round; `?` unknown cells are not guaranteed open; shots into unknown cells stay unknown. Estimate possible destination cells from the observed state before committing to a fixed target: opponent may stay or move to one 4-neighbour in-bounds open cell unoccupied at round start."
+    : "- observation: use only this prompt; `?` unknown cells are not guaranteed open; you cannot see opponents' submitted actions for this round; shots into unknown cells stay unknown. Each opponent may stay or move to one 4-neighbour in-bounds open cell.";
   const lines = [
     `RULES (rulesVersion=${rules.rulesVersion} boardSize=${rules.boardSize} maxRounds=${rules.maxRounds} players=${rules.players.min}-${rules.players.max}):`,
+    `- coords: zero-based (row,col), row0 top col0 left; Chebyshev D=max(|row1-row2|,|col1-col2|).`,
     `- hp: starting=${rules.hp.starting} max=${rules.hp.max}`,
     `- energy: starting=${rules.energy.starting} max=${rules.energy.max} fireCost=${rules.energy.fireCost} waitCharge=${rules.energy.waitCharge} roundSurvived=${rules.energy.roundSurvived}`,
     `- ammo: starting=${rules.ammo.starting} max=${rules.ammo.max} reloadEvery=${rules.ammo.reloadEvery} reloadRounds=${rules.ammo.reloadRounds}`,
     damageLine,
-    `- illegal: penaltyHp=${rules.illegal.penaltyHp} minHp=${rules.illegal.minHp}`,
+    `- illegal: penaltyHp=${rules.illegal.penaltyHp} minHp=${rules.illegal.minHp}; illegal action has no effect/cost/reload progress; penalty=min(penaltyHp,max(0,hp-minHp)) never below minHp; malformed=reject/no penalty.`,
     `- map: obstacleDensityBps=${rules.map.obstacleDensityBps} minSpawnDistance=${rules.map.minSpawnDistance}`,
     turnResolutionLine,
-    resolutionOrderLine,
-    `- movement: move to a 4-neighbour (orthogonally adjacent) in-bounds open cell not occupied by another living actor at round start; moving to an obstacle or round-start occupied cell is illegal (blocked), and moving to a non-adjacent cell is invalid_target. Simultaneous movers targeting the same cell collide: all colliding movers fail to move and stay at their round-start cells (no swapping/relocation). Collision damage is applied after shot/ultimate damage: each still-living colliding mover takes collisionDamageHp=${rules.movement.collisionDamageHp} (amount=min(collisionDamageHp,current HP)), can be lethal and eliminate with cause=collision, never hits already-eliminated tanks, grants no attack energy and is not an illegal penalty.`,
+    `- move: 4-neighbour in-bounds open cell unoccupied at round start; else illegal blocked/invalid_target. Simultaneous movers into same cell collide (collision): all stay at round-start cells; collision damage applies after shot/ultimate damage (still-living collider takes collisionDamageHp=${rules.movement.collisionDamageHp}, min(collisionDamageHp,HP); lethal cause=collision; no attack energy; no penalty).`,
     fireLine,
-    fireLegalityLine,
     geometryLine,
     cornerExampleLine,
-    damageIndexLine,
     ...(shotDamage === null ? [] : renderShotDamageLines(shotDamage)),
     ...ringLines,
-    ...abilityLines,
-    ...(postMove
-      ? [
-          "- post-move target timing: you observe only the round-start board; fire commits to a fixed target cell and is not locked to a vehicle. Vehicles may move into or out of the shot path before shots settle; all shots use the post-move positions (after movement/collision, before combat damage), obstacles stay fixed at round start, and a shot stops at the first post-move blocker.",
-          "- information boundary: you cannot see opponents' submitted actions for this round; last-round feedback is only the prior settled round. Estimate possible destination cells from the observed state before committing to a fixed target; shots into unknown cells stay unknown.",
-          "- targeting: a fire target outside the board is illegal (out_of_bounds) and never fires; shooting the shooter's own cell is invalid_target, and the target cell does not change after movement.",
-        ]
-      : []),
+    ...renderAbilityLines(rules),
     unknownPredictionLine,
-    fireCostLine,
     reloadLine,
-    `- energy: fire costs fireCost=${rules.energy.fireCost}, wait grants waitCharge=${rules.energy.waitCharge}, and surviving a round grants roundSurvived=${rules.energy.roundSurvived}.`,
     energyAccountingLine,
-    `- illegal: an illegal action has no action effect, consumes no ammo/energy and does not advance reload, takes penaltyHp=${rules.illegal.penaltyHp} damage, never reducing HP below minHp=${rules.illegal.minHp} (penalty=min(penaltyHp,max(0,hp-minHp))), and malformed replies are rejected without an illegal penalty.`,
-    roundCapLine,
-    ...(rankingLine === undefined ? [] : [rankingLine]),
-    "- visibility: use only information in this prompt; `?` marks cells unknown to this observation.",
+    fixedTeams
+      ? "- round cap: at most maxRounds=" + rules.maxRounds + " rounds or when at most one team remains alive (last team standing)."
+      : "- round cap/ranking: maxRounds=" + rules.maxRounds + " or <=1 player alive; survivors rank above eliminated, later elimination layer ranks higher (reverse chronological), same-layer ties HP desc, energy desc, seed (rankTieBreak=hp,energy,seed).",
   ];
   if (!fixedTeams) {
     return lines;
@@ -480,16 +418,14 @@ function renderContract(rules: Ruleset): readonly string[] {
         : `Unsupported action types (including ${missingActionTypes[0]} in this version)`;
   return [
     "ACTION CONTRACT (strict JSON):",
-    "Reply with exactly one flat JSON object and nothing else (no prose, no code fences).",
-    "Only the keys shown for the chosen type are accepted; unknown extra fields are rejected.",
-    `Supported action types in this version: ${actionTypes}.`,
-    "Supported action shapes (transport):",
-    ...shapes.map((shape, index) => `${index + 1}. ${shape}`),
-    `Every reply needs "reason": a short public single-line string of 1-${MAX_REASON_CODE_POINTS} Unicode code points suitable for a public match log.`,
-    "Do not include hidden reasoning, private analysis, or chain-of-thought; only that short public reason.",
-    'The action "abstain" is not submittable; use {"type":"wait","reason":"..."} to pass.',
-    'Coordinates are zero-based integer pairs with exactly the keys "row" and "col" (row 0 is the top row, col 0 is the left column); floats, strings, arrays, missing keys, or extra coordinate keys are malformed.',
-    `${unsupportedPrefix}, unsupported action shapes, missing required fields, malformed coordinates, or extra fields are rejected as malformed and never become a legal action.`,
+    "- flat JSON object only (no prose/fences); only keys shown; unknown extra fields rejected.",
+    `- Supported action types in this version: ${actionTypes}.`,
+    "- Shapes:",
+    ...shapes.map((shape, index) => `  ${index + 1}. ${shape}`),
+    `- "reason": public single-line 1-${MAX_REASON_CODE_POINTS} Unicode code points; no hidden reasoning/private analysis/chain-of-thought.`,
+    '- "abstain" not submittable; use {"type":"wait","reason":"..."} to pass.',
+    '- Coordinates: integer {"row":R,"col":C}, exactly keys row,col; floats/strings/arrays/missing/extra malformed.',
+    `- ${unsupportedPrefix}, unsupported shapes, missing required fields, malformed coordinates, or extra fields rejected as malformed, never legal.`,
   ];
 }
 
