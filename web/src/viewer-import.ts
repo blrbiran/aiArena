@@ -429,16 +429,33 @@ function validateDecision(
   return Object.freeze({ actorId, action, reason });
 }
 
+function fractionGcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const rest = x % y;
+    x = y;
+    y = rest;
+  }
+  return x === 0 ? 1 : x;
+}
+
 function validateStopFraction(
   value: unknown,
   path: string,
+  continuePastTarget: boolean,
 ): { readonly numerator: number; readonly denominator: number } {
   const record = expectRecord(value, "invalid_event", path);
   expectExactKeys(record, ["numerator", "denominator"], [], "invalid_event", path);
-  return {
-    numerator: expectInt(record.numerator, "invalid_event", `${path}.numerator`),
-    denominator: expectInt(record.denominator, "invalid_event", `${path}.denominator`, 1),
-  };
+  const numerator = expectInt(record.numerator, "invalid_event", `${path}.numerator`);
+  const denominator = expectInt(record.denominator, "invalid_event", `${path}.denominator`, 1);
+  if (fractionGcd(numerator, denominator) !== 1) {
+    reject("invalid_event", path);
+  }
+  if (!continuePastTarget && numerator > denominator) {
+    reject("invalid_event", path);
+  }
+  return { numerator, denominator };
 }
 
 function expectKnownPlayerId(
@@ -461,6 +478,7 @@ function validateEvent(
   boardSize: number,
   distinguishGrazes: boolean,
   ringEnabled: boolean,
+  continuePastTarget: boolean,
   path: string,
 ): GameEvent {
   const record = expectRecord(value, "invalid_event", path);
@@ -540,7 +558,11 @@ function validateEvent(
       validateCoord(cell, "invalid_event", `${path}.path[${index}]`, boardSize);
     });
     requireCoordField("stopCell");
-    validateStopFraction(record.stopFraction, `${path}.stopFraction`);
+    validateStopFraction(
+      record.stopFraction,
+      `${path}.stopFraction`,
+      continuePastTarget,
+    );
     const outcome = expectString(record.outcome, "invalid_event", `${path}.outcome`);
     if (outcome !== "hit" && outcome !== "miss" && outcome !== "blocked") {
       reject("invalid_event", `${path}.outcome`);
@@ -1236,6 +1258,8 @@ export function parseViewerExportText(
   const boardSize = rulesReference.boardSize;
   const distinguishGrazes = rulesEnableGraze(rulesReference);
   const ringEnabled = rulesReference.ring?.enabled === true;
+  const continuePastTarget =
+    rulesReference.damage.continuePastTarget === true;
   const playerIds = initialState.players.map((player) => player.id);
   const playerIdSet = new Set(playerIds);
   const teamById = new Map(
@@ -1293,6 +1317,7 @@ export function parseViewerExportText(
         boardSize,
         distinguishGrazes,
         ringEnabled,
+        continuePastTarget,
         `${path}.events[${eventIndex}]`,
       ),
     );

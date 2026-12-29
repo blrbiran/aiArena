@@ -120,6 +120,36 @@ test("geometry: board scales to fit the canvas and stays centered", () => {
   close(scaled.end.y, 5.1 * cellSize);
 });
 
+test("geometry: continuation shot fractions >1 preserve the exact endpoint beyond the aim target", () => {
+  const layout = deriveBoardLayout(19, 19, 19, 19, 0);
+  const geometry = deriveShotGeometry(
+    { row: 17, col: 8 },
+    { row: 14, col: 10 },
+    { numerator: 7, denominator: 6 },
+    layout,
+  );
+  close(geometry.fraction, 7 / 6, 1e-12);
+  close(geometry.start.x, 8.5);
+  close(geometry.start.y, 17.5);
+  close(geometry.target.x, 10.5);
+  close(geometry.target.y, 14.5);
+  close(
+    geometry.end.x,
+    geometry.start.x + (geometry.target.x - geometry.start.x) * (7 / 6),
+    1e-12,
+  );
+  close(
+    geometry.end.y,
+    geometry.start.y + (geometry.target.y - geometry.start.y) * (7 / 6),
+    1e-12,
+  );
+  // The aim target center remains the target; only the trace endpoint extends.
+  close(geometry.target.x, 10.5);
+  close(geometry.target.y, 14.5);
+  assert.ok(geometry.end.x > geometry.target.x);
+  assert.ok(geometry.end.y < geometry.target.y);
+});
+
 test("geometry: tank heading/rotation points from cell centers toward target", () => {
   close(deriveHeading({ row: 4, col: 4 }, { row: 4, col: 5 }), 0);
   close(deriveHeading({ row: 4, col: 4 }, { row: 5, col: 4 }), Math.PI / 2);

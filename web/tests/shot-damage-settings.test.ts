@@ -36,7 +36,7 @@ function legacyRulesInput(
   return legacy;
 }
 
-test("Web Settings defaults expose shared shot-damage fields while producing legacy new-match rules", () => {
+test("Web Settings defaults expose shared shot-damage fields while producing current through-aim new-match rules", () => {
   assert.equal(DEFAULT_WEB_SETTINGS.distanceFalloff, true);
   assert.equal(DEFAULT_WEB_SETTINGS.flatDamage, 40);
   assert.equal(DEFAULT_WEB_SETTINGS.distinguishGrazes, false);
@@ -53,7 +53,8 @@ test("Web Settings defaults expose shared shot-damage fields while producing leg
   });
 
   const config = buildGameConfig(DEFAULT_WEB_SETTINGS);
-  assert.deepEqual(damageKeys(config), ["range", "table"]);
+  assert.deepEqual(damageKeys(config), ["continuePastTarget", "range", "table"]);
+  assert.equal(rulesDamage(config).continuePastTarget, true);
   const expected = normalizeNewMatchRuleset(
     legacyRulesInput(DEFAULT_WEB_SETTINGS) as never,
   );
@@ -127,7 +128,8 @@ test("Web Settings maps each switch independently to effective rules and materia
       grazeDamageBps: 2500,
     }),
   );
-  assert.deepEqual(damageKeys(inactive), ["range", "table"]);
+  assert.deepEqual(damageKeys(inactive), ["continuePastTarget", "range", "table"]);
+  assert.equal(rulesDamage(inactive).continuePastTarget, true);
   assert.equal(hashCanonicalState(inactive.rules), baseHash);
 });
 

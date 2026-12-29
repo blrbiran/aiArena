@@ -194,12 +194,13 @@ test("round details show settled ring damage and ring elimination cause only whe
   assert.match(zh[0].result, /3/);
 });
 
-test("Web Settings defaults new games to ring-on and explicit ring off restores legacy no-ring rules/hash", () => {
+test("Web Settings defaults new games to ring-on/through-aim and explicit ring off keeps through-aim while explicit false restores old no-ring hash", () => {
   assert.equal(DEFAULT_WEB_SETTINGS.ring, true);
   const defaultInput = settingsToRulesInput(DEFAULT_WEB_SETTINGS);
   assert.deepEqual(defaultInput.ring, { enabled: true });
   const defaultConfig = buildGameConfig(DEFAULT_WEB_SETTINGS);
   assert.deepEqual(defaultConfig.rules.ring, DEFAULT_RING_CONFIG);
+  assert.equal(defaultConfig.rules.damage.continuePastTarget, true);
   assert.equal(
     hashCanonicalState(defaultConfig.rules),
     hashCanonicalState(normalizeNewMatchRuleset(defaultInput)),
@@ -210,6 +211,13 @@ test("Web Settings defaults new games to ring-on and explicit ring off restores 
   assert.deepEqual(offInput.ring, { enabled: false });
   const offConfig = buildGameConfig(offSettings);
   assert.equal("ring" in offConfig.rules, false);
+  assert.equal(offConfig.rules.damage.continuePastTarget, true);
+  const expectedOff = normalizeNewMatchRuleset(offInput);
+  assert.deepEqual(offConfig.rules, expectedOff);
+  assert.equal(
+    hashCanonicalState(offConfig.rules),
+    hashCanonicalState(expectedOff),
+  );
   const legacyInput = {
     ...(defaultInput as unknown as Record<string, unknown>),
   };
@@ -219,7 +227,20 @@ test("Web Settings defaults new games to ring-on and explicit ring off restores 
     rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
   } as never);
   assert.equal("ring" in legacyRules, false);
+  assert.equal("continuePastTarget" in legacyRules.damage, false);
+  const explicitOldOff = normalizeNewMatchRuleset({
+    ...offInput,
+    damage: {
+      ...(offInput.damage ?? {}),
+      continuePastTarget: false,
+    },
+  });
+  assert.equal("continuePastTarget" in explicitOldOff.damage, false);
   assert.equal(
+    hashCanonicalState(explicitOldOff),
+    hashCanonicalState(legacyRules),
+  );
+  assert.notEqual(
     hashCanonicalState(offConfig.rules),
     hashCanonicalState(legacyRules),
   );
