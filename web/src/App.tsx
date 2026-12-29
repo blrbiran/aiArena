@@ -11,9 +11,7 @@ import {
 } from "./BenchmarkPage.tsx";
 import {
   buildReplay,
-  deriveHeadingAnimationMs,
   deriveRoundDetails,
-  frameHasHeadingChange,
   type ArenaFrame,
   type ReplayModel,
   type ReplayRound,
@@ -22,6 +20,11 @@ import { drawArena } from "./arena-canvas.ts";
 import { syncCanvasBackingStore } from "./canvas-sizing.ts";
 import { buildMatchResults } from "./match-results.ts";
 import {
+  deriveTracerTimeline,
+  shouldAnimateReplayFrame,
+  tracerStateAt,
+} from "./replay-animation.ts";
+import {
   computeInternalScrollTop,
   defaultOpenRounds,
   toggleRoundDisclosure,
@@ -29,7 +32,6 @@ import {
 import {
   getBrowserStorage,
   localizeValidationError,
-  otherLanguage,
   persistLanguage,
   readStoredLanguage,
   resolveInitialLanguage,
@@ -91,25 +93,21 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-function easeOutCubic(t: number): number {
-  return 1 - Math.pow(1 - t, 3);
-}
-
 function ArenaCanvas({
   frame,
   label,
   animateHeadings,
-  rotationDurationMs,
+  roundIntervalMs,
 }: {
   readonly frame: ArenaFrame;
   readonly label: string;
   readonly animateHeadings: boolean;
-  readonly rotationDurationMs: number;
+  readonly roundIntervalMs: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const displayFrameRef = useRef<ArenaFrame>(frame);
-  const rotationDurationRef = useRef(rotationDurationMs);
-  rotationDurationRef.current = rotationDurationMs;
+  const roundIntervalRef = useRef(roundIntervalMs);
+  roundIntervalRef.current = roundIntervalMs;
   const rafRef = useRef<number | null>(null);
 
   const paintRef = useRef<(nextFrame: ArenaFrame) => void>(() => {});
@@ -189,19 +187,19 @@ function ArenaCanvas({
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-    const duration = rotationDurationRef.current;
+    const timeline = deriveTracerTimeline(roundIntervalRef.current);
     const shouldAnimate =
       animateHeadings &&
-      duration > 0 &&
+      timeline.totalMs > 0 &&
       !prefersReducedMotion() &&
-      frameHasHeadingChange(frame);
+      shouldAnimateReplayFrame(frame);
     if (!shouldAnimate) {
       displayFrameRef.current = frame;
       syncAndPaintRef.current();
       return;
     }
 
-    // Size the backing store once before the rotation; animation frames only
+    // Size the backing store once before the animation; animation frames only
     // repaint with drawArena and never resize/reset the canvas.
     const rect = canvas.getBoundingClientRect();
     const cssWidth = rect.width > 0 ? rect.width : canvas.clientWidth;
@@ -211,23 +209,28 @@ function ArenaCanvas({
 
     const startTime = performance.now();
     let disposed = false;
-    paintRef.current({ ...frame, rotationProgress: 0 });
+    const paintAtElapsed = (elapsed: number) => {
+      const state = tracerStateAt(timeline, elapsed);
+      paintRef.current({
+        ...frame,
+        rotationProgress: state.rotationProgress,
+        progress: state.progress,
+        shotOpacity: state.shotOpacity,
+      });
+    };
+    paintAtElapsed(0);
 
     const step = (now: number) => {
       if (disposed) {
         return;
       }
       const elapsed = Math.max(0, now - startTime);
-      const raw = duration <= 0 ? 1 : Math.min(1, elapsed / duration);
-      if (raw >= 1) {
+      if (elapsed >= timeline.totalMs) {
         rafRef.current = null;
         paintRef.current(frame);
         return;
       }
-      paintRef.current({
-        ...frame,
-        rotationProgress: easeOutCubic(raw),
-      });
+      paintAtElapsed(elapsed);
       rafRef.current = window.requestAnimationFrame(step);
     };
     rafRef.current = window.requestAnimationFrame(step);
@@ -482,7 +485,7 @@ function RoundDetailsPanel({
   const [openRounds, setOpenRounds] = useState<ReadonlySet<number>>(() =>
     defaultOpenRounds(cursor),
   );
-  const roundListRef = useRef<HTMLDivElement>(null);
+  const detailsPanelRef = useRef<HTMLElement>(null);
   const cardRefs = useRef(new Map<number, HTMLDetailsElement>());
   const lastScrolledRef = useRef<{
     replay: ReplayModel;
@@ -506,26 +509,26 @@ function RoundDetailsPanel({
     ) {
       return;
     }
-    const list = roundListRef.current;
+    const panel = detailsPanelRef.current;
     const card = cardRefs.current.get(cursor);
-    if (list === null || card === undefined) {
+    if (panel === null || card === undefined) {
       return;
     }
-    const listRect = list.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
     const cardRect = card.getBoundingClientRect();
     const nextScrollTop = computeInternalScrollTop(
       {
-        scrollTop: list.scrollTop,
-        clientHeight: list.clientHeight,
-        panelTop: listRect.top,
+        scrollTop: panel.scrollTop,
+        clientHeight: panel.clientHeight,
+        panelTop: panelRect.top,
       },
       {
         top: cardRect.top,
         height: cardRect.height,
       },
     );
-    if (nextScrollTop !== list.scrollTop) {
-      list.scrollTop = nextScrollTop;
+    if (nextScrollTop !== panel.scrollTop) {
+      panel.scrollTop = nextScrollTop;
     }
     lastScrolledRef.current = { replay, cursor };
   }, [cursor, replay, openRounds]);
@@ -561,7 +564,11 @@ function RoundDetailsPanel({
   }
 
   return (
-    <section className="details-panel" aria-label={tr("detailsAria")}>
+    <section
+      className="details-panel"
+      aria-label={tr("detailsAria")}
+      ref={detailsPanelRef}
+    >
       <MatchResultsPanel
         replay={replay}
         cursor={cursor}
@@ -579,7 +586,6 @@ function RoundDetailsPanel({
       ) : (
         <div
           className="round-list"
-          ref={roundListRef}
           tabIndex={0}
           aria-label={tr("detailsTitle")}
         >
@@ -978,8 +984,7 @@ export function App() {
     setDraft((current) => updateSettings(current, patch));
   };
 
-  const toggleLanguage = () => {
-    const next = otherLanguage(language);
+  const selectLanguage = (next: Language) => {
     setLanguage(next);
     persistLanguage(getBrowserStorage(), next);
   };
@@ -1087,8 +1092,6 @@ export function App() {
     : tr("boardAriaReady", {
         players: currentFrame.state.players.length,
       });
-  const rotationDurationMs = deriveHeadingAnimationMs(900 / speed);
-
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -1193,7 +1196,7 @@ export function App() {
               frame={currentFrame}
               label={boardLabel}
               animateHeadings={playing && page === "play"}
-              rotationDurationMs={rotationDurationMs}
+              roundIntervalMs={900 / speed}
             />
 
             <p className="terrain-note">
@@ -1309,14 +1312,29 @@ export function App() {
       <footer className="site-foot">
         <span>{tr("rendererNote")}</span>
         <span>{tr("deterministicNote")}</span>
-        <button
-          type="button"
-          className="language-switch"
-          onClick={toggleLanguage}
-          aria-label={tr("languageSwitchAria")}
+        <div
+          className="language-control"
+          role="group"
+          aria-label={tr("languageGroupAria")}
         >
-          {tr("languageSwitchLabel")}
-        </button>
+          <button
+            type="button"
+            className="language-option"
+            aria-pressed={language === "en"}
+            aria-label={tr("languageEnglishAria")}
+            onClick={() => selectLanguage("en")}
+          >EN</button>
+          <span className="language-divider" aria-hidden="true">
+            |
+          </span>
+          <button
+            type="button"
+            className="language-option"
+            aria-pressed={language === "zh-CN"}
+            aria-label={tr("languageChineseAria")}
+            onClick={() => selectLanguage("zh-CN")}
+          >ZH</button>
+        </div>
       </footer>
     </div>
   );
