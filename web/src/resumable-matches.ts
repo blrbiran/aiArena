@@ -1,3 +1,4 @@
+import type { Ruleset } from "../../src/types.ts";
 import type { MessageKey } from "./i18n.ts";
 import {
   parseResumableScorecard,
@@ -14,6 +15,7 @@ import {
 } from "./resume-readonly.ts";
 
 export const RESUMABLE_MATCHES_ENDPOINT = "/api/matches";
+export const PRACTICE_ENDPOINT = "/api/practice";
 export const RESUMABLE_MATCH_REQUEST_HEADER = "X-AI-Arena-Request";
 export const RESUMABLE_MATCH_REQUEST_VALUE = "1";
 
@@ -449,6 +451,50 @@ export async function getResumableMatch(
     `${RESUMABLE_MATCHES_ENDPOINT}/${encodeURIComponent(matchId)}`,
     { method: "GET" },
   );
+  return parseMatchEnvelope(payload);
+}
+
+export interface PracticeStartConfig {
+  readonly seed: number;
+  readonly playerCount: number;
+  readonly rules: Ruleset;
+}
+
+/**
+ * Start the bounded server-backed offline practice route. Only the three
+ * public fields derived from the current settings draft are serialized;
+ * arbitrary extra properties on the caller object are never sent.
+ */
+export async function startPracticeMatch(
+  config: PracticeStartConfig,
+  fetcher?: ResumableMatchesFetcher,
+): Promise<ResumableMatchSummary> {
+  if (
+    !isPlainObject(config) ||
+    typeof config.seed !== "number" ||
+    !Number.isSafeInteger(config.seed) ||
+    config.seed < 0 ||
+    config.seed > 0xffffffff ||
+    typeof config.playerCount !== "number" ||
+    !Number.isInteger(config.playerCount) ||
+    config.playerCount < 2 ||
+    config.playerCount > 4 ||
+    !isPlainObject(config.rules)
+  ) {
+    throw new ResumableMatchesClientError(
+      "invalid_request",
+      "Invalid public practice settings",
+    );
+  }
+  const payload = await requestJson(fetcher, PRACTICE_ENDPOINT, {
+    method: "POST",
+    headers: postHeaders(),
+    body: JSON.stringify({
+      seed: config.seed,
+      playerCount: config.playerCount,
+      rules: config.rules,
+    }),
+  });
   return parseMatchEnvelope(payload);
 }
 

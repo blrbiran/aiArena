@@ -109,7 +109,14 @@ export function ViewerReplayStatusPanel({
     >
       <div className="viewer-import-head">
         <div>
-          <p className="eyebrow">{t(language, "viewerImportEyebrow")}</p>
+          <p className="eyebrow">
+            {t(
+              language,
+              savedMatch
+                ? "viewerImportSavedMatchEyebrow"
+                : "viewerImportEyebrow",
+            )}
+          </p>
           <h2 id={titleId}>
             {t(
               language,

@@ -48,7 +48,7 @@ export const NAVIGATION_MESSAGES: Readonly<
     practiceStart: "Start offline practice",
     practiceSettings: "Practice settings",
     practiceLocalNote:
-      "Runs only the built-in local script simulation; the Players & providers draft is not used here.",
+      "Runs the built-in local script simulation and saves to local History automatically; no provider, network, or model call is used.",
     historyPageEyebrow: "Saved matches",
     historyPageTitle: "History",
     historyPageLede:
@@ -90,7 +90,7 @@ export const NAVIGATION_MESSAGES: Readonly<
     practiceStart: "开始离线练习",
     practiceSettings: "练习设置",
     practiceLocalNote:
-      "仅运行内置本地脚本模拟；此处不使用「玩家与服务商」草稿。",
+      "仅运行内置本地脚本模拟并自动保存到本地历史；不调用模型提供商或网络。",
     historyPageEyebrow: "已保存对局",
     historyPageTitle: "历史",
     historyPageLede:

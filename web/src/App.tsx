@@ -2,7 +2,6 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { createInitialState } from "../../src/board.ts";
 import type { ConfigIssue, PlayerConfig } from "../../src/player-config.ts";
-import { simulate } from "../../src/simulate.ts";
 import {
   BenchmarkPage,
   createBenchmarkUiState,
@@ -69,6 +68,8 @@ import { ResumableMatchesPanel } from "./ResumableMatchesPanel.tsx";
 import {
   ResumableMatchesClientError,
   fetchResumableMatchExportText,
+  resumableMatchesErrorMessageKey,
+  startPracticeMatch,
 } from "./resumable-matches.ts";
 import { postMoveShotsCueText } from "./post-move-shots-cue.ts";
 import {
@@ -82,6 +83,7 @@ import {
   createViewerImportSession,
   exitImportedPlayback,
   shouldInvalidateViewerImportOnNavigation,
+  viewerImportErrorMessage,
   type ActivePlaybackState,
   type ImportedViewerMatch,
   type ViewerImportSession,
@@ -94,7 +96,13 @@ type NewMatchMode = "offline" | "approved";
 
 type ReplayIngestSource =
   | Readonly<{ kind: "file"; file: File; size: number }>
-  | Readonly<{ kind: "watch"; matchId: string; size: null }>;
+  | Readonly<{
+      kind: "watch";
+      matchId: string;
+      size: null;
+      origin?: "history" | "practice";
+      navigationGeneration?: number;
+    }>;
 type ReplayIngestError = ViewerImportError | ResumableMatchesClientError;
 
 type Translate = (
@@ -1092,6 +1100,12 @@ export function App() {
   const [replayHeadingFocusToken, setReplayHeadingFocusToken] = useState(0);
   const replayHeadingRef = useRef<HTMLHeadingElement>(null);
   const [newMatchMode, setNewMatchMode] = useState<NewMatchMode>("offline");
+  const [practiceBusy, setPracticeBusy] = useState(false);
+  const [practiceError, setPracticeError] = useState<ReplayIngestError | null>(
+    null,
+  );
+  const practiceStartGuardRef = useRef(false);
+  const navigationGenerationRef = useRef(0);
   const playbackRef = useRef<ActivePlaybackState>({
     replay: null,
     imported: null,
@@ -1130,8 +1144,18 @@ export function App() {
           : new ViewerImportError("file_read_failed", "$");
       },
       onSuccess: (imported, state, source) => {
+        if (
+          source.kind === "watch" &&
+          source.navigationGeneration !== undefined &&
+          source.navigationGeneration !== navigationGenerationRef.current
+        ) {
+          return;
+        }
         setWatchReplayBusyId(null);
         setWatchReplayError(null);
+        if (source.kind === "watch" && source.origin === "practice") {
+          setPracticeError(null);
+        }
         setImportedMatch(imported);
         setReplayLoadSource(source.kind === "watch" ? "saved-match" : "file");
         setReplay(state.replay);
@@ -1147,8 +1171,22 @@ export function App() {
         }
       },
       onError: (importError, source) => {
+        if (
+          source.kind === "watch" &&
+          source.navigationGeneration !== undefined &&
+          source.navigationGeneration !== navigationGenerationRef.current
+        ) {
+          return;
+        }
         setWatchReplayBusyId(null);
         if (source.kind === "watch") {
+          if (source.origin === "practice") {
+            setPracticeError(importError);
+            setError(null);
+            setPlaying(false);
+            setPage("play");
+            return;
+          }
           setWatchReplayError(importError);
           return;
         }
@@ -1205,33 +1243,67 @@ export function App() {
     heading.scrollIntoView({ block: "start", behavior: "auto" });
   }, [replayHeadingFocusToken]);
 
-  const startMatch = () => {
+  const startMatch = async () => {
+    if (practiceStartGuardRef.current) {
+      return;
+    }
+    practiceStartGuardRef.current = true;
+    setPracticeBusy(true);
+    const startNavigationGeneration = navigationGenerationRef.current;
     viewerImportSessionRef.current?.invalidate();
     setWatchReplayBusyId(null);
     setWatchReplayError(null);
     setReplayLoadSource(null);
+    setPracticeError(null);
     try {
       const config = buildGameConfig(draft);
-      const result = simulate(config.seed, config.playerCount, config.rules);
-      setReplay(buildReplay(result));
+      const started = await startPracticeMatch(config);
+      if (navigationGenerationRef.current !== startNavigationGeneration) {
+        return;
+      }
+      setError(null);
       setImportedMatch(null);
       setViewerImportError(null);
-      setCursor(0);
-      setPlaying(true);
-      setError(null);
-      setPage("play");
+      setWatchReplayBusyId(started.id);
+      viewerImportSessionRef.current?.select({
+        kind: "watch",
+        matchId: started.id,
+        size: null,
+        origin: "practice",
+        navigationGeneration: startNavigationGeneration,
+      });
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      if (navigationGenerationRef.current !== startNavigationGeneration) {
+        return;
+      }
+      setWatchReplayBusyId(null);
+      if (
+        caught instanceof ResumableMatchesClientError ||
+        caught instanceof ViewerImportError
+      ) {
+        setPracticeError(caught);
+        setError(null);
+      } else {
+        setPracticeError(null);
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
       setPlaying(false);
       setPage("play");
+    } finally {
+      practiceStartGuardRef.current = false;
+      setPracticeBusy(false);
     }
   };
 
   const navigateToPage = (nextPage: AppPage) => {
+    if (nextPage !== page) {
+      navigationGenerationRef.current += 1;
+    }
     setWatchReplayBusyId(null);
     setWatchReplayError(null);
     if (
       shouldInvalidateViewerImportOnNavigation(page, nextPage) ||
+      (page === "new" && nextPage !== "new") ||
       (page === "history" && nextPage !== "history")
     ) {
       viewerImportSessionRef.current?.invalidate();
@@ -1346,6 +1418,8 @@ export function App() {
       kind: "watch",
       matchId,
       size: null,
+      origin: "history",
+      navigationGeneration: navigationGenerationRef.current,
     });
   };
 
@@ -1580,8 +1654,10 @@ export function App() {
                   className="btn btn-start landing-primary-action"
                   data-action="start-offline-practice"
                   onClick={startMatch}
+                  disabled={practiceBusy || watchReplayBusyId !== null}
+                  aria-busy={practiceBusy ? true : undefined}
                 >
-                  {navText.practiceStart}
+                  {practiceBusy ? tr("resumableBusy") : navText.practiceStart}
                 </button>
                 <button
                   type="button"
@@ -1687,8 +1763,10 @@ export function App() {
                   className="btn btn-start"
                   data-action="start-offline-practice"
                   onClick={startMatch}
+                  disabled={practiceBusy || watchReplayBusyId !== null}
+                  aria-busy={practiceBusy ? true : undefined}
                 >
-                  {navText.practiceStart}
+                  {practiceBusy ? tr("resumableBusy") : navText.practiceStart}
                 </button>
                 <button
                   type="button"
@@ -1845,6 +1923,17 @@ export function App() {
               <p className="error-banner" role="alert">
                 {tr("startError", {
                   message: localizeValidationError(error, language),
+                })}
+              </p>
+            )}
+
+            {practiceError === null ? null : (
+              <p className="error-banner" role="alert" data-practice-error>
+                {tr("startError", {
+                  message:
+                    practiceError instanceof ViewerImportError
+                      ? viewerImportErrorMessage(practiceError, language)
+                      : t(language, resumableMatchesErrorMessageKey(practiceError)),
                 })}
               </p>
             )}

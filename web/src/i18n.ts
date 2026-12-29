@@ -26,7 +26,7 @@ const EN_MESSAGES = {
   stageHint:
     "Press Start to run the real offline simulation, then replay each settled round on the board.",
   startLocalOnlyNote:
-    "Start runs only the built-in local script simulation; the Players & providers draft is not used by Start and no provider is called.",
+    "Start runs the built-in local script simulation, saves the completed match to local History automatically, and makes no provider or model call; the Players & providers draft is not used.",
   startError: "Could not start match: {message}",
   matchComplete: "Match complete · Ranking: {ranking}",
   boardAriaReplay:
@@ -161,6 +161,7 @@ const EN_MESSAGES = {
   resultsTeamTitle: "Team ranking",
   resultsTeamNote: "Final team ranking from the imported replay.",
   viewerImportEyebrow: "Saved CLI match",
+  viewerImportSavedMatchEyebrow: "Saved local match",
   viewerImportTitle: "Import saved CLI match",
   viewerImportHint:
     "Select a local viewer JSON export (ai-arena-viewer-export/1, max 4 MiB, up to 1000 rounds). It is read locally only.",
@@ -412,7 +413,7 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   round: "回合",
   stageHint: "点击开始运行真实的离线模拟，然后可在棋盘上逐回合回放已结算的结果。",
   startLocalOnlyNote:
-    "「开始」只运行内置的本地脚本模拟；不会使用「玩家与提供商」草稿，也不会调用任何模型提供商。",
+    "「开始」只运行内置的本地脚本模拟，并自动将已完成对局保存到本地历史；不会使用「玩家与提供商」草稿，也不会调用任何模型提供商。",
   startError: "无法开始对局：{message}",
   matchComplete: "对局结束 · 排名：{ranking}",
   boardAriaReplay: "竞技场棋盘：回放第 {round}/{total} 回合，{players} 辆坦克",
@@ -535,6 +536,7 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   resultsTeamTitle: "队伍排名",
   resultsTeamNote: "来自导入回放的最终队伍排名。",
   viewerImportEyebrow: "已保存的 CLI 对局",
+  viewerImportSavedMatchEyebrow: "本地已保存对局",
   viewerImportTitle: "导入已保存的 CLI 对局",
   viewerImportHint:
     "选择本地观战 JSON 导出文件（ai-arena-viewer-export/1，上限 4 MiB、1000 回合），仅在本地读取。",
