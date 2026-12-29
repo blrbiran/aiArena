@@ -44,8 +44,9 @@ export function isDateParseCompatibleSerializedDate(
 }
 
 /**
- * Project a legacy readable timestamp to strict public UTC form when it is
- * bounded to the supported serialized range; otherwise omit (UI unknown).
+ * Project legacy ISO timestamps with an explicit zone to strict public UTC.
+ * Ambiguous or overflowed dates stay readable in the store but have no public
+ * timestamp (History shows Unknown).
  */
 export function normalizePublicSerializedDate(
   value: unknown,
@@ -53,10 +54,21 @@ export function normalizePublicSerializedDate(
   if (isStrictSerializedDate(value)) {
     return value;
   }
-  if (!isDateParseCompatibleSerializedDate(value)) {
+  if (typeof value !== "string") {
     return undefined;
   }
-  const ms = Date.parse(value);
+  const parts = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (parts === null) {
+    return undefined;
+  }
+  const [, wallClock, subsecond = "0", zone] = parts;
+  const localIso = `${wallClock}.${subsecond.padEnd(3, "0")}`;
+  // Parsing the local calendar as a UTC-shaped string detects rollover before
+  // applying the explicit offset. The real instant is still parsed with zone.
+  if (parsedSerializedDateMs(`${localIso}Z`) === null) {
+    return undefined;
+  }
+  const ms = Date.parse(`${localIso}${zone}`);
   if (
     !Number.isSafeInteger(ms) ||
     ms < SERIALIZED_DATE_MIN_MS ||

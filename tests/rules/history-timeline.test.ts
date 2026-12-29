@@ -319,6 +319,13 @@ test("previously readable legacy manifest ISO dates without millis or with offse
     const noMillis = makeJob("2026-02-03T04:05:06Z");
     const withOffset = makeJob("2026-02-03T04:05:06+02:00");
     const outOfPublicBounds = makeJob("1900-01-01T00:00:00.000Z");
+    const unknown = [
+      outOfPublicBounds,
+      makeJob("2026-02-03T04:05:06"),
+      makeJob("2026-02-03"),
+      makeJob("2026-02-30T04:05:06Z"),
+      makeJob("2026-02-03T24:00:00+02:00"),
+    ];
 
     const service = createCanonicalWebMatchJobsService({ storeDir });
     const listed = await service.listJobs();
@@ -331,13 +338,15 @@ test("previously readable legacy manifest ISO dates without millis or with offse
       byId.get(withOffset.id)?.createdAt,
       "2026-02-03T02:05:06.000Z",
     );
-    assert.equal("createdAt" in (byId.get(outOfPublicBounds.id) ?? {}), false);
+    for (const entry of unknown) {
+      assert.equal("createdAt" in (byId.get(entry.id) ?? {}), false);
+    }
     assert.equal(byId.get(noMillis.id)?.source, "script");
     assert.equal(byId.get(withOffset.id)?.source, "script");
     assert.equal(byId.get(outOfPublicBounds.id)?.source, "script");
 
     // Historical manifest bytes remain untouched; public projection is strict.
-    for (const entry of [noMillis, withOffset, outOfPublicBounds]) {
+    for (const entry of [noMillis, withOffset, ...unknown]) {
       assert.equal(readFileSync(entry.mPath, "utf8"), entry.manifestText);
       assert.equal(
         isStrictSerializedDate(JSON.parse(entry.manifestText).createdAt),
@@ -375,7 +384,9 @@ test("previously readable legacy manifest ISO dates without millis or with offse
         publicById.get(withOffset.id)?.createdAt,
         "2026-02-03T02:05:06.000Z",
       );
-      assert.equal("createdAt" in (publicById.get(outOfPublicBounds.id) ?? {}), false);
+      for (const entry of unknown) {
+        assert.equal("createdAt" in (publicById.get(entry.id) ?? {}), false);
+      }
     } finally {
       await server.close();
     }
