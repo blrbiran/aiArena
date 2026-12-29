@@ -21,6 +21,8 @@ const TOP_LEVEL_KEYS = [
   "energy",
   "ammo",
   "damage",
+  "shield",
+  "ultimate",
   "damageTable",
   "movement",
   "illegal",
@@ -123,6 +125,19 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     "range",
     "table",
     "collisionDamageHp",
+  ]);
+  const hasShield = rawPatch.shield !== undefined;
+  const shield = readSection(rawPatch.shield, "shield", [
+    "energyCost",
+    "cooldownRounds",
+    "absorptionPool",
+  ]);
+  const hasUltimate = rawPatch.ultimate !== undefined;
+  const ultimate = readSection(rawPatch.ultimate, "ultimate", [
+    "energyCost",
+    "cooldownRounds",
+    "damage",
+    "radius",
   ]);
   const movement = readSection(rawPatch.movement, "movement", [
     "collisionDamageHp",
@@ -368,6 +383,42 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     1,
   );
 
+  const shieldEnergyCost = readInteger(
+    shield.energyCost ?? 0,
+    "shield.energyCost",
+    0,
+  );
+  const shieldCooldownRounds = readInteger(
+    shield.cooldownRounds ?? 2,
+    "shield.cooldownRounds",
+    0,
+  );
+  const shieldAbsorptionPool = readInteger(
+    shield.absorptionPool ?? 30,
+    "shield.absorptionPool",
+    0,
+  );
+  const ultimateEnergyCost = readInteger(
+    ultimate.energyCost ?? 2,
+    "ultimate.energyCost",
+    0,
+  );
+  const ultimateCooldownRounds = readInteger(
+    ultimate.cooldownRounds ?? 0,
+    "ultimate.cooldownRounds",
+    0,
+  );
+  const ultimateDamage = readInteger(
+    ultimate.damage ?? 35,
+    "ultimate.damage",
+    0,
+  );
+  const ultimateRadius = readInteger(
+    ultimate.radius ?? 1,
+    "ultimate.radius",
+    0,
+  );
+
   const playersResult: Ruleset["players"] = Object.freeze(
     teams === undefined
       ? { min: minPlayers, max: maxPlayers }
@@ -403,6 +454,25 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
       range: damageRange,
       table: Object.freeze([...damageTable]),
     }),
+    ...(hasShield
+      ? {
+          shield: Object.freeze({
+            energyCost: shieldEnergyCost,
+            cooldownRounds: shieldCooldownRounds,
+            absorptionPool: shieldAbsorptionPool,
+          }),
+        }
+      : {}),
+    ...(hasUltimate
+      ? {
+          ultimate: Object.freeze({
+            energyCost: ultimateEnergyCost,
+            cooldownRounds: ultimateCooldownRounds,
+            damage: ultimateDamage,
+            radius: ultimateRadius,
+          }),
+        }
+      : {}),
     movement: Object.freeze({ collisionDamageHp }),
     illegal: Object.freeze({ penaltyHp, minHp }),
     maxRounds,
@@ -410,4 +480,20 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
   return Object.freeze(result);
 }
 
+/** Legacy effective ruleset retained byte-compatibly for v1/v2 replay. */
 export const DEFAULT_RULESET: Ruleset = normalizeRuleset();
+
+/**
+ * Explicit opt-in preset enabling the v0.2 shield and ultimate abilities with
+ * their signed defaults. Kept separate from normalizeRuleset() so legacy
+ * effective rules, rules hashes and saved FFA logs stay unchanged.
+ */
+export function normalizeAbilitiesRuleset(
+  patch: RulesetInput = {},
+): Ruleset {
+  return normalizeRuleset({
+    ...patch,
+    shield: patch.shield ?? {},
+    ultimate: patch.ultimate ?? {},
+  });
+}
