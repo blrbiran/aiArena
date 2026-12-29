@@ -21,6 +21,7 @@ import type {
 } from "./openai-chat-driver.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
 import type { Action } from "./types.ts";
+import type { TransportObserver } from "./transport-observation.ts";
 
 /**
  * Small bridge between the accepted OpenAI Chat one-decision driver and the
@@ -44,6 +45,12 @@ export interface OpenAiChatDriverBridgeDeps {
   readonly resolveCredential: CredentialResolver;
 }
 
+export interface OpenAiChatDriverBridgeTransportOptions {
+  readonly observer: TransportObserver;
+  /** 1-based attempt base; defaults to 1. */
+  readonly attemptBase?: number;
+}
+
 export interface OpenAiChatDriverBridgeOptions {
   readonly config: PlayerConfig;
   readonly deps: OpenAiChatDriverBridgeDeps;
@@ -51,6 +58,8 @@ export interface OpenAiChatDriverBridgeOptions {
   readonly maxResponseBytes: number;
   /** Optional same-run abort signal forwarded to each driver attempt. */
   readonly signal?: AbortSignal;
+  /** Optional diagnostic-only transport observer; never authoritative. */
+  readonly transport?: OpenAiChatDriverBridgeTransportOptions;
 }
 
 export type DriverBridgeFailureCode =
@@ -280,6 +289,38 @@ function chatMessagesForAttempt(
   ]);
 }
 
+function resolveBridgeTransport(
+  value: unknown,
+): { readonly observer: TransportObserver; readonly attemptBase: number } | undefined {
+  try {
+    if (typeof value !== "object" || value === null) {
+      return undefined;
+    }
+    const record = value as Record<string, unknown>;
+    const observer = record.observer;
+    if (
+      typeof observer !== "object" ||
+      observer === null ||
+      typeof (observer as { beginAttempt?: unknown }).beginAttempt !== "function"
+    ) {
+      return undefined;
+    }
+    const rawBase = record.attemptBase;
+    const attemptBase = rawBase === undefined ? 1 : rawBase;
+    if (
+      typeof attemptBase !== "number" ||
+      !Number.isSafeInteger(attemptBase) ||
+      attemptBase < 1 ||
+      attemptBase > MAX_ATTEMPTS_BOUND
+    ) {
+      return undefined;
+    }
+    return { observer: observer as TransportObserver, attemptBase };
+  } catch {
+    return undefined;
+  }
+}
+
 function validateBridgeOptions(
   options: OpenAiChatDriverBridgeOptions,
 ): {
@@ -289,6 +330,9 @@ function validateBridgeOptions(
   readonly maxAttempts: number;
   readonly maxResponseBytes: number;
   readonly signal: AbortSignal | undefined;
+  readonly transport:
+    | { readonly observer: TransportObserver; readonly attemptBase: number }
+    | undefined;
 } {
   if (typeof options !== "object" || options === null) {
     throw new TypeError("bridge options must be provided");
@@ -338,6 +382,7 @@ function validateBridgeOptions(
     maxAttempts: options.maxAttempts,
     maxResponseBytes: options.maxResponseBytes,
     signal: options.signal,
+    transport: resolveBridgeTransport(options.transport),
   };
 }
 
@@ -405,6 +450,31 @@ export function createOpenAiChatDriverBridge(
 
     const startedAt = Date.now();
     let previousFailure: DriverBridgeFailureCode | null = null;
+    const actorMatch =
+      typeof request.actorId === "string"
+        ? /^p([1-9][0-9]{0,3})$/.exec(request.actorId)
+        : null;
+    const transportSeat = actorMatch === null ? null : Number(actorMatch[1]);
+    const transportRound =
+      typeof request.round === "number" &&
+      Number.isSafeInteger(request.round) &&
+      request.round >= 0 &&
+      request.round <= 999
+        ? request.round + 1
+        : null;
+    const transportBase =
+      resolved.transport !== undefined &&
+      transportSeat !== null &&
+      transportSeat >= 1 &&
+      transportSeat <= 4 &&
+      transportRound !== null
+        ? {
+            observer: resolved.transport.observer,
+            attemptBase: resolved.transport.attemptBase,
+            round: transportRound,
+            seat: transportSeat,
+          }
+        : null;
 
     for (let attempt = 1; attempt <= resolved.maxAttempts; attempt += 1) {
       const remainingMs = request.deadlineMs - (Date.now() - startedAt);
@@ -425,6 +495,16 @@ export function createOpenAiChatDriverBridge(
           ...(resolved.signal === undefined
             ? {}
             : { signal: resolved.signal }),
+          ...(transportBase === null
+            ? {}
+            : {
+                transport: {
+                  observer: transportBase.observer,
+                  round: transportBase.round,
+                  seat: transportBase.seat,
+                  attempt: transportBase.attemptBase + attempt - 1,
+                },
+              }),
         },
         { fetch: resolved.fetchImpl },
       );

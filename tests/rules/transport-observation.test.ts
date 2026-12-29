@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createOpenAiChatDriver } from "../../src/openai-chat-driver.ts";
+import {
+  TRANSPORT_DIAGNOSTICS_SCHEMA,
+  createTransportDiagnosticsRecorder,
+  type TransportObserver,
+} from "../../src/transport-observation.ts";
+
+test("transport recorder emits bounded disjoint marks and ignores duplicate or late events", () => {
+  let now = 100;
+  const recorder = createTransportDiagnosticsRecorder({
+    now: () => now,
+    maxAttempts: 3,
+  });
+
+  const first = recorder.beginAttempt({ round: 1, seat: 1, attempt: 1 });
+  assert.ok(first !== null);
+  // Events before send or out of order are not observed.
+  first.markHeaders(200);
+  first.markBodyComplete();
+  now = 101;
+  first.markSend();
+  now = 102;
+  first.markSend();
+  now = 110;
+  first.markHeaders(200);
+  now = 111;
+  first.markHeaders(500);
+  now = 120;
+  first.markBodyComplete();
+  now = 121;
+  first.markBodyComplete();
+  now = 130;
+  first.markTerminal("response", 200);
+  now = 131;
+  first.markHeaders(500);
+  first.markBodyComplete();
+  first.markTerminal("timeout", null);
+
+  const second = recorder.beginAttempt({ round: 1, seat: 2, attempt: 1 });
+  assert.ok(second !== null);
+  now = 200;
+  second.markSend();
+  now = 250;
+  second.markHeaders(200);
+  now = 300;
+  second.markTerminal("timeout", 200);
+
+  const third = recorder.beginAttempt({ round: 1, seat: 3, attempt: 1 });
+  assert.ok(third !== null);
+  now = 400;
+  third.markSend();
+  now = 410;
+  third.markHeaders(503);
+  now = 420;
+  third.markTerminal("http_error", 503);
+
+  const document = recorder.document();
+  assert.equal(document.schema, TRANSPORT_DIAGNOSTICS_SCHEMA);
+  assert.equal(document.authority, "diagnostic-only");
+  assert.equal(document.truncated, false);
+  assert.equal(document.attempts.length, 3);
+  const [a, b, c] = document.attempts;
+  assert.deepEqual(a, {
+    round: 1,
+    seat: 1,
+    attempt: 1,
+    marks: {
+      send: { elapsedMs: 0 },
+      headers: { elapsedMs: 9, status: 200 },
+      body: { elapsedMs: 19 },
+      terminal: { elapsedMs: 29, outcome: "response", status: 200 },
+    },
+  });
+  assert.deepEqual(b.marks, {
+    send: { elapsedMs: 0 },
+    headers: { elapsedMs: 50, status: 200 },
+    body: null,
+    terminal: { elapsedMs: 100, outcome: "timeout", status: 200 },
+  });
+  assert.deepEqual(c.marks, {
+    send: { elapsedMs: 0 },
+    headers: { elapsedMs: 10, status: 503 },
+    body: null,
+    terminal: { elapsedMs: 20, outcome: "http_error", status: 503 },
+  });
+
+  // Every mark key is explicitly present with known null when unobserved.
+  for (const record of document.attempts) {
+    assert.deepEqual(
+      Object.keys(record.marks).sort(),
+      ["body", "headers", "send", "terminal"],
+    );
+    for (const mark of Object.values(record.marks)) {
+      if (mark !== null) {
+        assert.equal(Object.isFrozen(mark), true);
+      }
+    }
+  }
+
+  // Invalid contexts and attempts beyond the bound are ignored safely.
+  assert.equal(
+    recorder.beginAttempt({ round: 0, seat: 1, attempt: 1 }),
+    null,
+  );
+  assert.equal(
+    recorder.beginAttempt({ round: 1, seat: 5, attempt: 1 }),
+    null,
+  );
+  assert.equal(
+    recorder.beginAttempt({ round: 1, seat: 1, attempt: 9 }),
+    null,
+  );
+  const overflow = recorder.beginAttempt({ round: 2, seat: 1, attempt: 1 });
+  assert.ok(overflow !== null);
+  overflow.markSend();
+  overflow.markTerminal("network_error", null);
+  const bounded = recorder.document();
+  assert.equal(bounded.attempts.length, 3);
+  assert.equal(bounded.truncated, true);
+}); 
+
+test("faulty transport observers cannot alter driver settlement or add requests", async () => {
+  const replyBody = JSON.stringify({
+    id: "chatcmpl-observer-fault",
+    object: "chat.completion",
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          content: JSON.stringify({ type: "wait", reason: "observer fault fixture" }),
+        },
+        finish_reason: "stop",
+      },
+    ],
+  });
+  const runWithObserver = async (
+    observer: TransportObserver,
+  ): Promise<{ readonly calls: number; readonly status: string }> => {
+    let calls = 0;
+    const driver = createOpenAiChatDriver(
+      {
+        role: {
+          endpoint: "http://127.0.0.1:1/v1",
+          model: "fixture-model",
+        },
+        maxAttempts: 1,
+        timeoutMs: 1000,
+        transport: { observer, round: 1, seat: 1, attempt: 1 },
+      },
+      {
+        fetch: async () => {
+          calls += 1;
+          return new Response(replyBody, {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      },
+    );
+    const result = await driver.decide([
+      { role: "user", content: "fixture prompt" },
+    ]);
+    return { calls, status: result.status };
+  };
+
+  const throwOnBegin: TransportObserver = {
+    beginAttempt() {
+      throw new Error("observer begin failure");
+    },
+  };
+  const first = await runWithObserver(throwOnBegin);
+  assert.deepEqual(first, { calls: 1, status: "ok" });
+
+  const throwingHandle = {
+    markSend() {
+      throw new Error("send failure");
+    },
+    markHeaders() {
+      throw new Error("headers failure");
+    },
+    markBodyComplete() {
+      throw new Error("body failure");
+    },
+    markTerminal() {
+      throw new Error("terminal failure");
+    },
+  };
+  const throwOnMarks: TransportObserver = {
+    beginAttempt() {
+      return throwingHandle;
+    },
+  };
+  const second = await runWithObserver(throwOnMarks);
+  assert.deepEqual(second, { calls: 1, status: "ok" });
+});
