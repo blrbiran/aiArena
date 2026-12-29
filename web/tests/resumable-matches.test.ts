@@ -415,7 +415,18 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.ok(!clientSource.includes("https://"));
   assert.ok(!clientSource.includes("baseUrl"));
   assert.ok(!clientSource.includes("apiKey"));
-  assert.match(panelSource, /listResumableMatches\(fetcher\)/);
+  assert.match(panelSource, /createResumableMatchesReadController/);
+  assert.ok(!panelSource.includes("listResumableMatches"));
+  assert.ok(!panelSource.includes("setInterval"));
+  assert.match(
+    clientSource,
+    /listResumableMatches\(fetcher, aborter\.signal\)/,
+  );
+  assert.match(
+    clientSource,
+    /getResumableMatch\(id, fetcher, aborter\.signal\)/,
+  );
+  assert.match(clientSource, /activeResumableMatchIds\(matches\)/);
   assert.match(panelSource, /resumeResumableMatch\(match\.id, fetcher\)/);
   assert.match(panelSource, /pauseResumableMatch\(match\.id, fetcher\)/);
   assert.match(panelSource, /ResumableBudgetSummary/);
@@ -432,8 +443,10 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.match(rowSource, /resumableRecoveryAttempts/);
   assert.match(panelSource, /resumableRecoveryNote/);
 
-  const firstEffect = panelSource.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[fetcher\]\);/)?.[0] ?? "";
-  assert.ok(firstEffect.includes("listResumableMatches(fetcher)"));
+  const firstEffect = panelSource.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[fetcher, refreshIntervalMs, pollMatches\]\);/)?.[0] ?? "";
+  assert.ok(firstEffect.includes("createResumableMatchesReadController"));
+  assert.ok(firstEffect.includes("controller.start()"));
+  assert.ok(firstEffect.includes("controller.dispose()"));
   assert.ok(!firstEffect.includes("startResumableMatch"));
   assert.ok(!firstEffect.includes("pauseResumableMatch"));
   assert.ok(!firstEffect.includes("resumeResumableMatch"));

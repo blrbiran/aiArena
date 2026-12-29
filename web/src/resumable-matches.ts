@@ -459,9 +459,11 @@ function postHeaders(): Record<string, string> {
 
 export async function listResumableMatches(
   fetcher?: ResumableMatchesFetcher,
+  signal?: AbortSignal,
 ): Promise<ResumableMatchesList> {
   const payload = await requestJson(fetcher, RESUMABLE_MATCHES_ENDPOINT, {
     method: "GET",
+    ...(signal === undefined ? {} : { signal }),
   });
   return parseResumableMatchesList(payload);
 }
@@ -469,6 +471,7 @@ export async function listResumableMatches(
 export async function getResumableMatch(
   matchId: string,
   fetcher?: ResumableMatchesFetcher,
+  signal?: AbortSignal,
 ): Promise<ResumableMatchSummary> {
   if (!isValidMatchId(matchId)) {
     throw new ResumableMatchesClientError(
@@ -479,7 +482,10 @@ export async function getResumableMatch(
   const payload = await requestJson(
     fetcher,
     `${RESUMABLE_MATCHES_ENDPOINT}/${encodeURIComponent(matchId)}`,
-    { method: "GET" },
+    {
+      method: "GET",
+      ...(signal === undefined ? {} : { signal }),
+    },
   );
   return parseMatchEnvelope(payload);
 }
@@ -823,12 +829,402 @@ export function resumableMatchesErrorMessageKey(
   }
 }
 
+export function isResumableMatchActive(
+  match: ResumableMatchSummary,
+): boolean {
+  return (
+    match.phase === "in_progress" ||
+    (match.phase === "paused" && !match.canResume)
+  );
+}
+
 export function shouldRefreshResumableMatches(
   matches: readonly ResumableMatchSummary[],
 ): boolean {
-  return matches.some(
-    (match) =>
-      match.phase === "in_progress" ||
-      (match.phase === "paused" && !match.canResume),
+  return matches.some(isResumableMatchActive);
+}
+
+export function activeResumableMatchIds(
+  matches: readonly ResumableMatchSummary[],
+): readonly string[] {
+  return matches
+    .filter(isResumableMatchActive)
+    .map((match) => match.id);
+}
+
+/**
+ * Merge one per-ID status update into the current History list without
+ * dropping other rows or changing timestamp order. Unknown IDs are ignored so
+ * a late per-ID response cannot append stale discoveries outside a full list.
+ */
+export function mergeResumableMatchSummary(
+  matches: readonly ResumableMatchSummary[],
+  next: ResumableMatchSummary,
+): readonly ResumableMatchSummary[] {
+  const index = matches.findIndex((match) => match.id === next.id);
+  if (index < 0) {
+    return matches;
+  }
+  const updated = matches.map((match, currentIndex) =>
+    currentIndex === index ? next : match,
   );
+  return sortHistoryEntries(updated);
+}
+
+export interface ResumableMatchesReadSnapshot {
+  readonly matches: readonly ResumableMatchSummary[];
+  readonly templates: readonly ResumableMatchTemplate[];
+  readonly loaded: boolean;
+  readonly loading: boolean;
+  readonly errorKey: MessageKey | null;
+}
+
+export interface ResumableMatchesReadTimer {
+  set(callback: () => void, delayMs: number): unknown;
+  clear(handle: unknown): void;
+}
+
+export interface ResumableMatchesReadControllerOptions {
+  readonly fetcher?: ResumableMatchesFetcher;
+  readonly refreshIntervalMs?: number;
+  readonly pollMatches?: boolean;
+  readonly timer?: ResumableMatchesReadTimer;
+  readonly onSnapshot: (snapshot: ResumableMatchesReadSnapshot) => void;
+}
+
+export interface ResumableMatchesReadController {
+  start(): Promise<void>;
+  refresh(showLoading?: boolean): Promise<void>;
+  dispose(): void;
+  getSnapshot(): ResumableMatchesReadSnapshot;
+}
+
+const DEFAULT_READ_TIMER: ResumableMatchesReadTimer = {
+  set(callback, delayMs) {
+    return globalThis.setTimeout(callback, delayMs);
+  },
+  clear(handle) {
+    globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>);
+  },
+};
+
+function resumableMatchesReadErrorKey(error: unknown): MessageKey {
+  if (error instanceof ResumableMatchesClientError) {
+    return resumableMatchesErrorMessageKey(error);
+  }
+  return "resumableErrorServer";
+}
+
+/**
+ * Bounded History read controller:
+ * - one full `/api/matches` list on start/manual refresh/terminal reconciliation;
+ * - active ticks read only current active IDs via `/api/matches/:id`;
+ * - ticks never overlap; the next timer is scheduled only after a tick settles;
+ * - a manual full refresh aborts/supersedes an in-flight poll, and stale
+ *   responses are discarded by cycle/sequence guards;
+ * - errors preserve the current list/templates, and `dispose` aborts/discards
+ *   all late responses after navigation.
+ * Idle History does not poll; CLI-started jobs are discovered by manual
+ * Refresh or the one full reconciliation when an active job reaches a terminal
+ * projection.
+ */
+export function createResumableMatchesReadController(
+  options: ResumableMatchesReadControllerOptions,
+): ResumableMatchesReadController {
+  const fetcher = options.fetcher;
+  const refreshIntervalMs = options.refreshIntervalMs ?? 1500;
+  const pollMatches = options.pollMatches ?? true;
+  const timer = options.timer ?? DEFAULT_READ_TIMER;
+  const onSnapshot = options.onSnapshot;
+
+  let disposed = false;
+  let started = false;
+  let startPromise: Promise<void> | null = null;
+  let matches: readonly ResumableMatchSummary[] = Object.freeze([]);
+  let templates: readonly ResumableMatchTemplate[] = Object.freeze([]);
+  let loaded = false;
+  let loading = false;
+  let errorKey: MessageKey | null = null;
+  let currentSnapshot: ResumableMatchesReadSnapshot = Object.freeze({
+    matches,
+    templates,
+    loaded,
+    loading,
+    errorKey,
+  });
+  let requestSeq = 0;
+  let lastFullListSeq = 0;
+  const appliedSeqByMatch = new Map<string, number>();
+  let pendingFullRefreshes = 0;
+  let fullRefreshChain: Promise<void> = Promise.resolve();
+
+  let pollTimerScheduled = false;
+  let pollTimer: unknown = null;
+  let pollCycleRunning = false;
+  let pollGeneration = 0;
+  let pollAbort: AbortController | null = null;
+  const activeAborters = new Set<AbortController>();
+
+  const publish = (): void => {
+    if (disposed) {
+      return;
+    }
+    currentSnapshot = Object.freeze({
+      matches,
+      templates,
+      loaded,
+      loading,
+      errorKey,
+    });
+    onSnapshot(currentSnapshot);
+  };
+
+  const invalidatePoll = (): void => {
+    pollGeneration += 1;
+    if (pollTimerScheduled) {
+      timer.clear(pollTimer);
+      pollTimer = null;
+      pollTimerScheduled = false;
+    }
+    if (pollAbort !== null) {
+      pollAbort.abort();
+      pollAbort = null;
+    }
+  };
+
+  const schedulePollIfNeeded = (): void => {
+    if (
+      disposed ||
+      !started ||
+      !pollMatches ||
+      pollCycleRunning ||
+      pollTimerScheduled ||
+      pendingFullRefreshes > 0 ||
+      !shouldRefreshResumableMatches(matches)
+    ) {
+      return;
+    }
+    const scheduledGeneration = pollGeneration;
+    pollTimerScheduled = true;
+    pollTimer = timer.set(() => {
+      pollTimerScheduled = false;
+      pollTimer = null;
+      if (
+        disposed ||
+        scheduledGeneration !== pollGeneration ||
+        pollCycleRunning ||
+        pendingFullRefreshes > 0
+      ) {
+        return;
+      }
+      void runPollCycle();
+    }, refreshIntervalMs);
+  };
+
+  const doFullRefresh = async (showLoading: boolean): Promise<void> => {
+    if (disposed) {
+      return;
+    }
+    const seq = ++requestSeq;
+    if (showLoading) {
+      loading = true;
+      publish();
+    }
+    const aborter = new AbortController();
+    activeAborters.add(aborter);
+    let next: ResumableMatchesList;
+    try {
+      next = await listResumableMatches(fetcher, aborter.signal);
+    } catch (error) {
+      activeAborters.delete(aborter);
+      if (disposed || seq <= lastFullListSeq) {
+        return;
+      }
+      loading = false;
+      loaded = true;
+      errorKey = resumableMatchesReadErrorKey(error);
+      publish();
+      return;
+    }
+    activeAborters.delete(aborter);
+    if (disposed || seq <= lastFullListSeq) {
+      return;
+    }
+    lastFullListSeq = seq;
+    templates = next.templates;
+    const currentById = new Map(matches.map((match) => [match.id, match]));
+    const merged = new Map<string, ResumableMatchSummary>();
+    for (const nextMatch of next.matches) {
+      const appliedSeq = appliedSeqByMatch.get(nextMatch.id) ?? 0;
+      const current = currentById.get(nextMatch.id);
+      if (current !== undefined && appliedSeq > seq) {
+        merged.set(nextMatch.id, current);
+      } else {
+        merged.set(nextMatch.id, nextMatch);
+        appliedSeqByMatch.set(nextMatch.id, seq);
+      }
+    }
+    for (const current of matches) {
+      if (
+        !merged.has(current.id) &&
+        (appliedSeqByMatch.get(current.id) ?? 0) > seq
+      ) {
+        merged.set(current.id, current);
+      }
+    }
+    matches = sortHistoryEntries([...merged.values()]);
+    loaded = true;
+    loading = false;
+    errorKey = null;
+    publish();
+  };
+
+  const enqueueFullRefresh = (
+    showLoading: boolean,
+    invalidatePollCycle: boolean,
+  ): Promise<void> => {
+    if (disposed) {
+      return Promise.resolve();
+    }
+    if (invalidatePollCycle) {
+      invalidatePoll();
+    }
+    pendingFullRefreshes += 1;
+    const run = fullRefreshChain.then(async () => {
+      try {
+        await doFullRefresh(showLoading);
+      } finally {
+        pendingFullRefreshes -= 1;
+      }
+    });
+    fullRefreshChain = run.catch(() => {});
+    return run;
+  };
+
+  const runPollCycle = async (): Promise<void> => {
+    if (disposed || pollCycleRunning) {
+      return;
+    }
+    pollCycleRunning = true;
+    const generation = pollGeneration;
+    const activeIds = activeResumableMatchIds(matches);
+    if (activeIds.length === 0) {
+      pollCycleRunning = false;
+      schedulePollIfNeeded();
+      return;
+    }
+    const aborter = new AbortController();
+    pollAbort = aborter;
+    activeAborters.add(aborter);
+    const results = await Promise.all(
+      activeIds.map(async (id) => {
+        const seq = ++requestSeq;
+        try {
+          const match = await getResumableMatch(id, fetcher, aborter.signal);
+          return { id, seq, ok: true as const, match };
+        } catch (error) {
+          return { id, seq, ok: false as const, error };
+        }
+      }),
+    );
+    activeAborters.delete(aborter);
+    if (pollAbort === aborter) {
+      pollAbort = null;
+    }
+    if (disposed || generation !== pollGeneration) {
+      pollCycleRunning = false;
+      if (!disposed) {
+        schedulePollIfNeeded();
+      }
+      return;
+    }
+    let appliedAny = false;
+    let firstError: unknown = null;
+    let sawError = false;
+    let terminalTransition = false;
+    for (const result of results) {
+      if (result.seq <= (appliedSeqByMatch.get(result.id) ?? 0)) {
+        continue;
+      }
+      if (!result.ok) {
+        if (!sawError) {
+          sawError = true;
+          firstError = result.error;
+        }
+        continue;
+      }
+      const current = matches.find((match) => match.id === result.id);
+      if (current === undefined) {
+        continue;
+      }
+      const wasActive = isResumableMatchActive(current);
+      appliedSeqByMatch.set(result.id, result.seq);
+      matches = mergeResumableMatchSummary(matches, result.match);
+      appliedAny = true;
+      if (wasActive && !isResumableMatchActive(result.match)) {
+        terminalTransition = true;
+      }
+    }
+    if (sawError) {
+      errorKey = resumableMatchesReadErrorKey(firstError);
+      publish();
+    } else if (appliedAny) {
+      errorKey = null;
+      publish();
+    }
+    if (terminalTransition && !disposed && generation === pollGeneration) {
+      await enqueueFullRefresh(false, false);
+    }
+    pollCycleRunning = false;
+    schedulePollIfNeeded();
+  };
+
+  const start = (): Promise<void> => {
+    if (disposed) {
+      return Promise.resolve();
+    }
+    if (started) {
+      return startPromise ?? Promise.resolve();
+    }
+    started = true;
+    startPromise = (async () => {
+      await enqueueFullRefresh(true, true);
+      schedulePollIfNeeded();
+    })();
+    return startPromise;
+  };
+
+  const refresh = (showLoading = true): Promise<void> => {
+    if (disposed) {
+      return Promise.resolve();
+    }
+    return enqueueFullRefresh(showLoading, true).then(() => {
+      schedulePollIfNeeded();
+    });
+  };
+
+  const dispose = (): void => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    pollGeneration += 1;
+    if (pollTimerScheduled) {
+      timer.clear(pollTimer);
+      pollTimer = null;
+      pollTimerScheduled = false;
+    }
+    for (const aborter of activeAborters) {
+      aborter.abort();
+    }
+    activeAborters.clear();
+    pollAbort = null;
+  };
+
+  return {
+    start,
+    refresh,
+    dispose,
+    getSnapshot: () => currentSnapshot,
+  };
 }
