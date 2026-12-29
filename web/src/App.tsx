@@ -97,6 +97,12 @@ import {
   type ImportedViewerMatch,
   type ViewerImportSession,
 } from "./viewer-import.ts";
+import {
+  captureDemoReturnSnapshot,
+  restoreDemoReturnSnapshot,
+  type DemoReturnSnapshot,
+  type ReplayLoadSource,
+} from "./demo-return.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
 const PLAYER_COUNT_OPTIONS = Object.freeze(
@@ -1126,9 +1132,8 @@ export function App() {
   );
   const [watchReplayError, setWatchReplayError] =
     useState<ReplayIngestError | null>(null);
-  const [replayLoadSource, setReplayLoadSource] = useState<
-    "file" | "saved-match" | "demo" | null
-  >(null);
+  const [replayLoadSource, setReplayLoadSource] =
+    useState<ReplayLoadSource>(null);
   const [demoError, setDemoError] = useState<ViewerImportError | null>(null);
   const [replayHeadingFocusToken, setReplayHeadingFocusToken] = useState(0);
   const replayHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -1145,6 +1150,7 @@ export function App() {
     cursor: 0,
     playing: false,
   });
+  const demoBackupRef = useRef<DemoReturnSnapshot | null>(null);
   const viewerImportSessionRef = useRef<ViewerImportSession<
     ReplayIngestSource,
     ReplayIngestError
@@ -1191,6 +1197,15 @@ export function App() {
         setDemoError(null);
         if (source.kind === "watch" && source.origin === "practice") {
           setPracticeError(null);
+        }
+        if (source.kind === "demo") {
+          demoBackupRef.current = captureDemoReturnSnapshot(
+            demoBackupRef.current,
+            playbackRef.current,
+            "demo",
+          );
+        } else {
+          demoBackupRef.current = null;
         }
         setImportedMatch(imported);
         if (source.kind === "demo") {
@@ -1307,7 +1322,6 @@ export function App() {
     viewerImportSessionRef.current?.invalidate();
     setWatchReplayBusyId(null);
     setWatchReplayError(null);
-    setReplayLoadSource(null);
     setPracticeError(null);
     setDemoError(null);
     try {
@@ -1317,7 +1331,6 @@ export function App() {
         return;
       }
       setError(null);
-      setImportedMatch(null);
       setViewerImportError(null);
       setWatchReplayBusyId(started.id);
       viewerImportSessionRef.current?.select({
@@ -1350,6 +1363,26 @@ export function App() {
     }
   };
 
+  const restoreDemoPlayback = (): void => {
+    const snapshot = demoBackupRef.current;
+    demoBackupRef.current = null;
+    setPracticeError(null);
+    if (snapshot === null) {
+      setReplay(null);
+      setImportedMatch(null);
+      setReplayLoadSource(null);
+      setCursor(0);
+      setPlaying(false);
+      return;
+    }
+    const restored = restoreDemoReturnSnapshot(snapshot);
+    setReplay(restored.playback.replay);
+    setImportedMatch(restored.playback.imported);
+    setCursor(restored.playback.cursor);
+    setPlaying(restored.playback.playing);
+    setReplayLoadSource(restored.source);
+  };
+
   const navigateToPage = (nextPage: AppPage) => {
     if (nextPage !== page) {
       navigationGenerationRef.current += 1;
@@ -1363,6 +1396,9 @@ export function App() {
       (page === "history" && nextPage !== "history")
     ) {
       viewerImportSessionRef.current?.invalidate();
+    }
+    if (page === "play" && nextPage !== "play" && replayLoadSource === "demo") {
+      restoreDemoPlayback();
     }
     if (nextPage === "settings") {
       setPlaying(false);
@@ -1475,6 +1511,11 @@ export function App() {
     setViewerImportError(null);
     setDemoError(null);
     setError(null);
+    demoBackupRef.current = captureDemoReturnSnapshot(
+      demoBackupRef.current,
+      playbackRef.current,
+      replayLoadSource,
+    );
     viewerImportSessionRef.current?.select({
       kind: "demo",
       text: watchDemoExportText,
@@ -1501,15 +1542,20 @@ export function App() {
     viewerImportSessionRef.current?.invalidate();
     setWatchReplayBusyId(null);
     setWatchReplayError(null);
+    setViewerImportError(null);
+    setDemoError(null);
+    setError(null);
+    if (replayLoadSource === "demo") {
+      restoreDemoPlayback();
+      return;
+    }
+    demoBackupRef.current = null;
     const next = exitImportedPlayback(playbackRef.current);
     setReplay(next.replay);
     setImportedMatch(next.imported);
     setReplayLoadSource(null);
     setCursor(next.cursor);
     setPlaying(next.playing);
-    setViewerImportError(null);
-    setDemoError(null);
-    setError(null);
     if (returnToHistory) {
       navigateToPage("history");
     }
