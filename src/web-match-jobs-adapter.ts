@@ -9,6 +9,15 @@ import {
 import type { MatchStore } from "./match-checkpoints.ts";
 import { openMatchStore } from "./match-checkpoints.ts";
 import type { CreateMatchJobOptions } from "./match-jobs.ts";
+import {
+  createPracticeRecord,
+  isPracticeRecordId,
+  listPracticeRecords,
+  normalizePracticeSettings,
+  readPracticeRecord,
+  type NormalizedPracticeSettings,
+  type PracticeRecord,
+} from "./practice-store.ts";
 import { buildWebMatchTemplateCreateOptionsRaw } from "./web-match-template.ts";
 import {
   WEB_MATCH_RESUME_BLOCKED_CODE,
@@ -61,6 +70,24 @@ function mapCanonicalError(error: unknown): WebMatchApiError {
     case "not_found":
     case "invalid_id":
       return new WebMatchApiError("match_not_found", 404, "Match not found");
+    case "invalid_practice_settings":
+      return new WebMatchApiError(
+        "invalid_practice_settings",
+        400,
+        "Invalid practice settings",
+      );
+    case "practice_too_large":
+      return new WebMatchApiError(
+        "practice_too_large",
+        413,
+        "Practice record exceeds storage limit",
+      );
+    case "too_many_records":
+      return new WebMatchApiError(
+        "match_corrupted",
+        409,
+        "Practice store is not valid",
+      );
     case "locked":
       return new WebMatchApiError(
         "match_locked",
@@ -291,6 +318,22 @@ export function mapCanonicalJobViewToPublic(value: unknown): PublicMatchJob {
   };
 }
 
+function mapPracticeRecordToPublic(record: PracticeRecord): PublicMatchJob {
+  return {
+    id: record.id,
+    templateId: null,
+    phase: "completed",
+    settledRounds: record.committedRounds,
+    maxRounds: record.maxRounds,
+    recoveryAttempts: 0,
+    requestsReserved: 0,
+    interruptedResponses: 0,
+    canPause: false,
+    canResume: false,
+    exportAvailable: true,
+  };
+}
+
 export function createCanonicalWebMatchJobsService(
   options: CanonicalWebMatchJobsAdapterOptions = {},
 ): WebMatchJobsService {
@@ -348,8 +391,10 @@ export function createCanonicalWebMatchJobsService(
         throw error;
       }
       let views: readonly unknown[];
+      let practiceRecords: readonly PracticeRecord[];
       try {
         views = listMatchJobs(store);
+        practiceRecords = listPracticeRecords(store);
       } catch (error) {
         throw mapCanonicalError(error);
       }
@@ -360,7 +405,15 @@ export function createCanonicalWebMatchJobsService(
           "Match service returned an invalid list",
         );
       }
-      return Object.freeze(views.map((view) => mapCanonicalJobViewToPublic(view)));
+      const publicJobs = views.map((view) =>
+        mapCanonicalJobViewToPublic(view),
+      );
+      const publicPractice = practiceRecords.map(mapPracticeRecordToPublic);
+      return Object.freeze(
+        [...publicJobs, ...publicPractice].sort((a, b) =>
+          a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+        ),
+      );
     },
 
     async getJob(id: string): Promise<PublicMatchJob | null> {
@@ -376,6 +429,17 @@ export function createCanonicalWebMatchJobsService(
         }
         throw error;
       }
+      if (isPracticeRecordId(id)) {
+        try {
+          return mapPracticeRecordToPublic(readPracticeRecord(store, id));
+        } catch (error) {
+          const code = errorCodeOf(error);
+          if (code === "not_found" || code === "invalid_id") {
+            return null;
+          }
+          throw mapCanonicalError(error);
+        }
+      }
       try {
         return mapCanonicalJobViewToPublic(getMatchJob(store, id));
       } catch (error) {
@@ -385,6 +449,22 @@ export function createCanonicalWebMatchJobsService(
         }
         throw mapCanonicalError(error);
       }
+    },
+
+    async startPractice(
+      settings: NormalizedPracticeSettings,
+    ): Promise<PublicMatchJob> {
+      const store = openStore(true);
+      let record: PracticeRecord;
+      try {
+        // Re-enter the same bounded public normalizer so direct service calls
+        // cannot bypass request validation.
+        const normalized = normalizePracticeSettings(settings);
+        record = createPracticeRecord(store, normalized);
+      } catch (error) {
+        throw mapCanonicalError(error);
+      }
+      return mapPracticeRecordToPublic(record);
     },
 
     async startJob(request: StartWebMatchRequest): Promise<PublicMatchJob> {
@@ -407,6 +487,18 @@ export function createCanonicalWebMatchJobsService(
 
     async pauseJob(id: string): Promise<PublicMatchJob> {
       const store = openStore(false);
+      if (isPracticeRecordId(id)) {
+        try {
+          readPracticeRecord(store, id);
+        } catch (error) {
+          throw mapCanonicalError(error);
+        }
+        throw new WebMatchApiError(
+          "match_invalid_state",
+          409,
+          "Practice records are read-only",
+        );
+      }
       try {
         return mapCanonicalJobViewToPublic(requestMatchPause(store, id));
       } catch (error) {
@@ -416,6 +508,18 @@ export function createCanonicalWebMatchJobsService(
 
     async resumeJob(id: string): Promise<PublicMatchJob> {
       const store = openStore(false);
+      if (isPracticeRecordId(id)) {
+        try {
+          readPracticeRecord(store, id);
+        } catch (error) {
+          throw mapCanonicalError(error);
+        }
+        throw new WebMatchApiError(
+          "match_completed",
+          409,
+          "Practice records are completed and read-only",
+        );
+      }
       let current: CanonicalJobView;
       try {
         current = parseCanonicalView(getMatchJob(store, id));
@@ -456,6 +560,19 @@ export function createCanonicalWebMatchJobsService(
           return null;
         }
         throw error;
+      }
+      if (isPracticeRecordId(id)) {
+        let record: PracticeRecord;
+        try {
+          record = readPracticeRecord(store, id);
+        } catch (error) {
+          const code = errorCodeOf(error);
+          if (code === "not_found" || code === "invalid_id") {
+            return null;
+          }
+          throw mapCanonicalError(error);
+        }
+        return { rawLog: record.rawLog, driverKind: "script" };
       }
       let view: CanonicalJobView;
       try {

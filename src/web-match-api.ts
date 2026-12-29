@@ -8,6 +8,10 @@ import {
 } from "./match-protocol.ts";
 import { buildMatchScorecard } from "./match-scorecard.ts";
 import {
+  normalizePracticeSettings,
+  type NormalizedPracticeSettings,
+} from "./practice-store.ts";
+import {
   DURABLE_MAX_ATTEMPTS_DEFAULT,
 } from "./resume-hooks.ts";
 import { exportViewerLog } from "./viewer-export.ts";
@@ -26,6 +30,7 @@ export const WEB_MATCH_RESUME_BLOCKED_MESSAGE =
 export const WEB_MATCH_API_REQUEST_HEADER = "x-ai-arena-request";
 export const WEB_MATCH_API_REQUEST_VALUE = "1";
 export const WEB_MATCH_API_MAX_BODY_BYTES = 8 * 1024;
+export const WEB_PRACTICE_ENDPOINT = "/api/practice";
 export const WEB_MATCH_API_MAX_TEMPLATES = 16;
 export const WEB_MATCH_API_DEFAULT_MAX_CONCURRENT_MUTATIONS = 1;
 export const WEB_MATCH_API_DEFAULT_MAX_CONCURRENT_JOBS = 1;
@@ -107,6 +112,8 @@ export interface WebMatchJobsService {
   pauseJob(id: string): Promise<PublicMatchJob>;
   resumeJob(id: string): Promise<PublicMatchJob>;
   readCompletedLog(id: string): Promise<WebMatchExportLog | null>;
+  /** Optional canonical offline-practice writer; no model/job lifecycle. */
+  startPractice?(settings: NormalizedPracticeSettings): Promise<PublicMatchJob>;
 }
 
 export interface WebMatchApiOptions {
@@ -1039,6 +1046,37 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
     respondJson(res, 200, scorecard);
   };
 
+  const startPractice = async (
+    res: ServerResponse,
+    body: unknown,
+  ): Promise<void> => {
+    let settings: NormalizedPracticeSettings;
+    try {
+      settings = normalizePracticeSettings(body);
+    } catch {
+      throw new WebMatchApiError(
+        "invalid_practice_settings",
+        400,
+        "Invalid practice settings",
+      );
+    }
+    const activeService = requireService();
+    if (typeof activeService.startPractice !== "function") {
+      throw new WebMatchApiError(
+        "practice_unavailable",
+        503,
+        "Practice storage is not configured",
+      );
+    }
+    let raw: PublicMatchJob;
+    try {
+      raw = await activeService.startPractice(settings);
+    } catch (error) {
+      throw mapServiceError(error);
+    }
+    respondJson(res, 201, { match: sanitizePublicJob(raw) });
+  };
+
   const handleRequest = async (
     req: IncomingMessage,
     res: ServerResponse,
@@ -1046,6 +1084,22 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
     segments: readonly string[],
     resPath: (status: number, error: WebMatchApiError) => void,
   ): Promise<void> => {
+    if (segments[1] === "practice") {
+      if (segments.length !== 2) {
+        throw new WebMatchApiError("not_found", 404, "Not Found");
+      }
+      if (method !== "POST") {
+        respondError(
+          res,
+          new WebMatchApiError("method_not_allowed", 405, "Method Not Allowed"),
+          { Allow: "POST" },
+        );
+        return;
+      }
+      const body = await readJsonBody(req, WEB_MATCH_API_MAX_BODY_BYTES);
+      await startPractice(res, body);
+      return;
+    }
     const id = segments[2];
     if (segments.length === 2) {
       if (method === "GET") {
@@ -1118,7 +1172,7 @@ export function createWebMatchApi(options: WebMatchApiOptions = {}): WebMatchApi
     if (
       route.segments.length < 2 ||
       route.segments[0] !== "api" ||
-      route.segments[1] !== "matches"
+      (route.segments[1] !== "matches" && route.segments[1] !== "practice")
     ) {
       return false;
     }
