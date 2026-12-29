@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 
 import { canonicalJsonl, createGameLog } from "./events.ts";
 import {
@@ -26,6 +26,12 @@ import { normalize } from "./player-config.ts";
 import { ReplayError, replayGameLog } from "./replay.ts";
 import { normalizeRuleset } from "./rules.ts";
 import { simulate } from "./simulate.ts";
+import {
+  VIEWER_EXPORT_INPUT_LIMIT_BYTES,
+  VIEWER_EXPORT_SCHEMA,
+  ViewerExportError,
+  exportViewerLog,
+} from "./viewer-export.ts";
 
 const MAX_SEED = 0xffffffff;
 const MAX_ROUNDS_CAP = 1000;
@@ -35,6 +41,7 @@ const USAGE = `Usage:
   npm run cli -- replay <filename>
   npm run cli -- run --config <json> --driver fake --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] --out <fresh filename>
   npm run cli -- run --config <json> --driver openai --seed <integer> --max-rounds <positive integer> [--timeout-ms <1..${SIGNED_TIMEOUT_MS}>] [--max-attempts <1..${MAX_ATTEMPTS_BOUND}>] [--max-response-bytes <${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND}>] [--max-requests <1..${MAX_REQUESTS_BOUND}>] --out <fresh filename>
+  npm run cli -- export-viewer <verified log filename> --out <fresh filename> [--driver-kind script|model]
 
 Bounds:
   --seed         unsigned 32-bit integer (0..${MAX_SEED}); wrapping is not allowed
@@ -48,6 +55,7 @@ Bounds:
   run --driver   "fake" (offline deterministic scripts) or "openai" (requires config openai roles/providers with explicit apiKeyEnv env-var names)
   run --config   validated player config; teamMode "ffa" or "fixed"
   openai env     credential values are read at the CLI boundary only and never logged; --driver openai stops before calls once --max-requests is exhausted
+  export-viewer  verifies an existing v1/v2 log via replayGameLog and writes ${VIEWER_EXPORT_SCHEMA} spectator JSON; --driver-kind is optional caller-declared metadata (unknown by default), input bounded to ${VIEWER_EXPORT_INPUT_LIMIT_BYTES} bytes
 
 Exit codes:
   0  success
@@ -458,6 +466,116 @@ async function runConfigured(args: readonly string[]): Promise<number> {
   return 0;
 }
 
+async function runExportViewer(args: readonly string[]): Promise<number> {
+  let filename: string | null = null;
+  let out: string | null = null;
+  let driverKind: "script" | "model" | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--out" || arg === "--driver-kind") {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith("--")) {
+        throw new UsageError(`missing value for ${arg}`);
+      }
+      if (arg === "--out") {
+        if (out !== null) {
+          throw new UsageError("duplicate argument --out");
+        }
+        out = value;
+      } else {
+        if (driverKind !== undefined) {
+          throw new UsageError("duplicate argument --driver-kind");
+        }
+        if (value !== "script" && value !== "model") {
+          throw new UsageError(
+            `--driver-kind must be "script" or "model", got ${JSON.stringify(value)}`,
+          );
+        }
+        driverKind = value;
+      }
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      throw new UsageError(`unknown argument ${JSON.stringify(arg)}`);
+    }
+    if (filename !== null) {
+      throw new UsageError("export-viewer accepts exactly one log filename");
+    }
+    filename = arg;
+  }
+  if (filename === null || filename.length === 0) {
+    throw new UsageError("export-viewer requires a log filename");
+  }
+  if (out === null || out.length === 0) {
+    throw new UsageError("export-viewer requires --out <fresh filename>");
+  }
+  if (existsSync(out)) {
+    process.stderr.write(`refusing to overwrite existing output file: ${out}\n`);
+    return 1;
+  }
+  let size: number;
+  try {
+    size = statSync(filename).size;
+  } catch {
+    process.stderr.write(`export-viewer failed: cannot read ${filename}\n`);
+    return 1;
+  }
+  if (size > VIEWER_EXPORT_INPUT_LIMIT_BYTES) {
+    process.stderr.write(
+      `export-viewer failed: input log exceeds the bounded input limit of ${VIEWER_EXPORT_INPUT_LIMIT_BYTES} bytes\n`,
+    );
+    return 1;
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(filename, "utf8");
+  } catch {
+    process.stderr.write(`export-viewer failed: cannot read ${filename}\n`);
+    return 1;
+  }
+  let result: ReturnType<typeof exportViewerLog>;
+  try {
+    result = exportViewerLog(raw, { knownDriverKind: driverKind });
+  } catch (error) {
+    if (error instanceof ReplayError) {
+      if (error.round !== null) {
+        process.stderr.write(
+          `export-viewer failed at round ${error.round}: ${error.message}\n`,
+        );
+      } else {
+        process.stderr.write(`export-viewer failed: ${error.message}\n`);
+      }
+    } else if (error instanceof ViewerExportError) {
+      process.stderr.write(`export-viewer failed: ${error.message}\n`);
+    } else {
+      process.stderr.write(
+        `export-viewer failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+    return 1;
+  }
+  try {
+    writeFileSync(out, result.json, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      process.stderr.write(
+        `refusing to overwrite existing output file: ${out}\n`,
+      );
+    } else {
+      process.stderr.write(
+        `export-viewer failed to write ${out}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+    return 1;
+  }
+  process.stdout.write(
+    `export-viewer ok: wrote ${out} (schema ${VIEWER_EXPORT_SCHEMA}, ${result.document.rounds.length} round(s), ${result.byteLength} byte(s))\n`,
+  );
+  return 0;
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   if (argv.length === 0) {
     throw new UsageError("missing command");
@@ -471,6 +589,9 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   if (command === "run") {
     return runConfigured(rest);
+  }
+  if (command === "export-viewer") {
+    return runExportViewer(rest);
   }
   throw new UsageError(`unknown command ${JSON.stringify(command)}`);
 }
