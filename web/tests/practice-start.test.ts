@@ -118,6 +118,21 @@ test("practice client POSTs only bounded public config derived from settings and
   assert.equal("If-Match" in (call.init?.headers as Record<string, string>), false);
 });
 
+test("practice POST preserves disabled ring and legacy trajectory across fresh server normalization", async () => {
+  const config = buildGameConfig({ ...DEFAULT_WEB_SETTINGS, ring: false });
+  const rules = normalizeRuleset({
+    ...config.rules,
+    damage: { ...config.rules.damage, continuePastTarget: false },
+  });
+  const recorded = recordingFetcher(async () => jsonResponse({ match: PRACTICE_MATCH }));
+  await startPracticeMatch({ ...config, rules }, recorded.fetcher);
+  assert.equal(recorded.calls.length, 1);
+  const body = JSON.parse(String(recorded.calls[0].init?.body));
+  const effective = normalizeNewMatchRuleset(body.rules);
+  assert.equal(effective.ring, undefined);
+  assert.equal(effective.damage.continuePastTarget, undefined);
+});
+
 test("practice client rejects invalid public config before requesting and keeps errors static", async () => {
   const config = buildGameConfig(DEFAULT_WEB_SETTINGS);
   for (const bad of [
@@ -313,14 +328,8 @@ test("practice client validates already-effective settings without re-defaulting
     recorded.fetcher,
   );
   assert.deepEqual(started, PRACTICE_MATCH);
-  const body = JSON.parse(String(recorded.calls[0].init?.body)) as {
-    rule: unknown;
-    rules: Record<string, unknown>;
-  };
-  assert.equal(body.rules.rulesVersion, POST_MOVE_SHOT_RULES_VERSION);
-  assert.equal(
-    (body.rules.damage as Record<string, unknown>).continuePastTarget,
-    undefined,
-  );
-  assert.equal(body.rules.ring, undefined);
+  const body = JSON.parse(String(recorded.calls[0].init?.body));
+  assert.equal(body.rules.damage.continuePastTarget, false);
+  assert.deepEqual(body.rules.ring, { enabled: false });
+  assert.deepEqual(normalizeNewMatchRuleset(body.rules), legacyRules);
 });

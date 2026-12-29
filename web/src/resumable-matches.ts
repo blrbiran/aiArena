@@ -493,10 +493,22 @@ export async function startPracticeMatch(
       "Invalid public practice settings",
     );
   }
+  const { rules } = validation.config;
+  // Effective rules omit inactive flags; a fresh POST treats omission as on.
   const payload = await requestJson(fetcher, PRACTICE_ENDPOINT, {
     method: "POST",
     headers: postHeaders(),
-    body: JSON.stringify(validation.config),
+    body: JSON.stringify({
+      ...validation.config,
+      rules: {
+        ...rules,
+        damage: {
+          ...rules.damage,
+          continuePastTarget: rules.damage.continuePastTarget === true,
+        },
+        ring: rules.ring ?? { enabled: false },
+      },
+    }),
   });
   return parseMatchEnvelope(payload);
 }
