@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { normalize, type PlayerConfig } from "../../src/player-config.ts";
@@ -295,6 +295,17 @@ function parseCounters(stdout: string): OpenAiRunCounters {
   return JSON.parse(line.slice("openai counters: ".length)) as OpenAiRunCounters;
 }
 
+async function withFrozenDate<T>(run: () => Promise<T>): Promise<T> {
+  // Pin the Date clock seam while leaving real timers active so the deadline
+  // regression cannot skip fetch purely because Date.now ticked between calls.
+  mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  try {
+    return await run();
+  } finally {
+    mock.timers.reset();
+  }
+}
+
 test("injected runner drives real model labels/prompts, stays deterministic and logs no config secrets", async () => {
   const config = cliConfig("https://fixture.invalid/v1");
   const rules = smallRules(2);
@@ -481,6 +492,41 @@ test("injected failures map to static abstain codes and 4xx is never retried", a
   assert.equal(malformed.match.logBytes.includes("RAW_MALFORMED_MARKER"), false);
 });
 
+test("public reason deadline on a valid non-abstained decision is not counted as timeout", async () => {
+  const config = cliConfig("https://fixture.invalid/v1");
+  const fake = fixtureFetch(async () =>
+    chatCompletion(JSON.stringify({ type: "wait", reason: "deadline" })),
+  );
+  const result = await runOpenAiConfiguredMatch({
+    config,
+    seed: 42,
+    rules: smallRules(1),
+    deadlineMs: 2000,
+    maxAttempts: 2,
+    maxResponseBytes: 4096,
+    maxRequests: 4,
+    deps: { fetch: fake.fetch, resolveCredential: fakeResolver() },
+  });
+  const decisions = result.match.rounds[0].decisions;
+  assert.deepEqual(
+    decisions.map((decision) => [
+      decision.actorId,
+      decision.abstained,
+      decision.reason,
+      decision.action?.type,
+    ]),
+    [
+      ["p1", false, "deadline", "wait"],
+      ["p2", false, "deadline", "wait"],
+    ],
+  );
+  assert.equal(result.match.rounds[0].events.some((event) => event.type === "abstain"), false);
+  assert.equal(result.counters.timeouts, 0);
+  assert.deepEqual(result.counters.failureCodes, {});
+  assert.equal(result.counters.requestsSent, 2);
+  assert.equal(result.match.logBytes.includes("deadline"), true);
+});
+
 test("injected timeout is bounded and maps to static abstain/deadline", async () => {
   const config = cliConfig("https://fixture.invalid/v1");
   const hangingFetch: ChatFetch = () => new Promise<Response>(() => {});
@@ -523,18 +569,20 @@ test("runner deadline preemption still settles timeout diagnostics, aborts reque
     });
     return new Promise<Response>(() => {});
   };
-  const started = Date.now();
-  const result = await runOpenAiConfiguredMatch({
-    config,
-    seed: 42,
-    rules: smallRules(1),
-    deadlineMs: 1,
-    maxAttempts: 2,
-    maxResponseBytes: 4096,
-    maxRequests: 4,
-    deps: { fetch: hangingFetch, resolveCredential: fakeResolver() },
-  });
-  const elapsed = Date.now() - started;
+  const started = performance.now();
+  const result = await withFrozenDate(() =>
+    runOpenAiConfiguredMatch({
+      config,
+      seed: 42,
+      rules: smallRules(1),
+      deadlineMs: 1,
+      maxAttempts: 2,
+      maxResponseBytes: 4096,
+      maxRequests: 4,
+      deps: { fetch: hangingFetch, resolveCredential: fakeResolver() },
+    }),
+  );
+  const elapsed = performance.now() - started;
   assert.ok(elapsed < 1000, `preempted timeout cleanup must stay bounded, took ${elapsed}ms`);
   assert.equal(signals.length, 2, "one hanging request per actor");
   assert.equal(aborted, 2, "runner-deadline preemption still aborts bridge requests");
