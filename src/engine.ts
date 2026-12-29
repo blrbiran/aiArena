@@ -1,6 +1,10 @@
 import { validateAction } from "./actions.ts";
 import type { Decision } from "./actions.ts";
-import { classifyShotHitQuality, ray } from "./geometry.ts";
+import {
+  classifyShotHitQuality,
+  ray,
+  traceExtendedShotRay,
+} from "./geometry.ts";
 import type { ExactFraction } from "./geometry.ts";
 import { observation } from "./observation.ts";
 import type { Observation } from "./observation.ts";
@@ -225,6 +229,7 @@ interface ShotGeometry {
   readonly path: readonly Coord[];
   readonly stopCell: Coord;
   readonly stopFraction: ExactFraction;
+  readonly exitFraction: ExactFraction;
   readonly outcome: "hit" | "miss" | "blocked";
   readonly hitPlayerId: string | null;
 }
@@ -245,14 +250,27 @@ function traceShotGeometry(
   from: Coord,
   target: Coord,
   occupants: readonly CombatOccupant[],
+  options: {
+    readonly continuePastTarget: boolean;
+    readonly boardSize: number;
+    readonly range: number;
+  },
 ): ShotGeometry {
   const distance = chebyshev(from, target);
-  const groups = ray(from, target);
+  const extended = options.continuePastTarget
+    ? traceExtendedShotRay(from, target, options.boardSize, options.range)
+    : null;
+  const groups = extended === null ? ray(from, target) : extended.groups;
   const path: Coord[] = [];
   let outcome: "hit" | "miss" | "blocked" = "miss";
   let stopCell = target;
   let stopFraction: ExactFraction = ONE_FRACTION;
   let hitPlayerId: string | null = null;
+  let lastTouched = freezeCoord(from.row, from.col);
+  const pushCell = (cell: Coord): void => {
+    path.push(cell);
+    lastTouched = cell;
+  };
 
   for (let groupIndex = 1; groupIndex < groups.length; groupIndex += 1) {
     const group = groups[groupIndex];
@@ -266,7 +284,7 @@ function traceShotGeometry(
     }
     if (obstacleIndex >= 0) {
       for (let cellIndex = 0; cellIndex <= obstacleIndex; cellIndex += 1) {
-        path.push(group.cells[cellIndex]);
+        pushCell(group.cells[cellIndex]);
       }
       outcome = "blocked";
       stopCell = group.cells[obstacleIndex];
@@ -293,7 +311,7 @@ function traceShotGeometry(
           cell.col === chosen.position.col,
       );
       for (let cellIndex = 0; cellIndex <= chosenIndex; cellIndex += 1) {
-        path.push(group.cells[cellIndex]);
+        pushCell(group.cells[cellIndex]);
       }
       outcome = "hit";
       hitPlayerId = chosen.id;
@@ -303,13 +321,17 @@ function traceShotGeometry(
     }
 
     for (const cell of group.cells) {
-      path.push(cell);
+      pushCell(cell);
     }
-    if (groupIndex === groups.length - 1) {
-      outcome = "miss";
+  }
+
+  if (outcome === "miss") {
+    if (extended === null) {
       stopCell = freezeCoord(target.row, target.col);
       stopFraction = ONE_FRACTION;
-      break;
+    } else {
+      stopCell = lastTouched;
+      stopFraction = extended.exitFraction;
     }
   }
 
@@ -321,6 +343,7 @@ function traceShotGeometry(
     path,
     stopCell,
     stopFraction,
+    exitFraction: extended === null ? ONE_FRACTION : extended.exitFraction,
     outcome,
     hitPlayerId,
   };
@@ -525,6 +548,7 @@ export function resolveRound(
   // post-move rules see the post-movement positions after collision failures
   // stay at their original cells, before any combat damage is applied.
   const postMoveShots = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
+  const continuePastTarget = rules.damage.continuePastTarget === true;
   const preMoveOccupants: readonly CombatOccupant[] = roundStartAlive.map(
     (candidate) => ({
       id: candidate.id,
@@ -555,12 +579,24 @@ export function resolveRound(
       from,
       target,
       shotOccupants,
+      {
+        continuePastTarget,
+        boardSize: rules.boardSize,
+        range: rules.damage.range,
+      },
     );
     let hitQuality: ShotHitQuality | null = null;
     let rawDamage = 0;
     if (geometry.outcome === "hit" && geometry.impactDistance !== null) {
       if (rules.damage.distinguishGrazes === true) {
-        hitQuality = classifyShotHitQuality(from, target, geometry.stopCell);
+        hitQuality = continuePastTarget
+          ? classifyShotHitQuality(
+              from,
+              target,
+              geometry.stopCell,
+              geometry.exitFraction,
+            )
+          : classifyShotHitQuality(from, target, geometry.stopCell);
       }
       rawDamage = baseShotDamage(rules, geometry.impactDistance);
       if (hitQuality === "graze") {

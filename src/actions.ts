@@ -1,4 +1,4 @@
-import { ray } from "./geometry.ts";
+import { ray, traceExtendedShotRay } from "./geometry.ts";
 import { CELL_OBSTACLE } from "./types.ts";
 import type { Action, Coord, Ruleset, State } from "./types.ts";
 import type { Observation, SelfObservation } from "./observation.ts";
@@ -235,6 +235,51 @@ function visibleShotHitsTeammateFirst(
   return false;
 }
 
+function visibleShotHitsTeammateFirstExtended(
+  actorObservation: Observation,
+  self: SelfObservation,
+  target: Coord,
+  boardSize: number,
+  range: number,
+): boolean {
+  if (self.team === undefined) {
+    return false;
+  }
+  const trace = traceExtendedShotRay(self.position, target, boardSize, range);
+  for (let index = 1; index < trace.groups.length; index += 1) {
+    const group = trace.groups[index];
+    let hasObstacle = false;
+    for (const cell of group.cells) {
+      if (actorObservation.grid[cell.row][cell.col] === CELL_OBSTACLE) {
+        hasObstacle = true;
+        break;
+      }
+    }
+    if (hasObstacle) {
+      return false;
+    }
+    const characters = actorObservation.players.filter(
+      (player) =>
+        player.alive &&
+        player.id !== self.id &&
+        group.cells.some(
+          (cell) =>
+            cell.row === player.position.row &&
+            cell.col === player.position.col,
+        ),
+    );
+    if (characters.length > 0) {
+      // Mixed tie groups conservatively count any visible teammate as
+      // friendly fire; no hidden seed/state is consulted here.
+      return characters.some(
+        (player) =>
+          player.team !== undefined && player.team === self.team,
+      );
+    }
+  }
+  return false;
+}
+
 /**
  * The single classification entry point for actions.
  *
@@ -437,7 +482,15 @@ export function validateAction(
   if (
     rules.gameMode === "fixed-teams" &&
     rules.friendlyFirePolicy === "illegal" &&
-    visibleShotHitsTeammateFirst(actorObservation, self, target)
+    (rules.damage.continuePastTarget === true
+      ? visibleShotHitsTeammateFirstExtended(
+          actorObservation,
+          self,
+          target,
+          actorObservation.boardSize,
+          rules.damage.range,
+        )
+      : visibleShotHitsTeammateFirst(actorObservation, self, target))
   ) {
     return Object.freeze({
       status: "illegal",

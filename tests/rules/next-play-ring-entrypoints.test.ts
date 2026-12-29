@@ -93,6 +93,10 @@ const LEGACY_POST_MOVE_12 = normalizeRuleset({
   rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
   maxRounds: 12,
 });
+const NEW_RING_OFF_12 = normalizeNewMatchRuleset({
+  maxRounds: 12,
+  ring: { enabled: false },
+});
 
 test("CLI simulate defaults new games to the signed ring, honors --ring on|off, and off matches legacy no-ring bytes/hash", () => {
   withTempDir((dir) => {
@@ -128,13 +132,13 @@ test("CLI simulate defaults new games to the signed ring, honors --ring on|off, 
 
     const explicitOff = simulateTo("off.jsonl", ["--ring", "off"]);
     assert.equal("ring" in rulesOf(explicitOff.header), false);
-    assert.deepEqual(explicitOff.header.rules, LEGACY_POST_MOVE_12);
+    assert.deepEqual(explicitOff.header.rules, NEW_RING_OFF_12);
     assert.equal(
       explicitOff.header.rulesetHash,
-      hashCanonicalState(LEGACY_POST_MOVE_12),
+      hashCanonicalState(NEW_RING_OFF_12),
     );
     const legacyRaw = canonicalJsonl(
-      createGameLog(simulate(42, 2, LEGACY_POST_MOVE_12)),
+      createGameLog(simulate(42, 2, NEW_RING_OFF_12)),
     );
     assert.equal(explicitOff.raw, legacyRaw);
     assert.equal(explicitOff.raw.includes("ringDamage"), false);
@@ -287,9 +291,9 @@ test("CLI run --driver fake defaults to ring-on new rules and honors --ring on|o
     assert.equal(runTo("on.jsonl", ["--ring", "on"]).raw, defaults.raw);
 
     const off = runTo("off.jsonl", ["--ring", "off"]);
-    const legacyTwoRounds = normalizeRuleset({
-      rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    const legacyTwoRounds = normalizeNewMatchRuleset({
       maxRounds: 2,
+      ring: { enabled: false },
     });
     assert.equal("ring" in rulesOf(off.header), false);
     assert.deepEqual(off.header.rules, legacyTwoRounds);
@@ -335,10 +339,10 @@ test("script batch defaults to ring-on and honors ring:false / --ring off for le
 
   const off = planScriptBatch({ seeds: [5], maxRounds: 12, ring: false });
   assert.equal("ring" in off.rules, false);
-  assert.deepEqual(off.rules, LEGACY_POST_MOVE_12);
+  assert.deepEqual(off.rules, NEW_RING_OFF_12);
   assert.equal(
     off.manifest.condition.rulesetHash,
-    hashCanonicalState(LEGACY_POST_MOVE_12),
+    hashCanonicalState(NEW_RING_OFF_12),
   );
   assert.notEqual(off.manifest.condition.rulesetHash, baseHash);
 
@@ -460,9 +464,9 @@ test("Web approved template creation funnels through the ring-on new-game helper
   const off = buildWebMatchTemplateCreateOptions(
     openAiTemplate({ maxRounds: 2, ring: { enabled: false } }),
   );
-  const legacy = normalizeRuleset({
-    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+  const legacy = normalizeNewMatchRuleset({
     maxRounds: 2,
+    ring: { enabled: false },
   });
   assert.equal("ring" in off.rules, false);
   assert.deepEqual(off.rules, legacy);

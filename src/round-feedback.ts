@@ -1,8 +1,8 @@
 import { ILLEGAL_PRECEDENCE } from "./actions.ts";
 import type { IllegalReason } from "./actions.ts";
-import { ray } from "./geometry.ts";
+import { ray, traceExtendedShotRay } from "./geometry.ts";
 import { POST_MOVE_SHOT_RULES_VERSION } from "./rules.ts";
-import type { Coord, GameEvent } from "./types.ts";
+import type { Coord, GameEvent, Ruleset } from "./types.ts";
 
 export interface PublicActorView {
   readonly id: string;
@@ -23,6 +23,11 @@ export interface RoundFeedbackInput {
   readonly after: ActorFeedbackView;
   /** Effective rules version; legacy inputs omit it and keep old projection. */
   readonly rulesVersion?: string;
+  /**
+   * Effective rules when available; supplies continuePastTarget and the board/
+   * range rectangle for the extended own-shot visibility trajectory.
+   */
+  readonly rules?: Ruleset;
 }
 
 export type FeedbackEntry =
@@ -154,6 +159,36 @@ function rayFullyVisible(
   return true;
 }
 
+interface ExtendedFeedbackRules {
+  readonly boardSize: number;
+  readonly range: number;
+}
+
+function shotTrajectoryFullyVisible(
+  from: Coord,
+  to: Coord,
+  visibleCellKeys: ReadonlySet<string>,
+  extended: ExtendedFeedbackRules | undefined,
+): boolean {
+  if (extended === undefined) {
+    return rayFullyVisible(from, to, visibleCellKeys);
+  }
+  let trace;
+  try {
+    trace = traceExtendedShotRay(from, to, extended.boardSize, extended.range);
+  } catch {
+    return false;
+  }
+  for (const group of trace.groups) {
+    for (const cell of group.cells) {
+      if (!visibleCellKeys.has(coordKey(cell))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /**
  * Post-move conservative redaction uses only the viewer's allowed round views
  * plus facts tied to the viewer's own shot: complete ray visibility in both
@@ -174,17 +209,23 @@ function ownShotEntry(
   visibleCellKeys: ReadonlySet<string>,
   publicActorIds: ReadonlySet<string>,
   postMove?: PostMoveFeedbackContext,
+  extendedRules?: ExtendedFeedbackRules,
 ): FeedbackEntry | null {
   const target = readCoord(event.target);
   if (target === null) {
     return null;
   }
-  // Visibility is decided by the shared ray over all traversed/tie cells
-  // from the trusted round-start viewer position, never by the truncated
+  // Visibility is decided by the shared ray/trajectory over all traversed/tie
+  // cells from the trusted round-start viewer position, never by the truncated
   // actual event path and never by the hidden real outcome.
   if (
     viewerPosition === null ||
-    !rayFullyVisible(viewerPosition, target, visibleCellKeys)
+    !shotTrajectoryFullyVisible(
+      viewerPosition,
+      target,
+      visibleCellKeys,
+      extendedRules,
+    )
   ) {
     return Object.freeze({
       kind: "ownAction",
@@ -195,7 +236,12 @@ function ownShotEntry(
   }
   if (
     postMove !== undefined &&
-    !rayFullyVisible(viewerPosition, target, postMove.afterVisibleCellKeys)
+    !shotTrajectoryFullyVisible(
+      viewerPosition,
+      target,
+      postMove.afterVisibleCellKeys,
+      extendedRules,
+    )
   ) {
     return Object.freeze({
       kind: "ownAction",
@@ -356,7 +402,16 @@ export function projectLastRoundFeedback(
   if (completedRound === null) {
     return null;
   }
-  const postMove = input.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
+  const effectiveRulesVersion =
+    input.rules?.rulesVersion ?? input.rulesVersion;
+  const postMove = effectiveRulesVersion === POST_MOVE_SHOT_RULES_VERSION;
+  const extendedRules: ExtendedFeedbackRules | undefined =
+    input.rules?.damage.continuePastTarget === true
+      ? {
+          boardSize: input.rules.boardSize,
+          range: input.rules.damage.range,
+        }
+      : undefined;
   const afterVisibleCellKeys = new Set<string>();
   const afterActorsById = new Map<string, PublicActorView>();
   if (postMove) {
@@ -468,6 +523,7 @@ export function projectLastRoundFeedback(
           visibleCellKeys,
           publicActorIds,
           postMoveContext,
+          extendedRules,
         );
         if (entry !== null) {
           pushEntry(entries, entry);

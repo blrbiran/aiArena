@@ -358,6 +358,51 @@ export function materializeEvent(value: unknown): GameEvent {
   return out as GameEvent;
 }
 
+function fractionGcd(a: number, b: number): number {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const rest = x % y;
+    x = y;
+    y = rest;
+  }
+  return x === 0 ? 1 : x;
+}
+
+/**
+ * Structural event materialization plus mode-aware shot stopFraction bounds.
+ * Old/absent `damage.continuePastTarget` must reject stopFraction > 1; new
+ * mode accepts extended exact fractions produced by the shared DDA trace.
+ */
+export function validateEventForRules(
+  value: unknown,
+  rules: Ruleset,
+  label = "event",
+): GameEvent {
+  const event = materializeEvent(value);
+  if (event.type === "shot") {
+    const fraction = event.stopFraction as
+      | { readonly numerator: number; readonly denominator: number }
+      | undefined;
+    if (
+      fraction === undefined ||
+      typeof fraction.numerator !== "number" ||
+      typeof fraction.denominator !== "number"
+    ) {
+      throw new Error(`${label}.stopFraction must be an exact fraction`);
+    }
+    if (
+      rules.damage.continuePastTarget !== true &&
+      fraction.numerator > fraction.denominator
+    ) {
+      throw new Error(
+        `${label}.stopFraction numerator must not exceed denominator unless damage.continuePastTarget is enabled`,
+      );
+    }
+  }
+  return event;
+}
+
 function materializeEventField(value: unknown, label: string): unknown {
   if (value === null) {
     return null;
@@ -384,10 +429,16 @@ function materializeEventField(value: unknown, label: string): unknown {
   if (isPlainObject(value)) {
     const keys = Object.keys(value);
     if (keys.length === 2 && "numerator" in value && "denominator" in value) {
-      return {
-        numerator: expectInteger(value.numerator, `${label}.numerator`),
-        denominator: expectInteger(value.denominator, `${label}.denominator`, 1),
-      };
+      const numerator = expectInteger(value.numerator, `${label}.numerator`);
+      const denominator = expectInteger(
+        value.denominator,
+        `${label}.denominator`,
+        1,
+      );
+      if (fractionGcd(numerator, denominator) !== 1) {
+        throw new Error(`${label} must be an exact reduced fraction`);
+      }
+      return { numerator, denominator };
     }
     return expectCoord(value, label);
   }

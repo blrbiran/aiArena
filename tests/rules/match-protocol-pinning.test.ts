@@ -28,6 +28,7 @@ import {
 } from "../../src/configured-runner.ts";
 import {
   FIXED_TEAM_RING_DECISION_PROMPT_VERSION,
+  FIXED_TEAM_THROUGH_AIM_RING_DECISION_PROMPT_VERSION,
   buildDecisionPrompt,
   resolveDecisionPromptProfile,
 } from "../../src/decision-prompt.ts";
@@ -539,7 +540,7 @@ test("descriptor uses materialized effective rules and fixed-team prompt, matchi
     assert.equal(pinned.protocol.rulesetHash, hashCanonicalState(effective));
     assert.equal(
       pinned.protocol.prompt,
-      FIXED_TEAM_RING_DECISION_PROMPT_VERSION,
+      FIXED_TEAM_THROUGH_AIM_RING_DECISION_PROMPT_VERSION,
     );
     assert.equal(
       pinned.protocol.prompt,
