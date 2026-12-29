@@ -332,7 +332,7 @@ export async function runOpenAiConfiguredMatch(
     const decision = roundResult?.decisions.find(
       (entry) => entry.actorId === record.actorId,
     );
-    if (decision?.reason === "deadline") {
+    if (decision?.abstained === true && decision.reason === "deadline") {
       code = "timeout";
     }
     if (code !== null) {
