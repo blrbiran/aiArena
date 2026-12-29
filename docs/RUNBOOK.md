@@ -111,7 +111,7 @@ budget-preview/scorecard work; note the checked commit/scope in the plan.
 node scripts/run-script-batch.ts --seeds 42,43,44,45 --max-rounds 12 --out scratch/docs-batch
 ```
 
-Open the Web **Benchmark** page and load `scratch/docs-batch/summary.json`.
+Open **Leaderboard** in the Web navigation and load `scratch/docs-batch/summary.json` on the script-batch summary page.
 This is an offline script-only summary (`ai-arena-script-batch/1`), not
 verified model logs or a model leaderboard; tiny samples can report
 `insufficient_evidence` and degenerate intervals.

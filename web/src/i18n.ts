@@ -112,15 +112,15 @@ const EN_MESSAGES = {
   naFogLabel: "Fog of war / hidden map cells",
   naFogReason:
     "Not available: the accepted observation exposes the full map in this slice.",
-  naProviderLabel: "Model provider or LLM strategies",
+  naProviderLabel: "Use the player draft to start a model match",
   naProviderReason:
-    "Not available: matches run only the built-in deterministic aggressive and cautious scripts offline.",
-  naShieldLabel: "Shield and ultimate actions",
+    "The player draft is for CLI export. To run models in the browser, use a server-approved template from History.",
+  naShieldLabel: "Enable shield and ultimate in Web settings",
   naShieldReason:
-    "Not available: the engine settles move, fire, reload and wait; shield and ultimate are transport-only shapes without rules yet.",
+    "Off for standard games. The engine has opt-in ability rules, but abilities are not exposed as normal Web match controls.",
   naNetworkLabel: "Network multiplayer",
   naNetworkReason:
-    "Not available: every match is a local deterministic simulation with no server connection.",
+    "Matches run locally. Remote human multiplayer is not available.",
   fieldRing: "Electromagnetic ring",
   hintRing:
     "On for new matches: starts at round 5, shrinks every 3 rounds, first ring damage at round 8. Off keeps legacy no-ring rules and hash.",
@@ -410,12 +410,12 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   notAvailableBadge: "暂不可用",
   naFogLabel: "战争迷雾 / 隐藏地图格",
   naFogReason: "暂不可用：当前切片中已接受的观测会暴露完整地图。",
-  naProviderLabel: "模型提供商或 LLM 策略",
-  naProviderReason: "暂不可用：对局仅离线运行内置的确定性激进与谨慎脚本。",
-  naShieldLabel: "护盾与终极技能",
-  naShieldReason: "暂不可用：引擎只结算移动、射击、装填与等待；护盾和终极技能只是传输结构，尚无规则。",
+  naProviderLabel: "用玩家草稿直接启动模型局",
+  naProviderReason: "玩家草稿用于导出 CLI 配置；在网页开模型局，请到历史页选择服务器批准的模板。",
+  naShieldLabel: "在网页设置启用护盾和终极技能",
+  naShieldReason: "标准对局默认关闭。引擎已有可选技能规则，网页尚未开放为常规开局选项。",
   naNetworkLabel: "联机多人",
-  naNetworkReason: "暂不可用：每场对局都是本地确定性模拟，不连接服务器。",
+  naNetworkReason: "对局在本机运行，不支持真人远程联机。",
   fieldRing: "电磁圈",
   hintRing:
     "新对局默认开启：第 5 回合开始，每 3 回合缩一圈，第 8 回合首次圈伤。关闭后沿用无圈旧规则与哈希。",

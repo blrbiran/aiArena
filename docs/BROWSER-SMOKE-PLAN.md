@@ -41,9 +41,9 @@ finishing.
 ## Browser checklist
 
 1. **Home / Play — Start (local script)**
-   - Load the preview home/Play page; confirm the board preview, language
-     switch (EN/简体中文), Settings and Benchmark navigation.
-   - Click **Start**. It runs the local offline script simulation only (no
+   - Load **Home**; confirm the practice, approved-template, History and
+     script-only Leaderboard entries, plus the EN/简体中文 switch.
+   - Click **Start offline practice**. It opens the replay board and runs the local offline script simulation only (no
      provider/model/network calls; no browser credentials). Confirm the board
      renders, round pill advances, play/pause/step/speed/scrubber work, and no
      console errors appear.
@@ -62,10 +62,10 @@ finishing.
      panel; verify invalid/oversized/wrong-schema files leave the active replay
      unchanged, and Exit returns to the local Script Start replay. This is the
      current replay/history path; there is no external-multi-match leaderboard.
-   - Open **Benchmark** and load a fresh offline script-batch `summary.json`
+   - Open **Leaderboard** and load a fresh offline script-batch `summary.json`
      (command in `docs/RUNBOOK.md`); verify it is labeled as offline script
      evidence, not a model leaderboard, and survives tab switches in memory.
-   - Confirm the **Resumable matches** panel is separate from live spectating:
+   - In **History**, confirm the **Resumable matches** panel is separate from live spectating:
      it lists shared-store jobs/templates and polls status while active; it does
      not auto-start/resume on reload and does not stream a running board. Start
      the approved fake template, observe phase/count changes, pause/resume

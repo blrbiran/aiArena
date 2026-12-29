@@ -52,14 +52,14 @@ export const NAVIGATION_MESSAGES: Readonly<
     practiceLocalNote:
       "Runs only the built-in local script simulation; the Players & providers draft is not used here.",
     modelEyebrow: "Server-approved only",
-    modelTitle: "Model match",
+    modelTitle: "Model and script templates",
     modelBody:
-      "Model matches use only the server-approved templates already configured on the local service. Existing start/confirmation and saved request budgets stay server-side; the browser never supplies providers, endpoints, models, or credentials.",
+      "In History, choose one of the server-approved templates and select Start approved match. Templates can use scripts or models; model matches can make billable requests. The browser never supplies providers, endpoints, models, or credentials.",
     modelOpen: "Open approved templates",
     historyEyebrow: "Saved locally",
     historyTitle: "History & replays",
     historyBody:
-      "Pause or resume saved matches, replay or export completed matches, and import a local viewer JSON file.",
+      "Pause or resume saved matches, or export and import a completed match to replay it.",
     historyOpen: "Open History",
     leaderboardEyebrow: "Script benchmark only",
     leaderboardTitle: "Leaderboard",
@@ -69,7 +69,7 @@ export const NAVIGATION_MESSAGES: Readonly<
     historyPageEyebrow: "Local match store",
     historyPageTitle: "History",
     historyPageLede:
-      "Start an approved server template, pause or resume saved matches, replay or export completed matches, and import local viewer JSON. Status refreshes are read-only; no browser-supplied provider, endpoint, or credential is accepted.",
+      "Start an approved template, pause or resume saved matches, or import a completed match's export to watch its replay. Status refreshes are read-only; no browser-supplied provider, endpoint, or credential is accepted.",
   }),
   "zh-CN": Object.freeze({
     navHome: "首页",
@@ -91,12 +91,12 @@ export const NAVIGATION_MESSAGES: Readonly<
     modelEyebrow: "仅限服务器批准",
     modelTitle: "模型对局",
     modelBody:
-      "模型对局只使用本地服务已配置的服务器批准模板。现有开始/确认流程与已保存请求预算留在服务端；浏览器绝不提供线路、端点、模型或凭证。",
+      "在历史页选择服务器批准模板，再点开始对局。模板可以运行脚本或模型；模型请求可能计费。浏览器不提交线路、端点、模型或凭证。",
     modelOpen: "打开已批准模板",
     historyEyebrow: "本地保存",
     historyTitle: "历史与回放",
     historyBody:
-      "暂停或继续已保存对局、回放或导出已完成对局，并在本地导入观战者 JSON 文件。",
+      "暂停或继续已保存的对局；要看已完成的对局，先导出观战 JSON，再导入回放。",
     historyOpen: "打开历史",
     leaderboardEyebrow: "仅限脚本基准",
     leaderboardTitle: "排行榜",
@@ -106,7 +106,7 @@ export const NAVIGATION_MESSAGES: Readonly<
     historyPageEyebrow: "本地对局存储",
     historyPageTitle: "历史",
     historyPageLede:
-      "从服务器批准模板开始，暂停或继续已保存对局，回放或导出已完成对局，并导入本地观战者 JSON。状态刷新只读；不接受浏览器提供的线路、端点或凭证。",
+      "可以启动已批准的对局、暂停或继续存档。要看已完成对局，先导出观战 JSON，再导入回放。刷新状态不会运行对局；浏览器不提交线路、端点或凭证。",
   }),
 });
 

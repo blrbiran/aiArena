@@ -358,7 +358,7 @@ batch:
 node scripts/run-script-batch.ts --seeds 42,43,44,45 --max-rounds 12 --out scratch/benchmark-42-45
 ```
 
-Open the Web **Benchmark** / **基准测试** page and choose
+Open **Leaderboard** / **排行榜** and choose
 `scratch/benchmark-42-45/summary.json` (or paste its text) to view it as an
 offline script summary. The page validates only the imported
 `ai-arena-script-batch/1` summary shape locally; it is **not** verified logs and
@@ -397,7 +397,7 @@ own server. Use a fresh `--outDir` for each build.
 
 ### Resumable matches in the local Web preview
 
-The Play page's **Resumable matches** panel lists and controls jobs from the
+The **History** page's **Resumable matches** panel lists and controls jobs from the
 same local private match store used by the CLI (default `~/.aiArena/matches`,
 or the `AI_ARENA_MATCH_STORE` environment override; operators/tests can select
 an isolated root with `--match-store <dir>`). The Web server consumes the shared
