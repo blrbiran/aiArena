@@ -8,7 +8,6 @@ import {
   createBenchmarkUiState,
   type BenchmarkUiState,
 } from "./BenchmarkPage.tsx";
-import { LandingPage } from "./LandingPage.tsx";
 import { navigationText } from "./navigation-i18n.ts";
 import {
   buildReplay,
@@ -62,7 +61,10 @@ import {
   applyScriptPreset,
   type PlayerPresetNotice,
 } from "./player-mode-presets.ts";
-import { ViewerImportPanel } from "./ViewerImportPanel.tsx";
+import {
+  ViewerImportPanel,
+  ViewerReplayStatusPanel,
+} from "./ViewerImportPanel.tsx";
 import { ResumableMatchesPanel } from "./ResumableMatchesPanel.tsx";
 import {
   ResumableMatchesClientError,
@@ -87,7 +89,7 @@ import {
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
 
-type AppPage = "home" | "new" | "play" | "history" | "settings" | "benchmark";
+type AppPage = "new" | "play" | "history" | "settings" | "benchmark";
 type NewMatchMode = "offline" | "approved";
 
 type ReplayIngestSource =
@@ -446,7 +448,7 @@ function MatchResultsPanel({
 
   const teamRanking = replay?.teamRanking ?? null;
   return (
-    <section className="results-block" aria-label={tr("resultsAria")}>
+    <section className="results-panel" aria-label={tr("resultsAria")}>
       <div className="results-head">
         <div>
           <p className="eyebrow">{tr("resultsEyebrow")}</p>
@@ -593,8 +595,11 @@ function RoundDetailsPanel({
 
   if (replay === null) {
     return (
-      <section className="details-panel" aria-label={tr("detailsAria")}>
-        <MatchResultsPanel replay={null} cursor={cursor} language={language} />
+      <section
+        className="details-panel"
+        aria-label={tr("detailsAria")}
+        ref={detailsPanelRef}
+      >
         <div className="section-head">
           <div>
             <p className="eyebrow">{tr("detailsEyebrow")}</p>
@@ -612,11 +617,6 @@ function RoundDetailsPanel({
       aria-label={tr("detailsAria")}
       ref={detailsPanelRef}
     >
-      <MatchResultsPanel
-        replay={replay}
-        cursor={cursor}
-        language={language}
-      />
       <div className="section-head">
         <div>
           <p className="eyebrow">{tr("detailsEyebrow")}</p>
@@ -1050,7 +1050,7 @@ function SettingsPage({
 }
 
 export function App() {
-  const [page, setPage] = useState<AppPage>("home");
+  const [page, setPage] = useState<AppPage>("play");
   const [benchmarkUi, setBenchmarkUi] = useState<BenchmarkUiState>(() =>
     createBenchmarkUiState(),
   );
@@ -1401,9 +1401,15 @@ export function App() {
     <ViewerImportPanel
       language={language}
       error={viewerImportError}
+      onFileSelected={handleViewerFileSelected}
+    />
+  );
+
+  const replayStatusPanel = (
+    <ViewerReplayStatusPanel
+      language={language}
       imported={importedMatch}
       origin={replayLoadSource}
-      onFileSelected={handleViewerFileSelected}
       onExitImported={exitImportedReplay}
     />
   );
@@ -1471,11 +1477,11 @@ export function App() {
         <nav className="page-nav" aria-label={tr("navLabel")}>
           <button
             type="button"
-            className={page === "home" ? "nav-tab is-active" : "nav-tab"}
-            aria-current={page === "home" ? "page" : undefined}
-            onClick={() => navigateToPage("home")}
+            className={page === "play" ? "nav-tab is-active" : "nav-tab"}
+            aria-current={page === "play" ? "page" : undefined}
+            onClick={() => navigateToPage("play")}
           >
-            {navText.navHome}
+            {tr("navPlay")}
           </button>
           <button
             type="button"
@@ -1484,14 +1490,6 @@ export function App() {
             onClick={() => openNewMatch("offline")}
           >
             {navText.navNewMatch}
-          </button>
-          <button
-            type="button"
-            className={`nav-tab ${page === "play" ? "is-active" : ""}`}
-            aria-current={page === "play" ? "page" : undefined}
-            onClick={() => navigateToPage("play")}
-          >
-            {tr("navPlay")}
           </button>
           <button
             type="button"
@@ -1524,16 +1522,7 @@ export function App() {
         </nav>
       </header>
 
-      {page === "home" ? (
-        <LandingPage
-          language={language}
-          onStartPractice={startMatch}
-          onOpenSettings={openSettings}
-          onOpenModelMatches={() => openNewMatch("approved")}
-          onOpenHistory={() => navigateToPage("history")}
-          onOpenLeaderboard={() => navigateToPage("benchmark")}
-        />
-      ) : page === "new" ? (
+      {page === "new" ? (
         <main
           className="new-match-page"
           aria-labelledby="new-match-title"
@@ -1651,9 +1640,16 @@ export function App() {
                 watchError={watchReplayError}
                 onWatchReplay={handleWatchReplay}
               />
-            </div>
-            <div className="history-column" data-history-section="import">
-              {viewerImportPanel}
+              <details
+                className="history-advanced-import"
+                data-history-section="import-advanced"
+              >
+                <summary>{navText.historyAdvancedImportLabel}</summary>
+                <p className="history-advanced-import-hint">
+                  {navText.historyAdvancedImportHint}
+                </p>
+                {viewerImportPanel}
+              </details>
             </div>
           </div>
         </main>
@@ -1689,9 +1685,18 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn-start"
+                  data-action="start-offline-practice"
                   onClick={startMatch}
                 >
-                  {tr("start")}
+                  {navText.practiceStart}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ink"
+                  data-action="open-new-match"
+                  onClick={() => openNewMatch("offline")}
+                >
+                  {navText.navNewMatch}
                 </button>
               </div>
             </div>
@@ -1703,68 +1708,6 @@ export function App() {
               roundIntervalMs={900 / speed}
               showRingOverlay={showRingOverlay}
             />
-
-            <p className="terrain-note">
-              <strong>{tr("terrainCoverLabel")}</strong>{" "}
-              <span>{tr("terrainCoverNote")}</span>
-            </p>
-
-            {ringDisplay === null ? null : (
-              <section
-                className="ring-panel"
-                aria-label={tr("ringPanelAria")}
-                data-ring-status={
-                  !ringDisplay.active
-                    ? "inactive"
-                    : ringDisplay.hasDangerCells
-                      ? "shrunk"
-                      : "active"
-                }
-              >
-                <div className="ring-panel-head">
-                  <strong>{tr("ringStatusLabel")}</strong>
-                  <label className="ring-toggle">
-                    <input
-                      type="checkbox"
-                      checked={showRingOverlay}
-                      onChange={(event) =>
-                        setShowRingOverlay(event.currentTarget.checked)
-                      }
-                    />
-                    {tr("ringToggle")}
-                  </label>
-                </div>
-                <p className="ring-status">
-                  {ringStatusText(ringDisplay, language)}
-                </p>
-                {showRingOverlay && ringDamageMarkers.length > 0 ? (
-                  <div className="ring-markers" data-ring-damage-markers>
-                    <span className="ring-markers-title">
-                      {tr("ringDamageListTitle")}
-                    </span>
-                    <ul>
-                      {ringDamageMarkers.map((marker, index) => (
-                        <li key={`${marker.actorId}-${marker.round}-${index}`}>
-                          {ringDamageMarkerText(marker, language)}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-              </section>
-            )}
-
-            {postMoveCue === null ? null : (
-              <p
-                className="post-move-shots-cue"
-                data-rules-cue="post-move-shots"
-                data-rules-version={recordedRulesVersion ?? undefined}
-              >
-                {postMoveCue}
-              </p>
-            )}
-
-            {viewerImportPanel}
 
             {isReplay ? (
               <div
@@ -1836,6 +1779,68 @@ export function App() {
               </>
             )}
 
+            <p className="terrain-note">
+              <strong>{tr("terrainCoverLabel")}</strong>{" "}
+              <span>{tr("terrainCoverNote")}</span>
+            </p>
+
+            {ringDisplay === null ? null : (
+              <section
+                className="ring-panel"
+                aria-label={tr("ringPanelAria")}
+                data-ring-status={
+                  !ringDisplay.active
+                    ? "inactive"
+                    : ringDisplay.hasDangerCells
+                      ? "shrunk"
+                      : "active"
+                }
+              >
+                <div className="ring-panel-head">
+                  <strong>{tr("ringStatusLabel")}</strong>
+                  <label className="ring-toggle">
+                    <input
+                      type="checkbox"
+                      checked={showRingOverlay}
+                      onChange={(event) =>
+                        setShowRingOverlay(event.currentTarget.checked)
+                      }
+                    />
+                    {tr("ringToggle")}
+                  </label>
+                </div>
+                <p className="ring-status">
+                  {ringStatusText(ringDisplay, language)}
+                </p>
+                {showRingOverlay && ringDamageMarkers.length > 0 ? (
+                  <div className="ring-markers" data-ring-damage-markers>
+                    <span className="ring-markers-title">
+                      {tr("ringDamageListTitle")}
+                    </span>
+                    <ul>
+                      {ringDamageMarkers.map((marker, index) => (
+                        <li key={`${marker.actorId}-${marker.round}-${index}`}>
+                          {ringDamageMarkerText(marker, language)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </section>
+            )}
+
+            {postMoveCue === null ? null : (
+              <p
+                className="post-move-shots-cue"
+                data-rules-cue="post-move-shots"
+                data-rules-version={recordedRulesVersion ?? undefined}
+              >
+                {postMoveCue}
+              </p>
+            )}
+
+            {replayStatusPanel}
+
             {error === null ? null : (
               <p className="error-banner" role="alert">
                 {tr("startError", {
@@ -1862,11 +1867,18 @@ export function App() {
 
               <PlayerRoster frame={currentFrame} language={language} />
             </div>
-            <RoundDetailsPanel
-              replay={replay}
-              cursor={safeCursor}
-              language={language}
-            />
+            <aside className="play-sidebar">
+              <MatchResultsPanel
+                replay={replay}
+                cursor={safeCursor}
+                language={language}
+              />
+              <RoundDetailsPanel
+                replay={replay}
+                cursor={safeCursor}
+                language={language}
+              />
+            </aside>
           </div>
         </main>
       )}

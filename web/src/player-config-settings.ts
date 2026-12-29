@@ -35,6 +35,7 @@ export interface PlayerConfigSettingsLabels {
   readonly jsonLabel: string;
   readonly jsonPlaceholder: string;
   readonly loadJson: string;
+  readonly advancedFileLabel: string;
   readonly fileLabel: string;
   readonly fileHint: string;
   readonly exportButton: string;
@@ -76,6 +77,7 @@ const EN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
   jsonPlaceholder:
     '{"teamMode":"ffa","players":[...],"providers":[...]}',
   loadJson: "Validate & load JSON",
+  advancedFileLabel: "Advanced: import JSON file",
   fileLabel: "Import JSON file",
   fileHint: "Imported files are read locally in the browser; nothing is uploaded.",
   exportButton: "Export CLI configuration JSON",
@@ -117,6 +119,7 @@ const ZH_CN_LABELS: PlayerConfigSettingsLabels = Object.freeze({
   jsonPlaceholder:
     '{"teamMode":"ffa","players":[...],"providers":[...]}',
   loadJson: "校验并载入 JSON",
+  advancedFileLabel: "高级：导入 JSON 文件",
   fileLabel: "导入 JSON 文件",
   fileHint: "导入文件只在浏览器本地读取，不会上传。",
   exportButton: "导出 CLI 配置 JSON",

@@ -14,30 +14,29 @@ export type ViewerImportOrigin = "file" | "saved-match";
 export interface ViewerImportPanelProps {
   readonly language: Language;
   readonly error: ViewerImportError | null;
+  readonly onFileSelected: (file: File) => void;
+}
+
+export interface ViewerReplayStatusPanelProps {
+  readonly language: Language;
   readonly imported: ImportedViewerMatch | null;
   readonly origin?: ViewerImportOrigin | null;
-  readonly onFileSelected: (file: File) => void;
   readonly onExitImported: () => void;
 }
 
 /**
- * Play-page `ai-arena-viewer-export/1` reader/import UI. Local file input reads
- * locally only (no fetch/upload); direct saved-match replay is identified by
- * `origin="saved-match"` and exits back to History. Both paths use the same
- * viewer validation/authority: authenticity is never claimed, and a declared
- * driver kind is labelled declared rather than proof.
+ * History-only optional/advanced external replay importer for
+ * `ai-arena-viewer-export/1` spectator JSON. File input reads locally only
+ * (no fetch/upload). Direct saved-match replay and provenance/exit status are
+ * shown on the Play board by `ViewerReplayStatusPanel`.
  */
 export function ViewerImportPanel({
   language,
   error,
-  imported,
-  origin = null,
   onFileSelected,
-  onExitImported,
 }: ViewerImportPanelProps) {
   const titleId = useId();
   const fileId = useId();
-  const savedMatch = imported !== null && origin === "saved-match";
 
   return (
     <section
@@ -51,19 +50,9 @@ export function ViewerImportPanel({
           <h2 id={titleId}>{t(language, "viewerImportTitle")}</h2>
         </div>
       </div>
-      <p className="viewer-import-hint">
-        {t(
-          language,
-          savedMatch ? "viewerImportSavedMatchHint" : "viewerImportHint",
-        )}
-      </p>
+      <p className="viewer-import-hint">{t(language, "viewerImportHint")}</p>
       <p className="viewer-import-note">
-        {t(
-          language,
-          savedMatch
-            ? "viewerImportSavedMatchNote"
-            : "viewerImportNoNetworkNote",
-        )}
+        {t(language, "viewerImportNoNetworkNote")}
       </p>
 
       <label className="viewer-import-file" htmlFor={fileId}>
@@ -93,47 +82,83 @@ export function ViewerImportPanel({
           <p>{viewerImportErrorMessage(error, language)}</p>
         </div>
       )}
+    </section>
+  );
+}
 
-      {imported === null ? null : (
-        <div className="viewer-import-active" data-viewer-import-active>
-          <strong>
+/**
+ * Play-board replay provenance/exit state only. It contains no file-import
+ * controls; external file import lives in the optional History disclosure.
+ */
+export function ViewerReplayStatusPanel({
+  language,
+  imported,
+  origin = null,
+  onExitImported,
+}: ViewerReplayStatusPanelProps) {
+  const titleId = useId();
+  if (imported === null) {
+    return null;
+  }
+  const savedMatch = origin === "saved-match";
+  return (
+    <section
+      className="viewer-import viewer-import-status"
+      aria-labelledby={titleId}
+      data-section="viewer-replay-status"
+    >
+      <div className="viewer-import-head">
+        <div>
+          <p className="eyebrow">{t(language, "viewerImportEyebrow")}</p>
+          <h2 id={titleId}>
             {t(
               language,
               savedMatch
                 ? "viewerImportSavedMatchTitle"
                 : "viewerImportImportedTitle",
             )}
-          </strong>
-          <p>
-            {t(
-              language,
-              savedMatch
-                ? "viewerImportSavedMatchAuthenticity"
-                : "viewerImportAuthenticity",
-            )}
-          </p>
-          <p>{viewerImportDriverLabel(imported.metadata, language)}</p>
-          <p>
-            {t(language, "viewerImportSource", {
-              schema: imported.metadata.sourceLogSchema,
-              seed: imported.seed,
-              players: imported.playerCount,
-              rounds: imported.replay.rounds.length,
-            })}
-          </p>
-          <button
-            type="button"
-            className="btn btn-ink"
-            data-action="exit-imported-replay"
-            onClick={onExitImported}
-          >
-            {t(
-              language,
-              savedMatch ? "viewerImportExitSavedMatch" : "viewerImportExit",
-            )}
-          </button>
+          </h2>
         </div>
-      )}
+      </div>
+      <p className="viewer-import-note">
+        {t(
+          language,
+          savedMatch
+            ? "viewerImportSavedMatchNote"
+            : "viewerImportNoNetworkNote",
+        )}
+      </p>
+
+      <div className="viewer-import-active" data-viewer-import-active>
+        <p>
+          {t(
+            language,
+            savedMatch
+              ? "viewerImportSavedMatchAuthenticity"
+              : "viewerImportAuthenticity",
+          )}
+        </p>
+        <p>{viewerImportDriverLabel(imported.metadata, language)}</p>
+        <p>
+          {t(language, "viewerImportSource", {
+            schema: imported.metadata.sourceLogSchema,
+            seed: imported.seed,
+            players: imported.playerCount,
+            rounds: imported.replay.rounds.length,
+          })}
+        </p>
+        <button
+          type="button"
+          className="btn btn-ink"
+          data-action="exit-imported-replay"
+          onClick={onExitImported}
+        >
+          {t(
+            language,
+            savedMatch ? "viewerImportExitSavedMatch" : "viewerImportExit",
+          )}
+        </button>
+      </div>
     </section>
   );
 }

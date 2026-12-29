@@ -324,12 +324,17 @@ strategies in the browser; there are no provider/model/network calls.
 - **Board/rules**: default 19×19 FFA board with **4% default obstacle density**
   from the effective normalized rules; 2–4 players, seeded layout, full
   canonical settled events and `replay.ranking` from the accepted engine.
-- **Navigation**: Home presents the start path with a prominent **Start offline
-  practice** action plus links to New Match, History, and the script-only
-  Leaderboard. New Match explicitly chooses offline practice or an
+- **Navigation**: The default page is the existing Play board with primary
+  **Start offline practice** and **New match** actions and normal navigation to
+  New match, History, the script-only Leaderboard, and Settings (no separate
+  Home landing/cards page). New Match explicitly chooses offline practice or an
   operator-approved template; model templates are never selected by default.
   History is the sole saved-match job list (pause/resume, direct completed
-  replay watch, spectator download, scorecard, and local file import).
+  replay watch, spectator download, scorecard, and an optional **Advanced:
+  import external replay** disclosure). Play has no file-import controls; it
+  keeps replay provenance/watch/exit state, and replay transport sits directly
+  under the canvas before terrain/ring/info. Final Results and Round Details are
+  separate sidebar regions so Results does not share the Round Details scrollbar.
 - **Square Canvas**: the CSS box is square (`aspect-ratio: 1 / 1`) and backing
   pixels are derived from the CSS layout side × uniform device pixel ratio
   (`round(min(CSS width, CSS height) × DPR)`), so cells stay square on phones
@@ -418,9 +423,14 @@ a localized read-only reason and never offer Resume; an unexpected resume race
 maps `resume_blocked` to the localized protocol-unsupported error. History
 supports pause/resume for eligible jobs, direct **Watch replay** for completed
 jobs through the same bounded export route and viewer-import validation,
-download/export, completed-match scorecard, and local file import. New Match's
-template section and History's job list share one data/mutation hook (History
-polls active job status) and one replay-ingestion session/generation guard. The Web server consumes the
+download/export, completed-match scorecard, and an optional advanced external
+replay import disclosure. New Match's template section and History's job list
+share one data/mutation hook (History polls active job status) and one
+replay-ingestion session/generation guard; the Play board contains no file
+import controls. Settings keeps paste/validate/export primary and puts the JSON
+file picker in an optional advanced disclosure. The scorecard is per completed
+local job and does not verify imported viewer-file authenticity or create a
+model leaderboard. The Web server consumes the
 shared `match-jobs` service instead of touching manifests, locks, checkpoints
 or runner hooks directly. Active new-job concurrency caps and the shared
 per-match lock are enforced across CLI checkpoint and Web paths, so concurrent

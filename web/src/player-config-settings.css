@@ -106,6 +106,30 @@
   font-size: 0.95rem;
 }
 
+
+.player-config-file-advanced {
+  min-width: 0;
+  border: 1.5px solid rgba(43, 41, 37, 0.24);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: rgba(255, 247, 230, 0.55);
+}
+
+.player-config-file-advanced summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.player-config-file-advanced[open] summary {
+  margin-bottom: 8px;
+}
+
+.player-config-file-advanced .player-config-file-field {
+  margin-bottom: 6px;
+}
+
 .player-config-json-field,
 .player-config-file-field {
   display: grid;

@@ -180,6 +180,22 @@ export function PlayerConfigSettingsSection({
             {text.loadJson}
           </button>
 
+          <button
+            type="button"
+            className="btn btn-ink"
+            data-action="export-player-config-json"
+            onClick={onExport}
+            disabled={!canExport}
+          >
+            {text.exportButton}
+          </button>
+        </div>
+
+        <details
+          className="player-config-file-advanced"
+          data-section="player-config-file-advanced"
+        >
+          <summary>{text.advancedFileLabel}</summary>
           <label className="player-config-file-field" htmlFor={fileId}>
             <span>{text.fileLabel}</span>
             <input
@@ -195,18 +211,8 @@ export function PlayerConfigSettingsSection({
               }}
             />
           </label>
-
-          <button
-            type="button"
-            className="btn btn-ink"
-            data-action="export-player-config-json"
-            onClick={onExport}
-            disabled={!canExport}
-          >
-            {text.exportButton}
-          </button>
-        </div>
-        <p className="player-config-file-hint">{text.fileHint}</p>
+          <p className="player-config-file-hint">{text.fileHint}</p>
+        </details>
 
         {errors.length > 0 ? (
           <div className="player-config-errors" role="alert">

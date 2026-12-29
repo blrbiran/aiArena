@@ -107,8 +107,8 @@ requests require the exact loopback Host, same-origin `Origin`,
 browser never submits configs, models, credentials, or paths. Read-only GETs
 never auto-start/resume jobs.
 
-Use `docs/BROWSER-SMOKE-PLAN.md` for the browser checklist (home Start script,
-replay/history/results/benchmark, desktop/mobile/keyboard, New Match
+Use `docs/BROWSER-SMOKE-PLAN.md` for the browser checklist (default Play board
+Start script, replay/history/results/benchmark, desktop/mobile/keyboard, New Match
 offline/approved choice, History sole job list with direct watch/download and
 scorecard, isolated fake template). Note the checked commit/scope in the plan.
 

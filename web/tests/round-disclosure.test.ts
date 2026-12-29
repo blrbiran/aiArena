@@ -69,11 +69,19 @@ test("desktop details column beside board, mobile details below with internal sc
     playGrid,
     /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(290px,\s*340px\)/,
   );
+  const sidebar = css.match(/\.play-sidebar\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(sidebar, /display:\s*flex/);
+  assert.match(sidebar, /position:\s*sticky/);
+  assert.match(sidebar, /max-height:/);
+  const resultsPanel =
+    css.match(/\.play-sidebar\s*>\s*\.results-panel\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(resultsPanel, /flex:\s*0 0 auto/);
+  assert.match(resultsPanel, /overflow:\s*visible/);
   const detailsPanel =
-    css.match(/\.play-grid\s*>\s*\.details-panel\s*\{([^}]*)\}/)?.[1] ?? "";
+    css.match(/\.play-sidebar\s*>\s*\.details-panel\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(detailsPanel, /display:\s*flex/);
-  assert.match(detailsPanel, /position:\s*sticky/);
-  assert.match(detailsPanel, /max-height:/);
+  assert.match(detailsPanel, /flex:\s*1 1 auto/);
+  assert.match(detailsPanel, /min-height:\s*0/);
   assert.match(detailsPanel, /overflow-y:\s*auto/);
   const roundList =
     css.match(/\.details-panel\s+\.round-list\s*\{([^}]*)\}/)?.[1] ?? "";
@@ -89,10 +97,13 @@ test("desktop details column beside board, mobile details below with internal sc
   const media900 = css.slice(mediaStart, mobileStart);
   const mobileGrid = media900.match(/\.play-grid\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(mobileGrid, /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  const mobileSidebar =
+    media900.match(/\.play-sidebar\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(mobileSidebar, /position:\s*static/);
+  assert.match(mobileSidebar, /max-height:\s*none/);
   const mobileDetails =
-    media900.match(/\.play-grid\s*>\s*\.details-panel\s*\{([^}]*)\}/)?.[1] ??
+    media900.match(/\.play-sidebar\s*>\s*\.details-panel\s*\{([^}]*)\}/)?.[1] ??
     "";
-  assert.match(mobileDetails, /position:\s*static/);
   assert.match(mobileDetails, /max-height:\s*min\(/);
   assert.match(mobileDetails, /overflow-y:\s*auto/);
 

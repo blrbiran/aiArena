@@ -41,9 +41,14 @@ finishing.
 
 ## Browser checklist
 
-1. **Home / New Match — Start (local script or approved template)**
-   - Load **Home**; confirm the practice, New Match, History and
-     script-only Leaderboard entries, plus the EN/简体中文 switch.
+1. **Default Play board / New Match — Start (local script or approved template)**
+   - Load the app; confirm the default page is the Play board (no separate Home
+     landing/cards page), with primary **Start offline practice** / **New match**
+     actions, accessible New match, History, script-only Leaderboard and
+     Settings navigation, plus the EN/简体中文 switch.
+   - Confirm Play has no file-import controls, replay transport sits directly
+     under the canvas before terrain/ring/info when a replay is loaded, and
+     Final Results is a separate region from the scrollable Round Details.
    - Click **Start offline practice**. It opens the replay board and runs the local offline script simulation only (no
      provider/model/network calls; no browser credentials). Confirm the board
      renders, round pill advances, play/pause/step/speed/scrubber work, and no
@@ -63,9 +68,10 @@ finishing.
      panel; verify invalid/oversized/wrong-schema files leave the active replay
      unchanged, and Exit returns to the local Script Start replay. In History,
      verify **Watch replay** on a completed local job uses the same bounded
-     viewer validation without manual download/reupload, while Download and
-     local file import remain available; stale loads cancel on navigation or
-     newer selection. With History realistically scrolled (for example after
+     viewer validation without manual download/reupload, while Download and the
+     optional collapsed **Advanced: import external replay** disclosure remain
+     available; stale loads cancel on navigation or newer selection. Play must
+     show replay provenance/watch/exit state without any file input. With History realistically scrolled (for example after
      opening a scorecard), keyboard-activating Watch replay should position and
      focus the replay heading at the top of the viewport, and replay scrubbing
      should not steal focus. The loaded panel should identify it as a
@@ -106,11 +112,14 @@ finishing.
    - Mobile 375px: board remains square/usable; details panel moves below the
      board with internal scrolling; no horizontal page overflow; ring/terrain
      notes and controls wrap; touch targets remain usable.
-   - Keyboard: tab through Home/New Match mode choices, Start/transport/ring
-     toggle/round disclosure/import/History job controls including Watch replay
-     and Scorecard/language/benchmark actions with visible focus; space/enter
-     activate; select/range/checkbox controls work; language buttons expose
-     `aria-pressed`; headings/landmarks/aria labels identify regions.
+   - Keyboard: tab through default Play primary actions, replay
+     transport/ring toggle/round disclosure, New Match mode choices, History
+     job controls including Watch replay/Scorecard and the collapsed advanced
+     external importer, Settings paste/JSON load/export and its collapsed
+     advanced JSON-file picker, and language/benchmark actions with visible
+     focus; space/enter activate; select/range/checkbox controls work; language
+     buttons expose `aria-pressed`; headings/landmarks/aria labels identify
+     regions.
 
 ## Recorded validation for this lane
 

@@ -1,31 +1,15 @@
 import type { Language } from "./i18n.ts";
 
 export interface NavigationText {
-  readonly navHome: string;
   readonly navNewMatch: string;
   readonly navHistory: string;
   readonly navLeaderboard: string;
-  readonly landingEyebrow: string;
-  readonly landingTitle: string;
-  readonly landingLede: string;
   readonly practiceEyebrow: string;
   readonly practiceTitle: string;
   readonly practiceBody: string;
   readonly practiceStart: string;
   readonly practiceSettings: string;
   readonly practiceLocalNote: string;
-  readonly modelEyebrow: string;
-  readonly modelTitle: string;
-  readonly modelBody: string;
-  readonly modelOpen: string;
-  readonly historyEyebrow: string;
-  readonly historyTitle: string;
-  readonly historyBody: string;
-  readonly historyOpen: string;
-  readonly leaderboardEyebrow: string;
-  readonly leaderboardTitle: string;
-  readonly leaderboardBody: string;
-  readonly leaderboardOpen: string;
   readonly historyPageEyebrow: string;
   readonly historyPageTitle: string;
   readonly historyPageLede: string;
@@ -33,6 +17,8 @@ export interface NavigationText {
   readonly historyJobsTitle: string;
   readonly historyJobsHint: string;
   readonly historyJobsEmpty: string;
+  readonly historyAdvancedImportLabel: string;
+  readonly historyAdvancedImportHint: string;
   readonly watchReplay: string;
   readonly watchLoading: string;
   readonly newMatchEyebrow: string;
@@ -52,14 +38,9 @@ export const NAVIGATION_MESSAGES: Readonly<
   Record<Language, NavigationText>
 > = Object.freeze({
   en: Object.freeze({
-    navHome: "Home",
     navNewMatch: "New match",
     navHistory: "History",
     navLeaderboard: "Leaderboard",
-    landingEyebrow: "Start here",
-    landingTitle: "Choose how to play",
-    landingLede:
-      "Start offline practice now, open an approved template in New Match, review saved matches in History, or inspect script-benchmark data.",
     practiceEyebrow: "Instant start",
     practiceTitle: "Offline practice",
     practiceBody:
@@ -68,31 +49,19 @@ export const NAVIGATION_MESSAGES: Readonly<
     practiceSettings: "Practice settings",
     practiceLocalNote:
       "Runs only the built-in local script simulation; the Players & providers draft is not used here.",
-    modelEyebrow: "Server-approved only",
-    modelTitle: "Approved templates",
-    modelBody:
-      "Open New Match to start an operator-approved script or model template. Model templates are never selected by default; model matches can make billable server requests. The browser never supplies providers, endpoints, models, or credentials.",
-    modelOpen: "Open New Match",
-    historyEyebrow: "Saved locally",
-    historyTitle: "History & replays",
-    historyBody:
-      "Pause or resume saved matches, watch completed replays directly, download their spectator exports, or import a local export. Completed matches also show their scorecard.",
-    historyOpen: "Open History",
-    leaderboardEyebrow: "Script benchmark only",
-    leaderboardTitle: "Leaderboard",
-    leaderboardBody:
-      "Review imported offline script-benchmark summaries with their original BatchResults intervals. Script data is never treated as a model ranking.",
-    leaderboardOpen: "Open Leaderboard",
     historyPageEyebrow: "Saved matches",
     historyPageTitle: "History",
     historyPageLede:
-      "Track saved jobs, pause or resume where allowed, watch completed matches directly, download exports, or view a completed match scorecard. Start offline practice or approved templates from New Match; status refresh is read-only and no browser-supplied provider, endpoint, or credential is accepted.",
+      "Track saved jobs, pause or resume where allowed, watch completed matches directly, download exports, or view a completed match scorecard. Start offline practice or approved templates from the Play board or New Match; optional external replay import is under Advanced. Status refresh is read-only and no browser-supplied provider, endpoint, or credential is accepted.",
     historyJobsEyebrow: "Local match store",
     historyJobsTitle: "Saved matches",
     historyJobsHint:
       "Watch completed matches directly, download their spectator JSON, pause or resume where allowed, and view completed match scorecards. Start new matches from New Match.",
     historyJobsEmpty:
       "No saved matches yet. Start offline practice or an approved template from New Match.",
+    historyAdvancedImportLabel: "Advanced: import external replay",
+    historyAdvancedImportHint:
+      "Optional: load a local ai-arena-viewer-export/1 JSON file. It uses the same viewer validation and unclaimed authenticity as Watch replay and is never uploaded.",
     watchReplay: "Watch replay",
     watchLoading: "Loading replay…",
     newMatchEyebrow: "Start a match",
@@ -111,14 +80,9 @@ export const NAVIGATION_MESSAGES: Readonly<
       "Match {id} started. Track progress, pause or resume, and watch the replay in History.",
   }),
   "zh-CN": Object.freeze({
-    navHome: "首页",
     navNewMatch: "新对局",
     navHistory: "历史",
     navLeaderboard: "排行榜",
-    landingEyebrow: "从这里开始",
-    landingTitle: "选择游玩方式",
-    landingLede:
-      "立即开始离线练习、在新对局中打开已批准模板、在历史中查看已保存对局，或查看脚本基准数据。",
     practiceEyebrow: "立即开始",
     practiceTitle: "离线练习",
     practiceBody:
@@ -127,30 +91,18 @@ export const NAVIGATION_MESSAGES: Readonly<
     practiceSettings: "练习设置",
     practiceLocalNote:
       "仅运行内置本地脚本模拟；此处不使用「玩家与服务商」草稿。",
-    modelEyebrow: "仅限服务器批准",
-    modelTitle: "已批准模板",
-    modelBody:
-      "打开新对局以启动服务器批准的脚本或模型模板。默认不会选中模型模板；模型对局可能产生服务端计费请求。浏览器不提交线路、端点、模型或凭证。",
-    modelOpen: "打开新对局",
-    historyEyebrow: "本地保存",
-    historyTitle: "历史与回放",
-    historyBody:
-      "暂停或继续已保存对局，直接观看已完成回放、下载观战导出或导入本地导出；已完成对局还可查看记分卡。",
-    historyOpen: "打开历史",
-    leaderboardEyebrow: "仅限脚本基准",
-    leaderboardTitle: "排行榜",
-    leaderboardBody:
-      "查看导入的离线脚本基准摘要及其原始 BatchResults 区间。脚本数据绝不当作模型排名。",
-    leaderboardOpen: "打开排行榜",
     historyPageEyebrow: "已保存对局",
     historyPageTitle: "历史",
     historyPageLede:
-      "查看已保存对局、在允许时暂停或继续、直接观看已完成对局、下载导出或查看记分卡。请在新对局中开始离线练习或已批准模板；刷新状态只读取状态，浏览器不提交线路、端点或凭证。",
+      "查看已保存对局、在允许时暂停或继续、直接观看已完成对局、下载导出或查看记分卡。请从对战棋盘或新对局页开始离线练习或已批准模板；可选的外部回放导入位于「高级」中。刷新状态只读取状态，浏览器不提交线路、端点或凭证。",
     historyJobsEyebrow: "本地对局存储",
     historyJobsTitle: "已保存对局",
     historyJobsHint:
       "直接观看已完成对局、下载观战 JSON、在允许时暂停或继续，并查看已完成对局记分卡。开始新对局请前往新对局页。",
     historyJobsEmpty: "还没有已保存对局。请在新对局页开始离线练习或已批准模板。",
+    historyAdvancedImportLabel: "高级：导入外部回放",
+    historyAdvancedImportHint:
+      "可选：选择本地 ai-arena-viewer-export/1 JSON 导出文件。它与「观看回放」使用相同的观战校验且真实性未声明，文件不会上传。",
     watchReplay: "观看回放",
     watchLoading: "正在加载回放…",
     newMatchEyebrow: "开始对局",

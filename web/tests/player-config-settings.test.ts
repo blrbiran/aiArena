@@ -491,8 +491,16 @@ test("integration section renders both locales, field errors, exported JSON and 
   assert.match(enMarkup, /data-action="export-player-config-json"/);
   assert.match(enMarkup, /name="player-config-json-input"/);
   assert.match(enMarkup, /name="player-config-export-output"/);
+  assert.match(enMarkup, /data-section="player-config-file-advanced"/);
+  assert.match(enMarkup, /<details class="player-config-file-advanced"/);
+  assert.match(enMarkup, /<summary>Advanced: import JSON file<\/summary>/);
   assert.match(enMarkup, /type="file"/);
   assert.match(enMarkup, /name="player-config-file"/);
+  assert.ok(
+    enMarkup.indexOf('name="player-config-json-input"') <
+      enMarkup.indexOf('name="player-config-file"'),
+    "paste/load JSON stays primary; file import is the optional advanced disclosure",
+  );
   assert.match(enMarkup, /value="Demo Alpha"/);
   assert.match(enMarkup, /value="EXAMPLE_PROVIDER_API_KEY"/);
   assert.match(enMarkup, /data-error-path="players\[0\]\.model"/);
@@ -543,7 +551,7 @@ test("integration section renders both locales, field errors, exported JSON and 
   const appSource = readFileSync(path.join(WEB_SRC, "App.tsx"), "utf8");
   assert.match(appSource, /<PlayerConfigSettingsSection/);
   assert.match(appSource, /tr\("startLocalOnlyNote"\)/);
-  assert.equal((appSource.match(/className=\{`nav-tab/g) ?? []).length, 2);
+  assert.equal((appSource.match(/className=\{`nav-tab/g) ?? []).length, 1);
   assert.equal(/type=["']password["']/i.test(appSource), false);
 });
 
