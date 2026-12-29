@@ -15,6 +15,7 @@ import {
   DURABLE_MAX_ATTEMPTS_DEFAULT,
 } from "./resume-hooks.ts";
 import { exportViewerLog } from "./viewer-export.ts";
+import { isStrictSerializedDate } from "./serialized-date.ts";
 import {
   buildWebMatchTemplateCreateOptionsRaw,
   type WebMatchTemplateBudgetSummary,
@@ -56,9 +57,21 @@ export const WEB_MATCH_PHASES: readonly WebMatchPhase[] = Object.freeze([
   "error",
 ]);
 
+export type PublicMatchJobSource =
+  | "offline-practice"
+  | "script"
+  | "model";
+
+export const PUBLIC_MATCH_JOB_SOURCES: readonly PublicMatchJobSource[] =
+  Object.freeze(["offline-practice", "script", "model"]);
+
 /** Whitelist-safe projection sent to the browser. Never contains paths, config or credentials. */
 export interface PublicMatchJob {
   readonly id: string;
+  /** Existing stored created/saved timestamp; omitted for old records without one. */
+  readonly createdAt?: string;
+  /** Safe stored operational source/kind, not an authenticity claim. */
+  readonly source?: PublicMatchJobSource;
   readonly templateId: string | null;
   readonly phase: WebMatchPhase;
   readonly settledRounds: number;
@@ -254,6 +267,26 @@ function sanitizePublicJob(value: unknown): PublicMatchJob {
       "Match service returned an invalid match id",
     );
   }
+  const createdAt = value.createdAt;
+  if (createdAt !== undefined && !isStrictSerializedDate(createdAt)) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned an invalid createdAt timestamp",
+    );
+  }
+  const source = value.source;
+  if (
+    source !== undefined &&
+    (typeof source !== "string" ||
+      !(PUBLIC_MATCH_JOB_SOURCES as readonly string[]).includes(source))
+  ) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned an invalid job source",
+    );
+  }
   const templateId = value.templateId;
   if (
     templateId !== null &&
@@ -349,6 +382,12 @@ function sanitizePublicJob(value: unknown): PublicMatchJob {
   }
   return Object.freeze({
     id,
+    ...(createdAt === undefined
+      ? {}
+      : { createdAt: createdAt as string }),
+    ...(source === undefined
+      ? {}
+      : { source: source as PublicMatchJobSource }),
     templateId,
     phase: phase as WebMatchPhase,
     settledRounds,

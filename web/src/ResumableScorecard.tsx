@@ -51,6 +51,39 @@ function unscoredReasonText(
     : `${t(language, key)} — ${reason.message}`;
 }
 
+function SplitValue({
+  language,
+  messageKey,
+  value,
+}: {
+  readonly language: Language;
+  readonly messageKey: MessageKey;
+  readonly value: string;
+}) {
+  const marker = "\u0000";
+  const template = t(language, messageKey, { value: marker });
+  const markerIndex = template.indexOf(marker);
+  const before =
+    markerIndex < 0 ? template : template.slice(0, markerIndex);
+  const after =
+    markerIndex < 0 ? "" : template.slice(markerIndex + marker.length);
+  return (
+    <>
+      <span className="resumable-scorecard-metric-label">{before}</span>
+      <strong className="resumable-scorecard-metric-value">{value}</strong>
+      {after.length === 0 ? null : (
+        <span className="resumable-scorecard-metric-after">{after}</span>
+      )}
+    </>
+  );
+}
+
+function coverageWarning(
+  metric: ScorecardRawMetric,
+): boolean {
+  return metric.denominator > 0 && metric.numerator < metric.denominator;
+}
+
 function CoverageLines({
   coverage,
   language,
@@ -59,29 +92,82 @@ function CoverageLines({
   readonly language: Language;
 }) {
   const abstainReasons = Object.entries(coverage.abstainReasons);
+  const decisionFull = t(language, "resumableScorecardDecisionCoverage", {
+    value: formatMetric(coverage.decisionCoverage, language),
+  });
+  const actionFull = t(language, "resumableScorecardActionCoverage", {
+    value: formatMetric(coverage.actionCoverage, language),
+  });
+  const missingFull = t(language, "resumableScorecardMissingDecisions", {
+    missing: coverage.missingDecisionRecords,
+    unexpected:
+      "unexpectedDecisionRecords" in coverage
+        ? (coverage as ScorecardCoverage).unexpectedDecisionRecords
+        : 0,
+  });
+  const missingWarning =
+    coverage.missingDecisionRecords > 0 ||
+    ("unexpectedDecisionRecords" in coverage &&
+      (coverage as ScorecardCoverage).unexpectedDecisionRecords > 0);
   return (
     <ul className="resumable-scorecard-coverage">
-      <li>
-        {t(language, "resumableScorecardDecisionCoverage", {
-          value: formatMetric(coverage.decisionCoverage, language),
-        })}
+      <li
+        className={`resumable-scorecard-coverage-item ${
+          coverageWarning(coverage.decisionCoverage)
+            ? "is-warning"
+            : "is-normal"
+        }`}
+        data-coverage="decision"
+        data-full-text={decisionFull}
+        data-warning={
+          coverageWarning(coverage.decisionCoverage) ? "true" : undefined
+        }
+      >
+        <SplitValue
+          language={language}
+          messageKey="resumableScorecardDecisionCoverage"
+          value={formatMetric(coverage.decisionCoverage, language)}
+        />
       </li>
-      <li>
-        {t(language, "resumableScorecardActionCoverage", {
-          value: formatMetric(coverage.actionCoverage, language),
-        })}
+      <li
+        className={`resumable-scorecard-coverage-item ${
+          coverageWarning(coverage.actionCoverage)
+            ? "is-warning"
+            : "is-normal"
+        }`}
+        data-coverage="action"
+        data-full-text={actionFull}
+        data-warning={
+          coverageWarning(coverage.actionCoverage) ? "true" : undefined
+        }
+      >
+        <SplitValue
+          language={language}
+          messageKey="resumableScorecardActionCoverage"
+          value={formatMetric(coverage.actionCoverage, language)}
+        />
       </li>
-      <li>
-        {t(language, "resumableScorecardMissingDecisions", {
-          missing: coverage.missingDecisionRecords,
-          unexpected:
-            "unexpectedDecisionRecords" in coverage
-              ? (coverage as ScorecardCoverage).unexpectedDecisionRecords
-              : 0,
-        })}
+      <li
+        className={`resumable-scorecard-coverage-item ${
+          missingWarning ? "is-warning" : "is-normal"
+        }`}
+        data-coverage="missing"
+        data-full-text={missingFull}
+        data-warning={missingWarning ? "true" : undefined}
+      >
+        {missingFull}
       </li>
       {abstainReasons.length === 0 ? null : (
-        <li>
+        <li
+          className="resumable-scorecard-coverage-item is-warning"
+          data-coverage="abstain"
+          data-warning="true"
+          data-full-text={t(language, "resumableScorecardAbstainReasons", {
+            reasons: abstainReasons
+              .map(([reason, count]) => `${reason}: ${count}`)
+              .join(", "),
+          })}
+        >
           {t(language, "resumableScorecardAbstainReasons", {
             reasons: abstainReasons
               .map(([reason, count]) => `${reason}: ${count}`)
@@ -100,51 +186,88 @@ function MetricLines({
   readonly metrics: ScorecardMetrics;
   readonly language: Language;
 }) {
-  const rows: ReadonlyArray<readonly [MessageKey, string]> = [
+  const rows: ReadonlyArray<
+    readonly [MessageKey, string, string, boolean]
+  > = [
     [
       "resumableScorecardShots",
       formatMetric(metrics.shots, language),
+      "shots",
+      false,
     ],
     [
       "resumableScorecardHits",
       formatMetric(metrics.hits, language),
+      "hits",
+      false,
     ],
     [
       "resumableScorecardDirect",
       formatMetric(metrics.direct, language),
+      "direct",
+      false,
     ],
     [
       "resumableScorecardGraze",
       formatMetric(metrics.graze, language),
+      "graze",
+      false,
     ],
     [
       "resumableScorecardDamage",
       formatMetric(metrics.actualDamage, language),
+      "damage",
+      false,
     ],
     [
       "resumableScorecardBlocked",
       formatMetric(metrics.blocked, language),
+      "blocked",
+      (metrics.blocked?.numerator ?? 0) > 0,
     ],
     [
       "resumableScorecardReloadOpportunities",
       formatMetric(metrics.reloadingOpportunities, language),
+      "reload-opportunities",
+      false,
     ],
     [
       "resumableScorecardReloadCompliance",
       formatMetric(metrics.reloadingCompliance, language),
+      "reload-compliance",
+      coverageWarning(metrics.reloadingCompliance),
     ],
     [
       "resumableScorecardLeadHit",
       formatMetric(metrics.leadHit, language),
+      "lead-hit",
+      false,
     ],
   ];
   return (
     <dl className="resumable-scorecard-metrics">
-      {rows.map(([key, value]) => (
-        <div key={key}>
-          <dt>{t(language, key, { value })}</dt>
-        </div>
-      ))}
+      {rows.map(([key, value, slug, warning]) => {
+        const fullText = t(language, key, { value });
+        return (
+          <div
+            key={key}
+            className={`resumable-scorecard-metric ${
+              warning ? "is-warning" : "is-normal"
+            }`}
+            data-metric={slug}
+            data-full-text={fullText}
+            data-warning={warning ? "true" : undefined}
+          >
+            <dt>
+              <SplitValue
+                language={language}
+                messageKey={key}
+                value={value}
+              />
+            </dt>
+          </div>
+        );
+      })}
     </dl>
   );
 }
@@ -156,35 +279,62 @@ export function ResumableScorecard({
 }: ResumableScorecardProps) {
   const panelId =
     matchId === undefined ? undefined : `resumable-scorecard-${matchId}`;
+  const officialRankingText = t(language, "resumableScorecardOfficialRanking", {
+    ranking: scorecard.officialRanking.join(" > "),
+  });
   return (
     <section
       id={panelId}
-      className="resumable-scorecard"
+      className={`resumable-scorecard ${
+        scorecard.scored ? "is-scored" : "is-unscored"
+      }`}
       aria-label={t(language, "resumableScorecardTitle")}
       data-provenance-claimed="false"
       data-score-status={scorecard.scoreStatus}
     >
-      <h4>{t(language, "resumableScorecardTitle")}</h4>
-      <p className="resumable-scorecard-status">
-        {scorecard.scored
-          ? t(language, "resumableScorecardScored")
-          : t(language, "resumableScorecardUnscored")}
-      </p>
-      <p>
-        {t(language, "resumableScorecardOfficialRanking", {
-          ranking: scorecard.officialRanking.join(" > "),
-        })}
+      <div className="resumable-scorecard-head">
+        <h4>{t(language, "resumableScorecardTitle")}</h4>
+        <p
+          className={`resumable-scorecard-status ${
+            scorecard.scored ? "is-scored" : "is-unscored"
+          }`}
+        >
+          <span className="resumable-scorecard-status-badge">
+            {scorecard.scored
+              ? t(language, "resumableScorecardScored")
+              : t(language, "resumableScorecardUnscored")}
+          </span>
+        </p>
+      </div>
+      <p
+        className="resumable-scorecard-ranking"
+        data-ranking="official"
+        data-full-text={officialRankingText}
+      >
+        {officialRankingText}
       </p>
       {scorecard.officialTeamRanking === null ? null : (
-        <p>
+        <p
+          className="resumable-scorecard-ranking"
+          data-ranking="team"
+          data-full-text={t(language, "resumableScorecardTeamRanking", {
+            ranking: scorecard.officialTeamRanking.join(" > "),
+          })}
+        >
           {t(language, "resumableScorecardTeamRanking", {
             ranking: scorecard.officialTeamRanking.join(" > "),
           })}
         </p>
       )}
       {scorecard.unscoredReasons.length === 0 ? null : (
-        <div className="resumable-scorecard-unscored">
-          <p>{t(language, "resumableScorecardUnscoredReasons")}</p>
+        <div
+          className="resumable-scorecard-unscored"
+          role="note"
+          data-unscored-reasons="true"
+        >
+          <p>
+            <strong>{t(language, "resumableScorecardUnscoredReasons")}</strong>
+          </p>
           <ul>
             {scorecard.unscoredReasons.map((reason) => (
               <li key={reason.code}>{unscoredReasonText(reason, language)}</li>
@@ -206,9 +356,14 @@ export function ResumableScorecard({
           return (
             <li
               key={`${participant.kind}:${participant.id}`}
-              className="resumable-scorecard-participant"
+              className={`resumable-scorecard-participant ${
+                participant.scoreDisplay === null ? "is-unscored" : "is-scored"
+              }`}
               data-participant-id={participant.id}
               data-official-rank={participant.officialRank}
+              data-score-status={
+                participant.scoreDisplay === null ? "unscored" : "scored"
+              }
             >
               <h5>
                 #{participant.officialRank} {participant.id}{" "}
@@ -220,7 +375,15 @@ export function ResumableScorecard({
                 )})
               </h5>
               <p>{scoreText}</p>
-              <p>
+              <p
+                className="resumable-scorecard-pairwise"
+                data-full-text={t(language, "resumableScorecardPairwise", {
+                  wins: participant.pairwise.wins,
+                  ties: participant.pairwise.ties,
+                  losses: participant.pairwise.losses,
+                  opponents: participant.pairwise.opponents,
+                })}
+              >
                 {t(language, "resumableScorecardPairwise", {
                   wins: participant.pairwise.wins,
                   ties: participant.pairwise.ties,

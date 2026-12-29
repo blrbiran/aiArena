@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { DURABLE_MAX_ATTEMPTS_MAX } from "../../src/resume-hooks.ts";
 import { t, type Language, type MessageKey } from "./i18n.ts";
 import { navigationText } from "./navigation-i18n.ts";
+import { HistoryMatchRow } from "./HistoryMatchRow.tsx";
 import { ResumableBudgetSummary } from "./ResumableBudgetSummary.tsx";
 import { ResumableScorecard } from "./ResumableScorecard.tsx";
 import type { ResumableScorecard as ResumableScorecardData } from "./resumable-scorecard.ts";
@@ -11,8 +12,6 @@ import {
   getResumableMatchScorecard,
   listResumableMatches,
   pauseResumableMatch,
-  resumableMatchExportHref,
-  resumableMatchPhaseMessageKey,
   resumeResumableMatch,
   shouldRefreshResumableMatches,
   startResumableMatch,
@@ -26,10 +25,6 @@ import {
   viewerImportErrorMessage,
 } from "./viewer-import.ts";
 import { defaultTemplateSelection } from "./resumable-template-selection.ts";
-import {
-  resumeBlockedReasonMessageKey,
-  resumeBlockedTitleMessageKey,
-} from "./resume-readonly.ts";
 import "./resumable-matches.css";
 
 export type ResumableMatchesMode = "all" | "start" | "jobs";
@@ -543,123 +538,42 @@ export function ResumableMatchesPanel({
             {matches.map((match) => {
               const matchBusy = busyMatchId === match.id;
               const watchBusy = watchBusyMatchId === match.id;
-              const resumeBlockedReason = match.resumeBlockedReason;
-              const resumeBlocked = resumeBlockedReason !== undefined;
+              const scorecardOpen = openScorecardId === match.id;
+              const scorecardLoading = loadingScorecardId === match.id;
               return (
-                <li
+                <HistoryMatchRow
                   key={match.id}
-                  className="resumable-match-card"
-                  data-phase={match.phase}
-                  data-readonly={match.readOnly === true ? "true" : undefined}
-                >
-                  <div className="resumable-match-head">
-                    <code className="resumable-match-id">{match.id}</code>
-                    <span
-                      className={`resumable-phase-badge resumable-phase-${match.phase}${resumeBlocked ? " resumable-phase-blocked" : ""}`}
-                    >
-                      {resumeBlocked
-                        ? tr(resumeBlockedTitleMessageKey())
-                        : tr(resumableMatchPhaseMessageKey(match.phase))}
-                    </span>
-                  </div>
-                  <dl className="resumable-match-stats">
-                    <div>
-                      <dt>{tr("resumableRounds", {
-                        settled: match.settledRounds,
-                        total: match.maxRounds,
-                      })}</dt>
-                    </div>
-                    <div>
-                      <dt>{tr("resumableRecoveryAttempts", {
-                        count: match.recoveryAttempts,
-                      })}</dt>
-                    </div>
-                    <div>
-                      <dt>{tr("resumableInterruptedResponses", {
-                        count: match.interruptedResponses,
-                      })}</dt>
-                    </div>
-                    <div>
-                      <dt>{tr("resumableRequestsReserved", {
-                        count: match.requestsReserved,
-                      })}</dt>
-                    </div>
-                  </dl>
-                  {resumeBlockedReason === undefined ? null : (
-                    <p
-                      className="resumable-readonly-note"
-                      role="note"
-                      data-resume-blocked="true"
-                    >
-                      {tr(resumeBlockedReasonMessageKey(resumeBlockedReason))}
-                    </p>
-                  )}
-                  <div className="resumable-match-actions">
-                    {match.canPause ? (
-                      <button
-                        type="button"
-                        className="btn btn-control"
-                        disabled={actionBusy}
-                        onClick={() => {
+                  match={match}
+                  language={language}
+                  busy={matchBusy}
+                  watchBusy={watchBusy}
+                  actionBusy={actionBusy}
+                  onPause={
+                    match.canPause
+                      ? () => {
                           void matchPanel.pauseMatch(match);
-                        }}
-                      >
-                        {matchBusy ? tr("resumableBusy") : tr("resumablePause")}
-                      </button>
-                    ) : null}
-                    {match.canResume && match.resumeBlockedReason === undefined ? (
-                      <button
-                        type="button"
-                        className="btn btn-control"
-                        disabled={actionBusy}
-                        onClick={() => {
+                        }
+                      : undefined
+                  }
+                  onResume={
+                    match.canResume && match.resumeBlockedReason === undefined
+                      ? () => {
                           void matchPanel.resumeMatch(match);
-                        }}
-                      >
-                        {matchBusy ? tr("resumableBusy") : tr("resumableResume")}
-                      </button>
-                    ) : null}
-                    {match.exportAvailable && onWatchReplay !== undefined ? (
-                      <button
-                        type="button"
-                        className="btn btn-ink"
-                        data-action="watch-replay"
-                        data-match-id={match.id}
-                        disabled={actionBusy || watchBusy}
-                        aria-busy={watchBusy ? true : undefined}
-                        onClick={() => onWatchReplay(match.id)}
-                      >
-                        {watchBusy ? text.watchLoading : text.watchReplay}
-                      </button>
-                    ) : null}
-                    {match.exportAvailable ? (
-                      <a
-                        className="btn btn-control"
-                        href={resumableMatchExportHref(match.id)}
-                        download={`ai-arena-match-${match.id}-viewer.json`}
-                      >
-                        {tr("resumableExport")}
-                      </a>
-                    ) : null}
-                    {match.phase === "completed" ? (
-                      <button
-                        type="button"
-                        className="btn btn-control"
-                        aria-expanded={openScorecardId === match.id}
-                        aria-controls={`resumable-scorecard-${match.id}`}
-                        disabled={loadingScorecardId === match.id}
-                        onClick={() => {
-                          void matchPanel.toggleScorecard(match.id);
-                        }}
-                      >
-                        {openScorecardId === match.id
-                          ? tr("resumableScorecardHide")
-                          : tr("resumableScorecardView")}
-                      </button>
-                    ) : null}
-                  </div>
-                  {openScorecardId !== match.id ? null : loadingScorecardId ===
-                    match.id ? (
+                        }
+                      : undefined
+                  }
+                  onWatchReplay={
+                    onWatchReplay === undefined
+                      ? undefined
+                      : () => onWatchReplay(match.id)
+                  }
+                  onToggleScorecard={() => {
+                    void matchPanel.toggleScorecard(match.id);
+                  }}
+                  scorecardOpen={scorecardOpen}
+                  scorecardLoading={scorecardLoading}
+                >
+                  {!scorecardOpen ? null : scorecardLoading ? (
                     <p role="status" className="resumable-scorecard-loading">
                       {tr("resumableScorecardLoading")}
                     </p>
@@ -674,7 +588,7 @@ export function ResumableMatchesPanel({
                       matchId={match.id}
                     />
                   )}
-                </li>
+                </HistoryMatchRow>
               );
             })}
           </ul>

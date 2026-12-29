@@ -30,6 +30,7 @@ import {
 } from "./practice-limits.ts";
 import { replayGameLog } from "./replay.ts";
 import { normalizeRuleset } from "./rules.ts";
+import { isStrictSerializedDate } from "./serialized-date.ts";
 import { simulate } from "./simulate.ts";
 import type { Ruleset, RulesetInput } from "./types.ts";
 
@@ -69,6 +70,7 @@ export type PracticeStoreErrorCode =
   | "unsafe_permissions"
   | "corrupted_record"
   | "invalid_store"
+  | "invalid_state"
   | "io_error";
 
 export class PracticeStoreError extends Error {
@@ -95,6 +97,8 @@ export interface PracticeRecordMetadata {
     | typeof PRACTICE_LEGACY_RECORD_SCHEMA;
   readonly id: string;
   readonly source: typeof PRACTICE_SOURCE;
+  /** Creation/save timestamp when persisted; old records may omit it. */
+  readonly createdAt?: string;
   readonly seed: number;
   readonly playerCount: number;
   readonly rules: Ruleset;
@@ -112,6 +116,7 @@ export interface PracticeRecordSummary {
   readonly id: string;
   readonly committedRounds: number;
   readonly maxRounds: number;
+  readonly createdAt?: string;
 }
 
 export interface PracticeRecord extends PracticeRecordMetadata {
@@ -365,23 +370,29 @@ function validatePracticeMetadata(
   if (!isPlainObject(value)) {
     throw practiceError("corrupted_record", "practice metadata must be an object", "meta");
   }
+  const requiredKeys = [
+    "schema",
+    "id",
+    "source",
+    "seed",
+    "playerCount",
+    "rules",
+    "rulesetHash",
+    "rawLogHash",
+    "rawLogBytes",
+    "committedRounds",
+    "maxRounds",
+    "ranking",
+    "teamRanking",
+    "finalStateHash",
+  ];
+  const keys = Object.keys(value);
+  const allowed = new Set([...requiredKeys, "createdAt"]);
   if (
-    !exactKeys(value, [
-      "schema",
-      "id",
-      "source",
-      "seed",
-      "playerCount",
-      "rules",
-      "rulesetHash",
-      "rawLogHash",
-      "rawLogBytes",
-      "committedRounds",
-      "maxRounds",
-      "ranking",
-      "teamRanking",
-      "finalStateHash",
-    ])
+    keys.some((key) => !allowed.has(key)) ||
+    requiredKeys.some(
+      (key) => !Object.prototype.hasOwnProperty.call(value, key),
+    )
   ) {
     throw practiceError(
       "corrupted_record",
@@ -392,10 +403,22 @@ function validatePracticeMetadata(
   if (value.schema !== PRACTICE_RECORD_SCHEMA || value.source !== PRACTICE_SOURCE) {
     throw practiceError("corrupted_record", "practice metadata schema/source is invalid", "meta.schema");
   }
+  let createdAt: string | undefined;
+  if (value.createdAt !== undefined) {
+    if (!isStrictSerializedDate(value.createdAt)) {
+      throw practiceError(
+        "corrupted_record",
+        "practice metadata createdAt is invalid",
+        "meta.createdAt",
+      );
+    }
+    createdAt = value.createdAt;
+  }
   const fields = validateMetadataFields(value, expectedId, "corrupted_record", "meta");
   return Object.freeze({
     schema: PRACTICE_RECORD_SCHEMA,
     source: PRACTICE_SOURCE,
+    ...(createdAt === undefined ? {} : { createdAt }),
     ...fields,
     teamRanking: null,
   });
@@ -408,27 +431,44 @@ function validateLegacyPracticeRecord(
   if (!isPlainObject(value)) {
     throw practiceError("corrupted_record", "legacy practice record must be an object", "record");
   }
+  const legacyRequiredKeys = [
+    "schema",
+    "id",
+    "source",
+    "seed",
+    "playerCount",
+    "rules",
+    "rulesetHash",
+    "rawLog",
+    "rawLogHash",
+    "committedRounds",
+    "maxRounds",
+    "ranking",
+    "teamRanking",
+    "finalStateHash",
+  ];
+  const legacyKeys = Object.keys(value);
+  const legacyAllowed = new Set([...legacyRequiredKeys, "createdAt"]);
   if (
-    !exactKeys(value, [
-      "schema",
-      "id",
-      "source",
-      "seed",
-      "playerCount",
-      "rules",
-      "rulesetHash",
-      "rawLog",
-      "rawLogHash",
-      "committedRounds",
-      "maxRounds",
-      "ranking",
-      "teamRanking",
-      "finalStateHash",
-    ]) ||
+    legacyKeys.some((key) => !legacyAllowed.has(key)) ||
+    legacyRequiredKeys.some(
+      (key) => !Object.prototype.hasOwnProperty.call(value, key),
+    ) ||
     value.schema !== PRACTICE_LEGACY_RECORD_SCHEMA ||
     value.source !== PRACTICE_SOURCE
   ) {
     throw practiceError("corrupted_record", "legacy practice record shape is invalid", "record");
+  }
+  let createdAt: string | undefined;
+  if (value.createdAt !== undefined) {
+    if (!isStrictSerializedDate(value.createdAt)) {
+      throw practiceError(
+        "corrupted_record",
+        "legacy practice record createdAt is invalid",
+        "record.createdAt",
+      );
+    }
+    createdAt = value.createdAt;
   }
   if (
     typeof value.rawLog !== "string" ||
@@ -453,6 +493,7 @@ function validateLegacyPracticeRecord(
   return Object.freeze({
     schema: PRACTICE_LEGACY_RECORD_SCHEMA,
     source: PRACTICE_SOURCE,
+    ...(createdAt === undefined ? {} : { createdAt }),
     ...fields,
     teamRanking: null,
     rawLog: value.rawLog,
@@ -818,6 +859,9 @@ function readPracticeRecordDirectory(
       id: meta.id,
       committedRounds: meta.committedRounds,
       maxRounds: meta.maxRounds,
+      ...(meta.createdAt === undefined
+        ? {}
+        : { createdAt: meta.createdAt }),
     });
   }
   const rawLog = validatePracticePayload(
@@ -1160,9 +1204,14 @@ function writePracticeRecordDirectory(
  * Compute limits and record capacity are checked before simulation; no model,
  * credentials, budget, lock or resumable job lifecycle is involved.
  */
+export interface CreatePracticeRecordOptions {
+  readonly now?: () => Date;
+}
+
 export function createPracticeRecord(
   store: MatchStore,
   settings: NormalizedPracticeSettings,
+  options: CreatePracticeRecordOptions = {},
 ): PracticeRecord {
   const validation = validateEffectivePracticeConfig(settings, {
     exactKeys: true,
@@ -1214,11 +1263,29 @@ export function createPracticeRecord(
   const id = `practice_${randomBytes(12).toString("hex")}`;
   const rawLogHash = sha256(rawLog);
   const rawLogBytes = Buffer.byteLength(rawLog, "utf8");
+  let createdAt: string;
+  try {
+    createdAt = (options.now ?? (() => new Date()))().toISOString();
+  } catch {
+    throw practiceError(
+      "invalid_state",
+      "practice createdAt clock failed",
+      "createdAt",
+    );
+  }
+  if (!isStrictSerializedDate(createdAt)) {
+    throw practiceError(
+      "invalid_state",
+      "practice createdAt is invalid",
+      "createdAt",
+    );
+  }
   const meta = validatePracticeMetadata(
     {
       schema: PRACTICE_RECORD_SCHEMA,
       id,
       source: PRACTICE_SOURCE,
+      createdAt,
       seed: normalized.seed,
       playerCount: normalized.playerCount,
       rules: normalized.rules,

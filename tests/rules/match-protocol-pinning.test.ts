@@ -1111,6 +1111,7 @@ test("Web adapter exposes blocked protocol views and maps resume to distinct 409
       [
         "canPause",
         "canResume",
+        "createdAt",
         "exportAvailable",
         "id",
         "interruptedResponses",
@@ -1121,9 +1122,15 @@ test("Web adapter exposes blocked protocol views and maps resume to distinct 409
         "requestsReserved",
         "resumeBlockedReason",
         "settledRounds",
+        "source",
         "templateId",
       ].sort(),
     );
+    assert.equal(
+      listed[0].createdAt,
+      readMatchCheckpoint(store, legacy.id).manifest.createdAt,
+    );
+    assert.equal(listed[0].source, "model");
     await assert.rejects(
       () => service.resumeJob(legacy.id),
       (error: unknown) =>

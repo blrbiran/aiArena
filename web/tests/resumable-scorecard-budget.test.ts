@@ -250,6 +250,35 @@ test("scorecard panel renders official ranking, pairwise score, fractions, 0/0 n
   assert.match(unscoredZh, /preserve this missing reason text/);
 });
 
+test("scorecard rendered hierarchy distinguishes scored/unscored badges, rankings, warning metrics and unscored reasons", () => {
+  const scored = structuredClone(makeScorecard({ scored: true }));
+  const warningMetrics = scored.participants[0]!.metrics as unknown as Record<
+    string,
+    unknown
+  >;
+  warningMetrics.blocked = { numerator: 2, denominator: 2 };
+  warningMetrics.reloadingCompliance = { numerator: 0, denominator: 1 };
+  const scoredHtml = renderScorecard(scored, "en");
+  assert.match(scoredHtml, /class="resumable-scorecard is-scored"/);
+  assert.match(scoredHtml, /resumable-scorecard-status is-scored/);
+  assert.match(scoredHtml, /resumable-scorecard-status-badge">Scored/);
+  assert.match(scoredHtml, /data-ranking="official"/);
+  assert.match(scoredHtml, /class="resumable-scorecard-coverage-item is-warning" data-coverage="missing"/);
+  assert.match(scoredHtml, /class="resumable-scorecard-coverage-item is-warning" data-coverage="abstain"/);
+  assert.match(scoredHtml, /class="resumable-scorecard-metric is-warning" data-metric="blocked"/);
+  assert.match(scoredHtml, /class="resumable-scorecard-metric is-warning" data-metric="reload-compliance"/);
+  assert.match(scoredHtml, /data-metric="shots"/);
+  assert.match(scoredHtml, /class="resumable-scorecard-participant is-scored"/);
+
+  const unscoredHtml = renderScorecard(makeScorecard({ scored: false }), "en");
+  assert.match(unscoredHtml, /class="resumable-scorecard is-unscored"/);
+  assert.match(unscoredHtml, /resumable-scorecard-status is-unscored/);
+  assert.match(unscoredHtml, /resumable-scorecard-status-badge">Unscored/);
+  assert.match(unscoredHtml, /data-unscored-reasons="true"/);
+  assert.match(unscoredHtml, /class="resumable-scorecard-participant is-unscored"/);
+  assert.match(unscoredHtml, /<p>Unscored<\/p>/);
+});
+
 test("budget summary renders server-approved fields bilingually and refuses invalid templates with no fabricated budget", () => {
   const modelTemplate: ResumableMatchTemplate = {
     id: "approved-model",
@@ -477,6 +506,7 @@ test("client templates require canonical budget/token, start sends If-Match with
 
 test("panel source wires explicit budget confirmation, cancel, double-click guard, explicit scorecard click, bilingual keys and 375px safe CSS", () => {
   const panelSource = readFileSync(path.join(WEB_SRC, "ResumableMatchesPanel.tsx"), "utf8");
+  const rowSource = readFileSync(path.join(WEB_SRC, "HistoryMatchRow.tsx"), "utf8");
   const clientSource = readFileSync(path.join(WEB_SRC, "resumable-matches.ts"), "utf8");
   const css = readFileSync(path.join(WEB_SRC, "resumable-matches.css"), "utf8");
   assert.match(panelSource, /ResumableBudgetSummary/);
@@ -487,9 +517,9 @@ test("panel source wires explicit budget confirmation, cancel, double-click guar
   assert.match(panelSource, /resumableConfirmStart/);
   assert.match(panelSource, /resumableCancel/);
   assert.match(panelSource, /getResumableMatchScorecard\(matchId, fetcher\)/);
-  assert.match(panelSource, /resumableScorecardView/);
+  assert.match(rowSource, /resumableScorecardView/);
   assert.match(panelSource, /ResumableScorecard/);
-  assert.match(panelSource, /aria-expanded=\{openScorecardId === match\.id\}/);
+  assert.match(rowSource, /aria-expanded=\{scorecardOpen\}/);
   assert.match(panelSource, /if \(starting\) \{\s*return;\s*\}/);
   assert.match(clientSource, /"If-Match": versionToken/);
   assert.match(clientSource, /body: JSON\.stringify\(\{ templateId \}\)/);

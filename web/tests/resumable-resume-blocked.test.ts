@@ -183,25 +183,29 @@ test("blocked reason/title helpers are localized, avoid raw code display, and pa
     path.join(WEB_SRC, "ResumableMatchesPanel.tsx"),
     "utf8",
   );
+  const rowSource = readFileSync(
+    path.join(WEB_SRC, "HistoryMatchRow.tsx"),
+    "utf8",
+  );
   const css = readFileSync(
     path.join(WEB_SRC, "resumable-matches.css"),
     "utf8",
   );
-  assert.match(panelSource, /resumeBlockedReasonMessageKey/);
-  assert.match(panelSource, /resumeBlockedTitleMessageKey/);
+  assert.match(rowSource, /resumeBlockedReasonMessageKey/);
+  assert.match(rowSource, /resumeBlockedTitleMessageKey/);
   assert.match(
     panelSource,
     /match\.canResume && match\.resumeBlockedReason === undefined/,
   );
-  assert.match(panelSource, /data-resume-blocked="true"/);
+  assert.match(rowSource, /data-resume-blocked="true"/);
   assert.match(
-    panelSource,
+    rowSource,
     /resumeBlockedReason === undefined \? null :/,
   );
   assert.doesNotMatch(
-    panelSource,
+    rowSource,
     /\{resumeBlockedReason\}/,
-    "panel must render localized messages, never the raw static code",
+    "row must render localized messages, never the raw static code",
   );
   assert.match(css, /\.resumable-readonly-note\s*\{[^}]*overflow-wrap:\s*anywhere/s);
   assert.match(css, /\.resumable-phase-blocked\s*\{/);

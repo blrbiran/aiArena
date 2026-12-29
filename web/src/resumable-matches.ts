@@ -1,4 +1,6 @@
+import { sortHistoryEntries } from "../../src/history-order.ts";
 import { validateEffectivePracticeConfig } from "../../src/practice-limits.ts";
+import { isStrictSerializedDate } from "../../src/serialized-date.ts";
 import type { Ruleset } from "../../src/types.ts";
 import type { MessageKey } from "./i18n.ts";
 import {
@@ -33,8 +35,18 @@ export type ResumableMatchPhase =
 export const RESUMABLE_MATCH_PHASES: readonly ResumableMatchPhase[] =
   Object.freeze(["in_progress", "paused", "resumable", "completed", "error"]);
 
+export type ResumableMatchSource =
+  | "offline-practice"
+  | "script"
+  | "model";
+
+export const RESUMABLE_MATCH_SOURCES: readonly ResumableMatchSource[] =
+  Object.freeze(["offline-practice", "script", "model"]);
+
 export interface ResumableMatchSummary {
   readonly id: string;
+  readonly createdAt?: string;
+  readonly source?: ResumableMatchSource;
   readonly templateId: string | null;
   readonly phase: ResumableMatchPhase;
   readonly settledRounds: number;
@@ -152,6 +164,8 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
   }
   const {
     id,
+    createdAt,
+    source,
     templateId,
     phase,
     settledRounds,
@@ -167,6 +181,10 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
   } = value;
   if (
     !isValidMatchId(id) ||
+    (createdAt !== undefined && !isStrictSerializedDate(createdAt)) ||
+    (source !== undefined &&
+      (typeof source !== "string" ||
+        !(RESUMABLE_MATCH_SOURCES as readonly string[]).includes(source))) ||
     (templateId !== null && !isValidTemplateId(templateId)) ||
     !isResumablePhase(phase) ||
     !isNonNegativeSafeInteger(settledRounds) ||
@@ -195,6 +213,12 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
   }
   return Object.freeze({
     id,
+    ...(createdAt === undefined
+      ? {}
+      : { createdAt: createdAt as string }),
+    ...(source === undefined
+      ? {}
+      : { source: source as ResumableMatchSource }),
     templateId,
     phase,
     settledRounds,
@@ -299,10 +323,12 @@ export function parseResumableMatchesList(
   ) {
     throw invalidResponse();
   }
-  const matches = value.matches.map(parseResumableMatch);
+  const matches = sortHistoryEntries(
+    value.matches.map(parseResumableMatch),
+  );
   const templates = value.templates.map(parseResumableMatchTemplate);
   return Object.freeze({
-    matches: Object.freeze(matches),
+    matches,
     templates: Object.freeze(templates),
   });
 }

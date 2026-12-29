@@ -33,6 +33,7 @@ import {
   normalizeRuleset,
 } from "../../src/rules.ts";
 import { simulate } from "../../src/simulate.ts";
+import { isStrictSerializedDate } from "../../src/serialized-date.ts";
 import { exportViewerLog } from "../../src/viewer-export.ts";
 import { createCanonicalWebMatchJobsService } from "../../src/web-match-jobs-adapter.ts";
 import {
@@ -290,6 +291,9 @@ test("POST /api/practice saves a private complete meta+log directory, exposes Hi
       assert.equal(match.canPause, false);
       assert.equal(match.canResume, false);
       assert.equal(match.exportAvailable, true);
+      assert.equal(match.source, "offline-practice");
+      assert.equal(typeof match.createdAt, "string");
+      assert.equal(isStrictSerializedDate(match.createdAt), true);
 
       assert.equal(fetchCalls, 0);
       assert.deepEqual(practiceEntryNames(storeDir), [match.id]);
@@ -305,6 +309,7 @@ test("POST /api/practice saves a private complete meta+log directory, exposes Hi
       const meta = readPracticeMeta(storeDir, match.id);
       assert.deepEqual(Object.keys(meta).sort(), [
         "committedRounds",
+        "createdAt",
         "finalStateHash",
         "id",
         "maxRounds",
@@ -322,6 +327,8 @@ test("POST /api/practice saves a private complete meta+log directory, exposes Hi
       assert.equal(meta.schema, PRACTICE_RECORD_SCHEMA);
       assert.equal(meta.id, match.id);
       assert.equal(meta.source, "offline-practice");
+      assert.equal(meta.createdAt, match.createdAt);
+      assert.equal(isStrictSerializedDate(meta.createdAt), true);
       assert.equal(meta.seed, 42);
       assert.equal(meta.playerCount, 4);
       assert.deepEqual(meta.rules, rules);
@@ -818,6 +825,8 @@ test("legacy single-file practice records remain listable and fully verified on 
     assert.deepEqual(matches.map((entry) => entry.id), [id]);
     assert.equal(matches[0].phase, "completed");
     assert.equal(matches[0].settledRounds, simulation.rounds.length);
+    assert.equal(matches[0].source, "offline-practice");
+    assert.equal("createdAt" in matches[0], false);
     const exported = await rawRequest(
       server.port,
       `/api/matches/${id}/export`,
@@ -940,6 +949,8 @@ interface TranscriptEntry {
   readonly id: string;
   readonly phase: string;
   readonly settledRounds: number;
+  readonly source?: string;
+  readonly createdAt?: string;
 }
 
 

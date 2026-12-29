@@ -381,6 +381,10 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
     new URL("../src/ResumableMatchesPanel.tsx", import.meta.url),
     "utf8",
   );
+  const rowSource = readFileSync(
+    new URL("../src/HistoryMatchRow.tsx", import.meta.url),
+    "utf8",
+  );
   const appSource = readFileSync(
     new URL("../src/App.tsx", import.meta.url),
     "utf8",
@@ -398,10 +402,15 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.match(appSource, /<ResumableMatchesPanel language=\{language\} mode="start" \/>/);
   assert.match(appSource, /mode="jobs"/);
   assert.ok(!panelSource.includes("<input"));
+  assert.ok(!rowSource.includes("<input"));
   assert.ok(!panelSource.includes("dangerouslySetInnerHTML"));
+  assert.ok(!rowSource.includes("dangerouslySetInnerHTML"));
   assert.ok(!panelSource.includes("fetch("));
+  assert.ok(!rowSource.includes("fetch("));
   assert.ok(!panelSource.includes("http://"));
   assert.ok(!panelSource.includes("https://"));
+  assert.ok(!rowSource.includes("http://"));
+  assert.ok(!rowSource.includes("https://"));
   assert.ok(!clientSource.includes("http://"));
   assert.ok(!clientSource.includes("https://"));
   assert.ok(!clientSource.includes("baseUrl"));
@@ -415,12 +424,12 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.match(panelSource, /resumableConfirmStart/);
   assert.match(panelSource, /resumableCancel/);
   assert.match(panelSource, /getResumableMatchScorecard\(matchId, fetcher\)/);
-  assert.match(panelSource, /resumableScorecardView/);
+  assert.match(rowSource, /resumableScorecardView/);
   assert.match(panelSource, /ResumableScorecard/);
-  assert.match(panelSource, /resumableMatchExportHref\(match\.id\)/);
-  assert.match(panelSource, /data-action="watch-replay"/);
-  assert.match(panelSource, /download=\{`ai-arena-match-\$\{match\.id\}-viewer\.json`\}/);
-  assert.match(panelSource, /resumableRecoveryAttempts/);
+  assert.match(rowSource, /resumableMatchExportHref\(match\.id\)/);
+  assert.match(rowSource, /data-action="watch-replay"/);
+  assert.match(rowSource, /download=\{`ai-arena-match-\$\{match\.id\}-viewer\.json`\}/);
+  assert.match(rowSource, /resumableRecoveryAttempts/);
   assert.match(panelSource, /resumableRecoveryNote/);
 
   const firstEffect = panelSource.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[fetcher\]\);/)?.[0] ?? "";

@@ -50,6 +50,7 @@ import {
   type ConfiguredAttemptReceipt,
 } from "./resume-hooks.ts";
 import { normalizeRuleset } from "./rules.ts";
+import { isStrictSerializedDate } from "./serialized-date.ts";
 import {
   MATCH_MANIFEST_SCHEMA_V1,
   MATCH_MANIFEST_SCHEMA_V2,
@@ -618,7 +619,7 @@ function validateManifest(
   if (value.engine !== GAME_LOG_ENGINE) {
     throw matchError("corrupted_record", "manifest engine mismatch", "manifest.engine");
   }
-  if (typeof value.createdAt !== "string" || Number.isNaN(Date.parse(value.createdAt))) {
+  if (!isStrictSerializedDate(value.createdAt)) {
     throw matchError("corrupted_record", "manifest createdAt is invalid", "manifest.createdAt");
   }
   if (!isSafeInteger(value.seed, 0, 0xffffffff)) {
@@ -1618,7 +1619,7 @@ export function createMatchCheckpoint(
   } catch {
     throw matchError("invalid_state", "match createdAt clock failed", "options.now");
   }
-  if (Number.isNaN(Date.parse(createdAt))) {
+  if (!isStrictSerializedDate(createdAt)) {
     throw matchError("invalid_state", "match createdAt is invalid", "options.now");
   }
   for (let attempt = 0; attempt < 8; attempt += 1) {

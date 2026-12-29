@@ -24,13 +24,16 @@ import {
   WEB_MATCH_RESUME_BLOCKED_MESSAGE,
   WebMatchApiError,
   type PublicMatchJob,
+  type PublicMatchJobSource,
   type StartWebMatchRequest,
   type WebMatchExportLog,
   type WebMatchJobsService,
   type WebMatchPhase,
   type WebMatchTemplate,
 } from "./web-match-api.ts";
+import { sortHistoryEntries } from "./history-order.ts";
 import { isStaticMatchResumeBlockedReason } from "./match-protocol.ts";
+import { isStrictSerializedDate } from "./serialized-date.ts";
 
 /**
  * Canonical production adapter between the Web match API and the shared
@@ -168,6 +171,7 @@ export function buildWebMatchTemplateCreateOptions(
 
 interface CanonicalJobView {
   readonly id: string;
+  readonly createdAt?: string;
   readonly status: "ready" | "running" | "pausing" | "paused" | "completed";
   readonly pauseRequested: boolean;
   readonly committedRounds: number;
@@ -192,6 +196,17 @@ function parseCanonicalView(value: unknown): CanonicalJobView {
     );
   }
   const id = value.id;
+  const createdAtValue = value.createdAt;
+  if (
+    createdAtValue !== undefined &&
+    !isStrictSerializedDate(createdAtValue)
+  ) {
+    throw new WebMatchApiError(
+      "match_service_invalid",
+      500,
+      "Match service returned an invalid createdAt timestamp",
+    );
+  }
   const status = value.status;
   const pauseRequested = value.pauseRequested;
   const committedRounds = value.committedRounds;
@@ -267,6 +282,9 @@ function parseCanonicalView(value: unknown): CanonicalJobView {
   }
   return {
     id,
+    ...(createdAtValue === undefined
+      ? {}
+      : { createdAt: createdAtValue as string }),
     status,
     pauseRequested,
     committedRounds,
@@ -310,8 +328,14 @@ export function mapCanonicalJobViewToPublic(value: unknown): PublicMatchJob {
   const view = parseCanonicalView(value);
   const phase = phaseForStatus(view.status);
   const blocked = view.readOnly || view.resumeBlockedReason !== null;
+  const source: PublicMatchJobSource =
+    view.driverKind === "fake" ? "script" : "model";
   return {
     id: view.id,
+    ...(view.createdAt === undefined
+      ? {}
+      : { createdAt: view.createdAt }),
+    source,
     templateId: null,
     phase,
     settledRounds: view.committedRounds,
@@ -335,6 +359,10 @@ function mapPracticeRecordToPublic(
 ): PublicMatchJob {
   return {
     id: record.id,
+    ...(record.createdAt === undefined
+      ? {}
+      : { createdAt: record.createdAt }),
+    source: "offline-practice",
     templateId: null,
     phase: "completed",
     settledRounds: record.committedRounds,
@@ -423,11 +451,7 @@ export function createCanonicalWebMatchJobsService(
         mapCanonicalJobViewToPublic(view),
       );
       const publicPractice = practiceRecords.map(mapPracticeRecordToPublic);
-      return Object.freeze(
-        [...publicJobs, ...publicPractice].sort((a, b) =>
-          a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-        ),
-      );
+      return sortHistoryEntries([...publicJobs, ...publicPractice]);
     },
 
     async getJob(id: string): Promise<PublicMatchJob | null> {

@@ -71,6 +71,8 @@ export interface MatchJobView {
   readonly schema: typeof MATCH_JOB_SCHEMA;
   readonly id: string;
   readonly status: MatchJobStatusView;
+  /** Existing manifest createdAt; never inferred from the match id or log. */
+  readonly createdAt?: string;
   readonly pauseRequested: boolean;
   readonly committedRounds: number;
   readonly maxRounds: number;
@@ -290,6 +292,7 @@ function viewFromCheckpoint(
     schema: MATCH_JOB_SCHEMA,
     id: manifest.matchId,
     status,
+    createdAt: manifest.createdAt,
     pauseRequested: snapshot.status === "completed" ? false : pauseRequested,
     committedRounds: snapshot.committedRounds,
     maxRounds: manifest.rules.maxRounds,
