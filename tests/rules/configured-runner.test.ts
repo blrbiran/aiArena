@@ -912,9 +912,9 @@ test("CLI run --driver fake supports 3 teams and 4 singleton teams with matching
   });
 });
 
-test("CLI run --driver fake rejects inconsistent generalized team labels without writing output", () => {
+test("CLI legacy Red/red 2-player fixed config runs and replays with case-sensitive team identity", () => {
   withTempDir((dir) => {
-    const configPath = path.join(dir, "inconsistent.json");
+    const configPath = path.join(dir, "case-sensitive.json");
     writeFileSync(
       configPath,
       JSON.stringify({
@@ -922,13 +922,12 @@ test("CLI run --driver fake rejects inconsistent generalized team labels without
         players: [
           { alias: "A", team: "Red", driver: "script" },
           { alias: "B", team: "red", driver: "script" },
-          { alias: "C", team: "Blue", driver: "script" },
         ],
         providers: [],
       }),
     );
-    const outPath = path.join(dir, "inconsistent.jsonl");
-    const result = runCli([
+    const outPath = path.join(dir, "case-sensitive.jsonl");
+    const run = runCli([
       "run",
       "--config",
       configPath,
@@ -937,13 +936,40 @@ test("CLI run --driver fake rejects inconsistent generalized team labels without
       "--seed",
       "42",
       "--max-rounds",
-      "1",
+      "2",
+      "--timeout-ms",
+      "200",
       "--out",
       outPath,
     ]);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /players\[1\]\.team:inconsistent_team_label/);
-    assert.equal(existsSync(outPath), false);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /teamRanking red,Red,/);
+
+    const replay = runCli(["replay", outPath]);
+    assert.equal(replay.status, 0, replay.stderr);
+    assert.match(
+      replay.stdout,
+      /replay ok: 2 round\(s\), final state [0-9a-f]{64}, teamRanking red,Red/,
+    );
+
+    const raw = readFileSync(outPath, "utf8");
+    const header = parseLog(raw)[0];
+    const rules = header.rules as Record<string, unknown>;
+    assert.deepEqual((rules.players as Record<string, unknown>).teams, [
+      "Red",
+      "red",
+    ]);
+    const statePlayers = (header.initialState as {
+      players: Array<{ id: string; team: string }>;
+    }).players;
+    assert.deepEqual(
+      statePlayers.map((player) => [player.id, player.team]),
+      [
+        ["p1", "Red"],
+        ["p2", "red"],
+      ],
+    );
+    assert.deepEqual(replayGameLog(raw).teamRanking, ["red", "Red"]);
   });
 });
 

@@ -126,8 +126,7 @@ const EN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   invalid_length: "Player count must be between 2 and 4.",
   invalid_alias: "Alias must be a non-empty string.",
   duplicate_alias: "Alias must be unique (case-insensitive).",
-  invalid_team:
-    "Team must be a non-empty string of at most 64 characters (or null), without control characters.",
+  invalid_team: "Team must be a non-empty string or null.",
   invalid_driver: "Driver must be script or openai.",
   invalid_model: "Model must be a non-empty string or null.",
   invalid_provider_ref: "Provider reference must be a non-empty string or null.",
@@ -137,8 +136,6 @@ const EN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   fixed_team_missing: "Fixed team mode requires a team for every player.",
   fixed_team_count:
     "Fixed team mode requires 2 to player-count distinct teams (including 3 teams or 4 singleton teams).",
-  inconsistent_team_label:
-    "Team labels must use consistent letter case for the same case-insensitive team.",
   generic: "Value failed shared player-config validation.",
 });
 
@@ -155,8 +152,7 @@ const ZH_CN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   invalid_length: "玩家人数必须在 2 到 4 之间。",
   invalid_alias: "别名必须是非空字符串。",
   duplicate_alias: "别名必须唯一（不区分大小写）。",
-  invalid_team:
-    "队伍必须是不超过 64 个字符的非空字符串（或 null），且不能包含控制字符。",
+  invalid_team: "队伍必须是非空字符串或 null。",
   invalid_driver: "驱动必须是 script 或 openai。",
   invalid_model: "模型必须是非空字符串或 null。",
   invalid_provider_ref: "提供商引用必须是非空字符串或 null。",
@@ -166,8 +162,6 @@ const ZH_CN_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   fixed_team_missing: "固定队伍模式下每位玩家都需要填写队伍。",
   fixed_team_count:
     "固定队伍模式需要 2 到玩家人数支不同队伍（包括 3 支队伍或 4 支单人队）。",
-  inconsistent_team_label:
-    "同一支队伍（不区分大小写）的队伍标签必须保持一致的大小写。",
   generic: "该值未通过共享 player-config 校验。",
 });
 

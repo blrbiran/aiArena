@@ -8,7 +8,6 @@ import type {
 
 const DEFAULT_RULES_VERSION = "ai-arena-rules/0.2-first-slice";
 const DEFAULT_DAMAGE_TABLE: readonly number[] = [40, 35, 30, 25, 20, 15];
-const MAX_TEAM_LABEL_LENGTH = 64;
 
 const TOP_LEVEL_KEYS = [
   "rulesVersion",
@@ -242,26 +241,12 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
       throw new Error("players.teams must be an array of 2 to 4 team names");
     }
     const normalizedTeams = players.teams.map((entry, index) => {
-      if (
-        typeof entry !== "string" ||
-        /[\u0000-\u001f\u007f]/.test(entry)
-      ) {
-        throw new Error(
-          `players.teams[${index}] must be a non-empty string without control characters`,
-        );
-      }
-      const trimmed = entry.trim();
-      if (trimmed.length === 0) {
+      if (typeof entry !== "string" || entry.length === 0) {
         throw new Error(
           `players.teams[${index}] must be a non-empty string`,
         );
       }
-      if (Array.from(trimmed).length > MAX_TEAM_LABEL_LENGTH) {
-        throw new Error(
-          `players.teams[${index}] must be at most ${MAX_TEAM_LABEL_LENGTH} characters`,
-        );
-      }
-      return trimmed;
+      return entry;
     });
     teams = Object.freeze(normalizedTeams);
   }
@@ -270,20 +255,7 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     if (teams === undefined) {
       throw new Error("gameMode fixed-teams requires players.teams");
     }
-    const spellings = new Map<string, string>();
-    for (let index = 0; index < teams.length; index += 1) {
-      const team = teams[index];
-      const key = team.toLowerCase();
-      const canonical = spellings.get(key);
-      if (canonical === undefined) {
-        spellings.set(key, team);
-      } else if (canonical !== team) {
-        throw new Error(
-          `players.teams[${index}] must use consistent spelling for team label ${canonical}`,
-        );
-      }
-    }
-    if (spellings.size < 2) {
+    if (new Set(teams).size < 2) {
       throw new Error("fixed-teams requires at least two teams");
     }
     if (friendlyFirePolicy === undefined) {

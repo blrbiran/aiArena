@@ -50,7 +50,6 @@ const PLAYER_KEYS = [
 const PROVIDER_KEYS = ["id", "baseUrl", "apiKeyEnv"] as const;
 const ENV_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 const MAX_ENV_NAME_LENGTH = 64;
-export const MAX_TEAM_LABEL_LENGTH = 64;
 
 type AddIssue = (path: string, code: string, message: string) => void;
 
@@ -354,17 +353,6 @@ export function normalize(input: unknown): ConfigValidationResult {
         "team must be a non-empty string or null",
         addIssue,
       );
-      if (
-        teamMode === "fixed" &&
-        team !== null &&
-        Array.from(team).length > MAX_TEAM_LABEL_LENGTH
-      ) {
-        addIssue(
-          `${basePath}.team`,
-          "invalid_team",
-          `team must be at most ${MAX_TEAM_LABEL_LENGTH} characters`,
-        );
-      }
       playerTeams.push({ index, team });
 
       const rawDriver = rawPlayer.driver;
@@ -431,8 +419,7 @@ export function normalize(input: unknown): ConfigValidationResult {
     }
 
     if (teamMode === "fixed") {
-      const distinctTeamKeys = new Set<string>();
-      const canonicalSpellings = new Map<string, string>();
+      const distinctTeams = new Set<string>();
       for (const record of playerTeams) {
         if (record.team === null) {
           addIssue(
@@ -441,28 +428,11 @@ export function normalize(input: unknown): ConfigValidationResult {
             "fixed team mode requires a team for every player",
           );
         } else {
-          const key = record.team.toLowerCase();
-          const canonical = canonicalSpellings.get(key);
-          if (canonical === undefined) {
-            canonicalSpellings.set(key, record.team);
-          } else if (canonical !== record.team) {
-            addIssue(
-              `players[${record.index}].team`,
-              "inconsistent_team_label",
-              `team label must use consistent spelling for the same case-insensitive team (${canonical})`,
-            );
-          }
-          distinctTeamKeys.add(key);
+          distinctTeams.add(record.team);
         }
       }
-      const maxDistinct = Math.max(
-        2,
-        Math.min(4, input.players.length),
-      );
-      if (
-        distinctTeamKeys.size < 2 ||
-        distinctTeamKeys.size > maxDistinct
-      ) {
+      const maxDistinct = Math.max(2, Math.min(4, input.players.length));
+      if (distinctTeams.size < 2 || distinctTeams.size > maxDistinct) {
         addIssue(
           "teamMode",
           "fixed_team_count",

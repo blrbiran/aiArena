@@ -184,30 +184,20 @@ test("fixed teams: deterministic 2+ team rules/state inputs and validation", () 
     () => normalizeRuleset({ gameMode: "fixed-teams" }),
     /team/i,
   );
-  assert.throws(
-    () =>
-      normalizeRuleset({
-        gameMode: "fixed-teams",
-        players: { teams: ["red", " "] },
-      }),
-    /non-empty/i,
-  );
-  assert.throws(
-    () =>
-      normalizeRuleset({
-        gameMode: "fixed-teams",
-        players: { teams: ["red", "red\u0000"] },
-      }),
-    /control|non-empty/i,
-  );
-  assert.throws(
-    () =>
-      normalizeRuleset({
-        gameMode: "fixed-teams",
-        players: { teams: ["Red", "red"] },
-      }),
-    /consistent|inconsistent|spelling/i,
-  );
+  const arbitraryLabels = normalizeRuleset({
+    gameMode: "fixed-teams",
+    players: { teams: ["  Red Team  ", "red team", "X".repeat(80)] },
+  });
+  assert.deepEqual(arbitraryLabels.players.teams, [
+    "  Red Team  ",
+    "red team",
+    "X".repeat(80),
+  ]);
+  const caseSensitivePair = normalizeRuleset({
+    gameMode: "fixed-teams",
+    players: { teams: ["Red", "red"] },
+  });
+  assert.deepEqual(caseSensitivePair.players.teams, ["Red", "red"]);
   assert.throws(
     () =>
       normalizeRuleset({
@@ -670,4 +660,31 @@ test("fixed-team logs use explicit opt-in mode and replay without changing legac
   const report = replayGameLog(canonicalJsonl(log));
   assert.equal(report.finalStateHash, hashCanonicalState(result.finalState));
   assert.equal(report.ranking.join(","), result.ranking.join(","));
+});
+
+test("fixed-team rules preserve arbitrary nonempty labels through state, log, and replay", () => {
+  const labels = ["  Red Team  ", "Red", "X".repeat(80)];
+  const rules = normalizeRuleset({
+    boardSize: 7,
+    map: { obstacleDensityBps: 0, minSpawnDistance: 2 },
+    maxRounds: 2,
+    gameMode: "fixed-teams",
+    players: { min: 2, max: 4, teams: labels },
+  });
+  assert.deepEqual(rules.players.teams, labels);
+  const state = createInitialState(42, 3, rules);
+  assert.deepEqual(
+    state.players.map((player) => player.team),
+    labels,
+  );
+  const result = simulate(42, 3, rules);
+  const log = createGameLog(result);
+  assert.deepEqual(log.header.rules.players.teams, labels);
+  assert.deepEqual(
+    log.header.initialState.players.map((player) => player.team),
+    labels,
+  );
+  const replay = replayGameLog(canonicalJsonl(log));
+  assert.equal(replay.finalStateHash, hashCanonicalState(result.finalState));
+  assert.equal(replay.teamRanking?.length, 3);
 });

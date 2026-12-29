@@ -86,7 +86,7 @@ const EN_LABELS: PlayerSettingsLabels = Object.freeze({
   teamLabel: "Team",
   teamNone: "No team",
   teamHelp:
-    "Fixed-team drafts allow 2 to 4 players and 2 to player-count distinct team labels (including 3 teams or 4 singleton teams). Labels are trimmed, up to 64 characters, and case-consistent.",
+    "Fixed-team drafts allow 2 to 4 players and 2 to player-count distinct team labels (including 3 teams or 4 singleton teams).",
   teamPlaceholder: "e.g. Red (custom label)",
   teamVermilion: "Vermilion",
   teamTeal: "Teal",
@@ -126,7 +126,7 @@ const ZH_CN_LABELS: PlayerSettingsLabels = Object.freeze({
   teamLabel: "队伍",
   teamNone: "无队伍",
   teamHelp:
-    "固定队伍草稿支持 2 到 4 名玩家与 2 到玩家人数支不同队伍标签（包括 3 支队伍或 4 支单人队）。标签会去除首尾空白、最长 64 个字符，且同一队伍必须保持大小写一致。",
+    "固定队伍草稿支持 2 到 4 名玩家与 2 到玩家人数支不同队伍标签（包括 3 支队伍或 4 支单人队）。",
   teamPlaceholder: "例如：红队（可自定义）",
   teamVermilion: "朱红队",
   teamTeal: "青绿队",

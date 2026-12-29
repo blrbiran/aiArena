@@ -179,14 +179,7 @@ test("labels and static field-level errors localize in EN and zh-CN", () => {
     localizePlayerConfigIssue({ code: "fixed_team_count" }, "zh-CN"),
     /2 到玩家人数支不同队伍|2 到/,
   );
-  assert.match(
-    localizePlayerConfigIssue({ code: "inconsistent_team_label" }, "en"),
-    /consistent|case/i,
-  );
-  assert.match(
-    localizePlayerConfigIssue({ code: "inconsistent_team_label" }, "zh-CN"),
-    /大小写|一致/,
-  );
+
   assert.match(en.privacyNote, /environment variable NAME/i);
   assert.match(zh.privacyNote, /环境变量名称/);
 
@@ -399,22 +392,21 @@ test("fixed-team drafts remain editable/validated and point to offline fake CLI 
   if (fourSingletons.ok) {
     assert.equal(new Set(fourSingletons.config.players.map((p) => p.team)).size, 4);
   }
-  const inconsistent = parsePlayerConfigJson(
+  const caseSensitivePair = parsePlayerConfigJson(
     JSON.stringify({
       teamMode: "fixed",
       players: [
         { alias: "A", team: "Red", driver: "script" },
         { alias: "B", team: "red", driver: "script" },
-        { alias: "C", team: "Blue", driver: "script" },
       ],
       providers: [],
     }),
   );
-  assert.equal(inconsistent.ok, false);
-  if (!inconsistent.ok) {
+  assert.equal(caseSensitivePair.ok, true);
+  if (caseSensitivePair.ok) {
     assert.deepEqual(
-      inconsistent.issues.map((issue) => ({ path: issue.path, code: issue.code })),
-      [{ path: "players[1].team", code: "inconsistent_team_label" }],
+      caseSensitivePair.config.players.map((player) => player.team),
+      ["Red", "red"],
     );
   }
 });

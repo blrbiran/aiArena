@@ -397,6 +397,19 @@ test("fixed-team mode requires 2..playerCount distinct teams", () => {
     ["Red", "Red", "Blue", "Green"],
   );
 
+  const caseSensitivePair = expectValid({
+    teamMode: "fixed",
+    players: [
+      player({ alias: "A", team: "Red" }),
+      player({ alias: "B", team: "red" }),
+    ],
+    providers: [],
+  });
+  assert.deepEqual(
+    caseSensitivePair.players.map((entry) => entry.team),
+    ["Red", "red"],
+  );
+
   const missingTeam = expectIssues({
     teamMode: "fixed",
     players: [
@@ -412,7 +425,7 @@ test("fixed-team mode requires 2..playerCount distinct teams", () => {
   );
 });
 
-test("fixed-team labels reject invalid, overlong, and case-inconsistent values; FFA stays permissive", () => {
+test("fixed-team labels keep legacy permissive nonempty validation; FFA stays permissive", () => {
   const invalidType = expectIssues({
     teamMode: "fixed",
     players: [
@@ -427,32 +440,18 @@ test("fixed-team labels reject invalid, overlong, and case-inconsistent values; 
     [{ path: "players[0].team", code: "invalid_team" }],
   );
 
-  const overlong = expectIssues({
+  const arbitraryLabels = expectValid({
     teamMode: "fixed",
     players: [
-      player({ alias: "A", team: "X".repeat(65) }),
-      player({ alias: "B", team: "Blue" }),
-      player({ alias: "C", team: "Green" }),
+      player({ alias: "A", team: "  Red Team  " }),
+      player({ alias: "B", team: "red team" }),
+      player({ alias: "C", team: "X".repeat(80) }),
     ],
     providers: [],
   });
   assert.deepEqual(
-    overlong.map((issue) => ({ path: issue.path, code: issue.code })),
-    [{ path: "players[0].team", code: "invalid_team" }],
-  );
-
-  const inconsistent = expectIssues({
-    teamMode: "fixed",
-    players: [
-      player({ alias: "A", team: "Red" }),
-      player({ alias: "B", team: "red" }),
-      player({ alias: "C", team: "Blue" }),
-    ],
-    providers: [],
-  });
-  assert.deepEqual(
-    inconsistent.map((issue) => ({ path: issue.path, code: issue.code })),
-    [{ path: "players[1].team", code: "inconsistent_team_label" }],
+    arbitraryLabels.players.map((entry) => entry.team),
+    ["Red Team", "red team", "X".repeat(80)],
   );
 
   const duplicateAlias = expectIssues({
@@ -473,13 +472,13 @@ test("fixed-team labels reject invalid, overlong, and case-inconsistent values; 
     players: [
       player({ alias: "A", team: " Red " }),
       player({ alias: "B", team: "red" }),
-      player({ alias: "C", team: "X".repeat(65) }),
+      player({ alias: "C", team: "X".repeat(80) }),
     ],
     providers: [],
   });
   assert.deepEqual(
     ffa.players.map((entry) => entry.team),
-    ["Red", "red", "X".repeat(65)],
+    ["Red", "red", "X".repeat(80)],
   );
 });
 
