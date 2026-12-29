@@ -89,6 +89,12 @@ function mapCanonicalError(error: unknown): WebMatchApiError {
         409,
         "Practice history is full",
       );
+    case "practice_layout_unavailable":
+      return new WebMatchApiError(
+        "practice_layout_unavailable",
+        422,
+        "No valid practice board layout was found",
+      );
     case "too_many_records":
       return new WebMatchApiError(
         "match_corrupted",

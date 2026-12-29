@@ -1,3 +1,4 @@
+import { validatePracticeConfig } from "../../src/practice-limits.ts";
 import type { Ruleset } from "../../src/types.ts";
 import type { MessageKey } from "./i18n.ts";
 import {
@@ -79,6 +80,7 @@ export type ResumableMatchesErrorCode =
   | "invalid_request"
   | "precondition"
   | "resume_blocked"
+  | "practice_layout_unavailable"
   | "server_error";
 
 export class ResumableMatchesClientError extends Error {
@@ -327,6 +329,8 @@ function errorCodeFor(status: number): ResumableMatchesErrorCode {
     case 412:
     case 428:
       return "precondition";
+    case 422:
+      return "practice_layout_unavailable";
     case 429:
       return "busy";
     case 503:
@@ -469,18 +473,21 @@ export async function startPracticeMatch(
   config: PracticeStartConfig,
   fetcher?: ResumableMatchesFetcher,
 ): Promise<ResumableMatchSummary> {
-  if (
-    !isPlainObject(config) ||
-    typeof config.seed !== "number" ||
-    !Number.isSafeInteger(config.seed) ||
-    config.seed < 0 ||
-    config.seed > 0xffffffff ||
-    typeof config.playerCount !== "number" ||
-    !Number.isInteger(config.playerCount) ||
-    config.playerCount < 2 ||
-    config.playerCount > 4 ||
-    !isPlainObject(config.rules)
-  ) {
+  if (!isPlainObject(config)) {
+    throw new ResumableMatchesClientError(
+      "invalid_request",
+      "Invalid public practice settings",
+    );
+  }
+  const validation = validatePracticeConfig(
+    {
+      seed: config.seed,
+      playerCount: config.playerCount,
+      rules: config.rules,
+    },
+    { exactKeys: true },
+  );
+  if (!validation.ok) {
     throw new ResumableMatchesClientError(
       "invalid_request",
       "Invalid public practice settings",
@@ -489,11 +496,7 @@ export async function startPracticeMatch(
   const payload = await requestJson(fetcher, PRACTICE_ENDPOINT, {
     method: "POST",
     headers: postHeaders(),
-    body: JSON.stringify({
-      seed: config.seed,
-      playerCount: config.playerCount,
-      rules: config.rules,
-    }),
+    body: JSON.stringify(validation.config),
   });
   return parseMatchEnvelope(payload);
 }
@@ -775,6 +778,8 @@ export function resumableMatchesErrorMessageKey(
       return "resumableErrorPrecondition";
     case "resume_blocked":
       return resumableProtocolErrorMessageKey();
+    case "practice_layout_unavailable":
+      return "practiceLayoutUnavailable";
     case "server_error":
       return "resumableErrorServer";
   }

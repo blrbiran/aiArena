@@ -1,7 +1,7 @@
+import { PRACTICE_LIMITS, validatePracticeConfig } from "../../src/practice-limits.ts";
 import {
   DEFAULT_FLAT_DAMAGE,
   DEFAULT_GRAZE_DAMAGE_BPS,
-  normalizeNewMatchRuleset,
   normalizeRuleset,
 } from "../../src/rules.ts";
 import type { Ruleset, RulesetInput } from "../../src/types.ts";
@@ -144,7 +144,10 @@ export function settingsToRulesInput(
       obstacleDensityBps: Math.round(settings.obstacleDensityPercent * 100),
       minSpawnDistance: settings.minSpawnDistance,
     },
-    players: { min: 2, max: 4 },
+    players: {
+      min: PRACTICE_LIMITS.playerCountMin,
+      max: PRACTICE_LIMITS.playerCountMax,
+    },
     hp: { max: settings.hpMax, starting: settings.hpStarting },
     energy: {
       max: settings.energyMax,
@@ -184,26 +187,16 @@ export interface GameConfig {
 export function buildGameConfig(
   settings: Readonly<WebGameSettings>,
 ): GameConfig {
-  if (!Number.isSafeInteger(settings.seed)) {
-    throw new Error(
-      `Seed must be a safe integer, got ${String(settings.seed)}`,
-    );
-  }
-  if (
-    !Number.isInteger(settings.playerCount) ||
-    settings.playerCount < 2 ||
-    settings.playerCount > 4
-  ) {
-    throw new Error(
-      `Player count must be an integer between 2 and 4, got ${String(settings.playerCount)}`,
-    );
-  }
-  const rules = normalizeNewMatchRuleset(
-    settingsToRulesInput(settings),
+  const validation = validatePracticeConfig(
+    {
+      seed: settings.seed,
+      playerCount: settings.playerCount,
+      rules: settingsToRulesInput(settings),
+    },
+    { exactKeys: true },
   );
-  return Object.freeze({
-    seed: settings.seed,
-    playerCount: settings.playerCount,
-    rules,
-  });
+  if (!validation.ok) {
+    throw new Error(validation.issues[0]!.message);
+  }
+  return validation.config;
 }

@@ -36,6 +36,9 @@ import { exportViewerLog } from "../../src/viewer-export.ts";
 import { createCanonicalWebMatchJobsService } from "../../src/web-match-jobs-adapter.ts";
 import {
   PRACTICE_LIMITS,
+  maxFeasibleMinSpawnDistance,
+} from "../../src/practice-limits.ts";
+import {
   PRACTICE_META_FILE,
   PRACTICE_LOG_FILE,
   PRACTICE_RECORD_SCHEMA,
@@ -525,7 +528,8 @@ test("practice request rejects hostile settings/compute caps and keeps hidden te
           ...baseRules,
           map: {
             ...baseRules.map,
-            minSpawnDistance: PRACTICE_LIMITS.maxMinSpawnDistance + 1,
+            minSpawnDistance:
+              maxFeasibleMinSpawnDistance(baseRules.boardSize, 4) + 1,
           },
         },
       },
@@ -542,7 +546,7 @@ test("practice request rejects hostile settings/compute caps and keeps hidden te
           ...baseRules,
           map: {
             ...baseRules.map,
-            maxLayoutAttempts: PRACTICE_LIMITS.maxLayoutAttempts + 1,
+            maxLayoutAttempts: PRACTICE_LIMITS.maxLayoutAttemptsMax + 1,
           },
         },
       },
@@ -558,6 +562,30 @@ test("practice request rejects hostile settings/compute caps and keeps hidden te
       { ...valid, rules: { maxRounds: 61 } },
       { ...valid, rules: { map: { minSpawnDistance: 1_000_000 } } },
       { ...valid, rules: { map: { maxLayoutAttempts: 1_000_000 } } },
+      // Geometric spawn bounds: board5/4p allows at most 4, board5/2p at most 8.
+      {
+        ...valid,
+        rules: {
+          ...baseRules,
+          map: { ...baseRules.map, minSpawnDistance: 5 },
+        },
+      },
+      {
+        ...valid,
+        playerCount: 2,
+        rules: {
+          ...baseRules,
+          map: { ...baseRules.map, minSpawnDistance: 9 },
+        },
+      },
+      {
+        ...valid,
+        rules: {
+          ...baseRules,
+          boardSize: 4,
+          map: { ...baseRules.map, minSpawnDistance: 5 },
+        },
+      },
       { ...valid, rules: { ...baseRules, gameMode: "fixed-teams", players: { min: 2, max: 2, teams: ["red", "blue"] } } },
       { ...valid, playerCount: 2, rules: { ...baseRules, players: { min: 3, max: 4 } } },
     ];
@@ -655,6 +683,38 @@ test("practice request rejects hostile settings/compute caps and keeps hidden te
   });
 });
 
+test("geometrically possible but unachievable spawn plans fail with a clear static layout-unavailable response and no record", async (t) => {
+  await withTempDir(async (dir) => {
+    const storeDir = path.join(dir, "matches");
+    const server = await startPracticeServer(t, dir, storeDir);
+    const impossibleByObstacles = practiceRequest({
+      rules: practiceRules({
+        boardSize: 5,
+        maxRounds: 1,
+        map: { obstacleDensityBps: 10000, minSpawnDistance: 1 },
+      }),
+    });
+    const response = await rawRequest(server.port, "/api/practice", {
+      method: "POST",
+      headers: securePostHeaders(server.port),
+      body: JSON.stringify(impossibleByObstacles),
+    });
+    assert.equal(response.status, 422);
+    const error = jsonBody(response).error as Record<string, unknown>;
+    assert.equal(error.code, "practice_layout_unavailable");
+    assert.match(String(error.message), /valid practice board layout|spawn layout/i);
+    const text = response.body.toString("utf8");
+    assert.equal(text.includes("seed 42"), false);
+    assert.equal(text.includes("maxLayoutAttempts"), false);
+    assert.equal(text.includes("obstacleDensityBps"), false);
+    assert.equal(text.includes(storeDir), false);
+    assert.deepEqual(practiceEntryNames(storeDir), []);
+    const list = await rawRequest(server.port, "/api/matches");
+    assert.equal(list.status, 200);
+    assert.deepEqual(jsonBody(list).matches, []);
+  });
+});
+
 test("list handles many large records without reading their payloads while write cap rejects new records without hiding existing history", async (t) => {
   await withTempDir(async (dir) => {
     const storeDir = path.join(dir, "matches");
@@ -722,7 +782,12 @@ test("legacy single-file practice records remain listable and fully verified on 
     const pdir = practiceDir(storeDir);
     mkdirSync(pdir, { recursive: true, mode: 0o700 });
     chmodSync(pdir, 0o700);
-    const rules = practiceRules();
+    // Previous logs/records are not revalidated against the new public caps.
+    const rules = practiceRules({
+      boardSize: 20,
+      maxRounds: 1,
+      map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+    });
     const simulation = simulate(42, 4, rules);
     const rawLog = canonicalJsonl(createGameLog(simulation));
     const id = "practice_abcdefabcdefabcdefabcdef";

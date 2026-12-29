@@ -21,6 +21,12 @@ import path from "node:path";
 import { canonicalJson, hashCanonicalState } from "./canonical-json.ts";
 import { canonicalJsonl, createGameLog, GAME_LOG_SCHEMA } from "./events.ts";
 import type { MatchStore } from "./match-checkpoints.ts";
+import {
+  PRACTICE_LIMITS,
+  maxFeasibleMinSpawnDistance,
+  validatePracticeConfig,
+  type PracticeConfig,
+} from "./practice-limits.ts";
 import { replayGameLog } from "./replay.ts";
 import {
   POST_MOVE_SHOT_RULES_VERSION,
@@ -28,6 +34,11 @@ import {
 } from "./rules.ts";
 import { simulate } from "./simulate.ts";
 import type { Ruleset, RulesetInput } from "./types.ts";
+
+export {
+  PRACTICE_LIMITS,
+  maxFeasibleMinSpawnDistance,
+} from "./practice-limits.ts";
 
 export const PRACTICE_RECORD_SCHEMA = "ai-arena-practice-record/2";
 export const PRACTICE_LEGACY_RECORD_SCHEMA = "ai-arena-practice-record/1";
@@ -42,13 +53,6 @@ export const PRACTICE_META_MAX_BYTES = 64 * 1024;
 export const PRACTICE_RAW_LOG_MAX_BYTES = 4 * 1024 * 1024;
 export const PRACTICE_STORE_MAX_RECORDS = 200;
 export const PRACTICE_LEGACY_PREFIX_MAX_BYTES = 4096;
-export const PRACTICE_LIMITS = Object.freeze({
-  maxBoardSize: 19,
-  maxRounds: 60,
-  maxMinSpawnDistance: 19,
-  maxLayoutAttempts: 128,
-  maxPlayerCount: 4,
-});
 
 const PRACTICE_DIR_PATTERN = /^(practice_[0-9a-f]{24})$/;
 const PRACTICE_LEGACY_FILE_PATTERN = /^(practice_[0-9a-f]{24})\.json$/;
@@ -59,6 +63,7 @@ export type PracticeStoreErrorCode =
   | "invalid_practice_settings"
   | "practice_too_large"
   | "practice_store_full"
+  | "practice_layout_unavailable"
   | "too_many_records"
   | "invalid_id"
   | "not_found"
@@ -84,11 +89,7 @@ export class PracticeStoreError extends Error {
   }
 }
 
-export interface NormalizedPracticeSettings {
-  readonly seed: number;
-  readonly playerCount: number;
-  readonly rules: Ruleset;
-}
+export type NormalizedPracticeSettings = PracticeConfig;
 
 export interface PracticeRecordMetadata {
   readonly schema:
@@ -211,23 +212,6 @@ function normalizePracticeRules(
   return normalized;
 }
 
-function validatePublicPracticeRules(value: unknown): Ruleset {
-  const rules = normalizePracticeRules(value, "invalid_practice_settings");
-  if (
-    rules.boardSize > PRACTICE_LIMITS.maxBoardSize ||
-    rules.maxRounds > PRACTICE_LIMITS.maxRounds ||
-    rules.map.minSpawnDistance > PRACTICE_LIMITS.maxMinSpawnDistance ||
-    rules.map.maxLayoutAttempts > PRACTICE_LIMITS.maxLayoutAttempts
-  ) {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice settings exceed practice compute limits",
-      "rules",
-    );
-  }
-  return rules;
-}
-
 function validateStoredPracticeRules(value: unknown): Ruleset {
   const rules = normalizePracticeRules(value, "corrupted_record");
   if (rules.maxRounds > MAX_STORED_PRACTICE_ROUNDS) {
@@ -247,91 +231,16 @@ function validateStoredPracticeRules(value: unknown): Ruleset {
 export function normalizePracticeSettings(
   value: unknown,
 ): NormalizedPracticeSettings {
-  if (
-    !isPlainObject(value) ||
-    !exactKeys(value, ["seed", "playerCount", "rules"])
-  ) {
+  const result = validatePracticeConfig(value, { exactKeys: true });
+  if (!result.ok) {
+    const first = result.issues[0]!;
     throw practiceError(
       "invalid_practice_settings",
-      "practice request must contain exactly seed, playerCount and rules",
+      first.message,
+      first.path,
     );
   }
-  const seed = value.seed;
-  if (!isSafeInteger(seed, 0, 0xffffffff)) {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice seed must be an unsigned 32-bit integer",
-      "seed",
-    );
-  }
-  const playerCount = value.playerCount;
-  if (!isSafeInteger(playerCount, 2, PRACTICE_LIMITS.maxPlayerCount)) {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice playerCount must be an integer between 2 and 4",
-      "playerCount",
-    );
-  }
-  const rawRules = value.rules;
-  if (!isPlainObject(rawRules)) {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice rules must be an object",
-      "rules",
-    );
-  }
-  if (
-    rawRules.rulesVersion !== undefined &&
-    rawRules.rulesVersion !== POST_MOVE_SHOT_RULES_VERSION
-  ) {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice rules must use the current new-match rules version",
-      "rules.rulesVersion",
-    );
-  }
-  let rules: Ruleset;
-  try {
-    rules = normalizeNewMatchRuleset(rawRules as RulesetInput);
-  } catch {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice rules are invalid",
-      "rules",
-    );
-  }
-  if (
-    rules.shield !== undefined ||
-    rules.ultimate !== undefined ||
-    rules.gameMode === "fixed-teams" ||
-    rules.players.teams !== undefined
-  ) {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice rules must use public FFA script settings only",
-      "rules",
-    );
-  }
-  if (
-    rules.boardSize > PRACTICE_LIMITS.maxBoardSize ||
-    rules.maxRounds > PRACTICE_LIMITS.maxRounds ||
-    rules.map.minSpawnDistance > PRACTICE_LIMITS.maxMinSpawnDistance ||
-    rules.map.maxLayoutAttempts > PRACTICE_LIMITS.maxLayoutAttempts
-  ) {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice settings exceed practice compute limits",
-      "rules",
-    );
-  }
-  if (playerCount < rules.players.min || playerCount > rules.players.max) {
-    throw practiceError(
-      "invalid_practice_settings",
-      "practice playerCount is outside the rules player bounds",
-      "playerCount",
-    );
-  }
-  return Object.freeze({ seed, playerCount, rules });
+  return result.config;
 }
 
 export function isPracticeRecordId(value: unknown): value is string {
@@ -385,7 +294,7 @@ function validateMetadataFields(
   if (!isSafeInteger(value.seed, 0, 0xffffffff)) {
     throw practiceError(code, `${label} seed is invalid`, `${label}.seed`);
   }
-  if (!isSafeInteger(value.playerCount, 2, PRACTICE_LIMITS.maxPlayerCount)) {
+  if (!isSafeInteger(value.playerCount, PRACTICE_LIMITS.playerCountMin, PRACTICE_LIMITS.playerCountMax)) {
     throw practiceError(code, `${label} playerCount is invalid`, `${label}.playerCount`);
   }
   let rules: Ruleset;
@@ -1270,11 +1179,26 @@ export function createPracticeRecord(
 ): PracticeRecord {
   const normalized = normalizePracticeSettings(settings);
   ensurePracticeCapacity(store);
-  const simulation = simulate(
-    normalized.seed,
-    normalized.playerCount,
-    normalized.rules,
-  );
+  let simulation;
+  try {
+    simulation = simulate(
+      normalized.seed,
+      normalized.playerCount,
+      normalized.rules,
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /Unable to generate a valid\b.*\bboard/i.test(error.message)
+    ) {
+      throw practiceError(
+        "practice_layout_unavailable",
+        "no valid practice board layout was found for these settings",
+        "board",
+      );
+    }
+    throw error;
+  }
   const rawLog = canonicalJsonl(createGameLog(simulation));
   if (
     Buffer.byteLength(rawLog, "utf8") > PRACTICE_RAW_LOG_MAX_BYTES

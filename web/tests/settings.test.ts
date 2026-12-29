@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import {
+  PRACTICE_LIMITS,
+  maxFeasibleMinSpawnDistance,
+  validatePracticeConfig,
+} from "../../src/practice-limits.ts";
 import { normalizeRuleset } from "../../src/rules.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
@@ -197,4 +202,83 @@ test("unsupported knobs are declared not available with reasons", () => {
   assert.match(labels, /fog/i);
   assert.match(labels, /provider|model/i);
   assert.match(labels, /shield|ultimate/i);
+});
+
+
+test("Web Settings practice validation uses the shared limits and feasible spawn geometry", () => {
+  assert.equal(PRACTICE_LIMITS.boardSizeMax, 19);
+  assert.equal(PRACTICE_LIMITS.seedMax, 0xffffffff);
+  assert.equal(PRACTICE_LIMITS.maxRoundsMax, 60);
+  assert.equal(PRACTICE_LIMITS.maxLayoutAttemptsMax, 128);
+  assert.equal(maxFeasibleMinSpawnDistance(5, 4), 4);
+  assert.equal(maxFeasibleMinSpawnDistance(5, 2), 8);
+  assert.throws(
+    () => buildGameConfig({ ...DEFAULT_WEB_SETTINGS, seed: -1 }),
+    /seed/i,
+  );
+  assert.throws(
+    () => buildGameConfig({ ...DEFAULT_WEB_SETTINGS, seed: 0x1_0000_0000 }),
+    /seed/i,
+  );
+  assert.throws(
+    () => buildGameConfig({ ...DEFAULT_WEB_SETTINGS, boardSize: 20 }),
+    /boardSize/i,
+  );
+  assert.throws(
+    () => buildGameConfig({ ...DEFAULT_WEB_SETTINGS, maxRounds: 61 }),
+    /maxRounds/i,
+  );
+  assert.throws(
+    () =>
+      buildGameConfig({
+        ...DEFAULT_WEB_SETTINGS,
+        playerCount: 4,
+        boardSize: 5,
+        minSpawnDistance: 5,
+      }),
+    /minSpawnDistance/i,
+  );
+  assert.throws(
+    () =>
+      buildGameConfig({
+        ...DEFAULT_WEB_SETTINGS,
+        playerCount: 2,
+        boardSize: 5,
+        minSpawnDistance: 9,
+      }),
+    /minSpawnDistance/i,
+  );
+  assert.throws(
+    () =>
+      buildGameConfig({
+        ...DEFAULT_WEB_SETTINGS,
+        boardSize: 5,
+        playerCount: 4,
+        maxRounds: 61,
+      }),
+    /maxRounds/i,
+  );
+  const boundary = buildGameConfig({
+    ...DEFAULT_WEB_SETTINGS,
+    seed: 0xffffffff,
+    boardSize: 5,
+    playerCount: 4,
+    minSpawnDistance: 4,
+    maxRounds: 60,
+  });
+  assert.equal(boundary.seed, 0xffffffff);
+  assert.equal(boundary.rules.boardSize, 5);
+  assert.equal(boundary.rules.map.minSpawnDistance, 4);
+  assert.equal(boundary.rules.maxRounds, 60);
+  assert.equal(
+    validatePracticeConfig({
+      seed: boundary.seed,
+      playerCount: boundary.playerCount,
+      rules: boundary.rules,
+    }).ok,
+    true,
+  );
+  // Valid public geometry can still fail for a specific obstacle/seed layout;
+  // that is an unavailable-layout error, not a validation promise.
+  assert.equal(maxFeasibleMinSpawnDistance(5, 4), 4);
 });

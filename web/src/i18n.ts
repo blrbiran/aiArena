@@ -1,3 +1,5 @@
+import { PRACTICE_LIMITS } from "../../src/practice-limits.ts";
+
 export type Language = "en" | "zh-CN";
 
 export const LANGUAGE_STORAGE_KEY = "ai-arena-ui-language";
@@ -66,16 +68,18 @@ const EN_MESSAGES = {
   groupTanksEnergy: "Tanks and energy",
   groupAmmoReload: "Ammo and reload",
   fieldSeed: "Seed",
-  hintSeed: "Safe integer; the same seed replays exactly.",
+  hintSeed: `Unsigned 32-bit integer (${PRACTICE_LIMITS.seedMin}–${PRACTICE_LIMITS.seedMax}); the same seed replays exactly.`,
   fieldPlayers: "Players",
   optionPlayers: "{count} tanks",
   fieldMaxRounds: "Max rounds",
   fieldBoardSize: "Board size",
-  hintBoardSize: "One side of the square board.",
+  hintBoardSize: `One side of the square board (${PRACTICE_LIMITS.boardSizeMin}–${PRACTICE_LIMITS.boardSizeMax}).`,
   fieldObstacleDensity: "Obstacle density (%)",
   hintObstacleDensity:
     "0–100%, up to 0.01%; invalid values keep the prior setting.",
   fieldMinSpawnDistance: "Min spawn distance",
+  hintMinSpawnDistance:
+    "Integer {min}–{max} for the current board and player count. This is only a geometric upper bound; some obstacle/seed combinations may still have no valid layout.",
   fieldDamageRange: "Damage range",
   fieldDistanceFalloff: "Distance falloff",
   hintDistanceFalloff:
@@ -359,7 +363,7 @@ const EN_MESSAGES = {
   causeShot: "shot",
   causeCollision: "collision",
   causePenalty: "penalty",
-  validationSeed: "Seed must be a safe integer.",
+  validationSeed: "Seed must be an unsigned 32-bit integer.",
   validationPlayerCount:
     "Player count must be an integer between 2 and 4.",
   validationHpStarting: "Starting HP must be between 1 and Max HP.",
@@ -375,10 +379,13 @@ const EN_MESSAGES = {
   validationReloadRounds: "Reload rounds must be at least 1.",
   validationObstacleDensity:
     "Obstacle density must be between 0 and 100%, in 0.01% steps.",
-  validationBoardSize: "Board size must be an integer between 3 and 101.",
+  validationBoardSize: `Board size must be an integer between ${PRACTICE_LIMITS.boardSizeMin} and ${PRACTICE_LIMITS.boardSizeMax}.`,
   validationMinSpawnDistance:
-    "Min spawn distance must be a non-negative integer.",
-  validationMaxRounds: "Max rounds must be a positive integer.",
+    "Min spawn distance must be a non-negative integer within the geometric bound for the current board and player count.",
+  validationMaxRounds: `Max rounds must be an integer between ${PRACTICE_LIMITS.maxRoundsMin} and ${PRACTICE_LIMITS.maxRoundsMax}.`,
+  validationLayoutAttempts: `Map layout attempts must be between ${PRACTICE_LIMITS.maxLayoutAttemptsMin} and ${PRACTICE_LIMITS.maxLayoutAttemptsMax}.`,
+  practiceLayoutUnavailable:
+    "No valid spawn layout was found for these settings and seed. Try another seed, fewer obstacles or players, or a smaller minimum spawn distance.",
   validationDamageRange: "Damage range must be between 1 and 6.",
   validationCollisionDamage:
     "Collision damage must be a non-negative integer.",
@@ -449,15 +456,17 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   groupTanksEnergy: "坦克与能量",
   groupAmmoReload: "弹药与装填",
   fieldSeed: "种子",
-  hintSeed: "安全整数；相同种子会精确重放。",
+  hintSeed: `无符号 32 位整数（${PRACTICE_LIMITS.seedMin}–${PRACTICE_LIMITS.seedMax}）；相同种子会精确重放。`,
   fieldPlayers: "玩家",
   optionPlayers: "{count} 辆坦克",
   fieldMaxRounds: "最大回合数",
   fieldBoardSize: "棋盘尺寸",
-  hintBoardSize: "正方形棋盘的单边长度。",
+  hintBoardSize: `正方形棋盘的单边长度（${PRACTICE_LIMITS.boardSizeMin}–${PRACTICE_LIMITS.boardSizeMax}）。`,
   fieldObstacleDensity: "障碍密度（%）",
   hintObstacleDensity: "0–100%，精确到 0.01%；无效值会保留原设置。",
   fieldMinSpawnDistance: "最小出生距离",
+  hintMinSpawnDistance:
+    "当前棋盘与玩家数量下为 {min}–{max} 的整数。这只是几何上限；某些障碍/种子组合仍可能没有可用布局。",
   fieldDamageRange: "伤害射程",
   fieldDistanceFalloff: "距离衰减",
   hintDistanceFalloff:
@@ -721,7 +730,7 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   causeShot: "射击",
   causeCollision: "碰撞",
   causePenalty: "惩罚",
-  validationSeed: "种子必须是安全整数。",
+  validationSeed: "种子必须是无符号 32 位整数。",
   validationPlayerCount: "玩家人数必须是 2 到 4 之间的整数。",
   validationHpStarting: "初始生命值必须在 1 到最大生命值之间。",
   validationHpMax: "最大生命值至少为 1。",
@@ -734,9 +743,13 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   validationReloadEvery: "装填间隔至少为 1。",
   validationReloadRounds: "装填回合数至少为 1。",
   validationObstacleDensity: "障碍密度必须在 0–100% 之间，且以 0.01% 为步长。",
-  validationBoardSize: "棋盘尺寸必须是 3 到 101 之间的整数。",
-  validationMinSpawnDistance: "最小出生距离必须是非负整数。",
-  validationMaxRounds: "最大回合数必须是正整数。",
+  validationBoardSize: `棋盘尺寸必须是 ${PRACTICE_LIMITS.boardSizeMin} 到 ${PRACTICE_LIMITS.boardSizeMax} 之间的整数。`,
+  validationMinSpawnDistance:
+    "最小出生距离必须是非负整数，且不超过当前棋盘和玩家数量对应的几何上限。",
+  validationMaxRounds: `最大回合数必须是 ${PRACTICE_LIMITS.maxRoundsMin} 到 ${PRACTICE_LIMITS.maxRoundsMax} 之间的整数。`,
+  validationLayoutAttempts: `地图布局尝试次数必须在 ${PRACTICE_LIMITS.maxLayoutAttemptsMin} 到 ${PRACTICE_LIMITS.maxLayoutAttemptsMax} 之间。`,
+  practiceLayoutUnavailable:
+    "这些设置与种子下找不到有效的出生布局。请尝试更换种子、减少障碍或玩家，或降低最小出生距离。",
   validationDamageRange: "伤害射程必须在 1 到 6 之间。",
   validationCollisionDamage: "碰撞伤害必须是非负整数。",
   validationIllegalPenalty: "非法行动惩罚必须是非负整数。",
@@ -836,7 +849,7 @@ const VALIDATION_FIELD_PATTERNS: ReadonlyArray<
   readonly [RegExp, MessageKey]
 > = [
   [/^Seed\b/i, "validationSeed"],
-  [/^Player count\b/i, "validationPlayerCount"],
+  [/^(?:Player count|playerCount)\b/i, "validationPlayerCount"],
   [/^hp\.max\b/i, "validationHpMax"],
   [/^hp\.starting\b/i, "validationHpStarting"],
   [/^energy\.max\b/i, "validationEnergyMax"],
@@ -849,7 +862,8 @@ const VALIDATION_FIELD_PATTERNS: ReadonlyArray<
   [/^ammo\.reloadRounds\b/i, "validationReloadRounds"],
   [/^map\.obstacleDensityBps\b/i, "validationObstacleDensity"],
   [/^map\.obstacleRatio\b/i, "validationObstacleDensity"],
-  [/^map\.minSpawnDistance\b/i, "validationMinSpawnDistance"],
+  [/^(?:map\.)?minSpawnDistance\b/i, "validationMinSpawnDistance"],
+  [/^(?:map\.)?maxLayoutAttempts\b/i, "validationLayoutAttempts"],
   [/^boardSize\b/i, "validationBoardSize"],
   [/^maxRounds\b/i, "validationMaxRounds"],
   [/^damage\.range\b/i, "validationDamageRange"],

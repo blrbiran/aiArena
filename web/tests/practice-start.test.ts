@@ -4,6 +4,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { normalizeNewMatchRuleset } from "../../src/rules.ts";
+import {
+  PRACTICE_LIMITS,
+  maxFeasibleMinSpawnDistance,
+} from "../../src/practice-limits.ts";
 import {
   DEFAULT_WEB_SETTINGS,
   buildGameConfig,
@@ -13,6 +18,7 @@ import {
   ResumableMatchesClientError,
   RESUMABLE_MATCH_REQUEST_HEADER,
   RESUMABLE_MATCH_REQUEST_VALUE,
+  resumableMatchesErrorMessageKey,
   startPracticeMatch,
   type ResumableMatchesFetcher,
   type ResumableMatchSummary,
@@ -206,4 +212,81 @@ test("App wires server-saved practice through the shared Watch ingestion with sy
   assert.match(app, /resumableMatchesErrorMessageKey\(practiceError\)/);
   assert.doesNotMatch(app, /catch[\s\S]{0,300}simulate/);
   assert.match(app, /setPracticeError\(caught\)|setPracticeError\(importError\)/);
+});
+
+
+test("practice client uses shared geometry/seed limits before any request and maps layout-unavailable errors statically", async () => {
+  const config = buildGameConfig(DEFAULT_WEB_SETTINGS);
+  const invalidConfigs = [
+    { ...config, seed: -1 },
+    { ...config, seed: PRACTICE_LIMITS.seedMax + 1 },
+    {
+      ...config,
+      playerCount: 4,
+      rules: normalizeNewMatchRuleset({
+        boardSize: 5,
+        map: {
+          obstacleDensityBps: 0,
+          minSpawnDistance: maxFeasibleMinSpawnDistance(5, 4) + 1,
+        },
+        maxRounds: 1,
+      }),
+    },
+    {
+      ...config,
+      rules: normalizeNewMatchRuleset({
+        boardSize: PRACTICE_LIMITS.boardSizeMax + 1,
+        map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+        maxRounds: 1,
+      }),
+    },
+    {
+      ...config,
+      rules: normalizeNewMatchRuleset({
+        boardSize: 5,
+        map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
+        maxRounds: PRACTICE_LIMITS.maxRoundsMax + 1,
+      }),
+    },
+  ];
+  for (const invalid of invalidConfigs) {
+    const calls: RecordedCall[] = [];
+    const fetcher: ResumableMatchesFetcher = async (input, init) => {
+      calls.push({ input, init });
+      return jsonResponse({ match: PRACTICE_MATCH });
+    };
+    await assert.rejects(
+      () => startPracticeMatch(invalid as typeof config, fetcher),
+      (error: unknown) =>
+        error instanceof ResumableMatchesClientError &&
+        error.code === "invalid_request",
+    );
+    assert.equal(calls.length, 0);
+  }
+
+  const layoutUnavailable = recordingFetcher(async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          code: "practice_layout_unavailable",
+          message: "No valid practice board layout was found",
+        },
+      }),
+      { status: 422, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+  await assert.rejects(
+    () => startPracticeMatch(config, layoutUnavailable.fetcher),
+    (error: unknown) => {
+      assert.ok(error instanceof ResumableMatchesClientError);
+      assert.equal(error.code, "practice_layout_unavailable");
+      assert.equal(
+        resumableMatchesErrorMessageKey(error),
+        "practiceLayoutUnavailable",
+      );
+      assert.equal(error.message.includes("No valid practice board"), false);
+      return true;
+    },
+  );
+  assert.equal(layoutUnavailable.calls.length, 1);
 });

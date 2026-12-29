@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { PRACTICE_LIMITS } from "../../src/practice-limits.ts";
 import type { Action, GameEvent } from "../../src/types.ts";
 import { deriveRoundDetails, formatActionLabel } from "../src/arena-frame.ts";
 import {
@@ -187,4 +188,40 @@ test("validation messages localize known engine errors without leaking raw Engli
     localizeValidationError("something unexpected", "zh-CN"),
     MESSAGES["zh-CN"].validationGeneric,
   );
+});
+
+
+test("practice input/local-unavailable messages are localized from the shared limits without promising every map exists", () => {
+  assert.equal(
+    localizeValidationError("seed must be an unsigned 32-bit integer", "en"),
+    MESSAGES.en.validationSeed,
+  );
+  assert.match(MESSAGES.en.validationSeed, /32-bit/i);
+  assert.match(MESSAGES["zh-CN"].validationSeed, /32/);
+  assert.match(
+    localizeValidationError(
+      `boardSize must be between ${PRACTICE_LIMITS.boardSizeMin} and ${PRACTICE_LIMITS.boardSizeMax}`,
+      "zh-CN",
+    ),
+    /19/,
+  );
+  assert.match(
+    localizeValidationError("minSpawnDistance must be between 0 and 4", "en"),
+    /geometric bound/i,
+  );
+  assert.match(
+    localizeValidationError("maxLayoutAttempts must be between 1 and 128", "zh-CN"),
+    /128/,
+  );
+  assert.match(MESSAGES.en.practiceLayoutUnavailable, /No valid spawn layout/i);
+  assert.match(MESSAGES.en.practiceLayoutUnavailable, /another seed/i);
+  assert.match(MESSAGES["zh-CN"].practiceLayoutUnavailable, /找不到有效的出生布局/);
+  const hintEn = t("en", "hintMinSpawnDistance", { min: 0, max: 4 });
+  const hintZh = t("zh-CN", "hintMinSpawnDistance", { min: 0, max: 4 });
+  assert.match(hintEn, /geometric upper bound/i);
+  assert.match(hintEn, /still have no valid layout/i);
+  assert.match(hintZh, /几何上限/);
+  assert.match(hintZh, /仍可能没有可用布局/);
+  assert.match(t("en", "hintBoardSize"), /19/);
+  assert.match(t("en", "hintSeed"), /4294967295/);
 });

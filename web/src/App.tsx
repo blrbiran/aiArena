@@ -1,6 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { createInitialState } from "../../src/board.ts";
+import {
+  PRACTICE_LIMITS,
+  maxFeasibleMinSpawnDistance,
+} from "../../src/practice-limits.ts";
 import type { ConfigIssue, PlayerConfig } from "../../src/player-config.ts";
 import {
   BenchmarkPage,
@@ -90,6 +94,17 @@ import {
 } from "./viewer-import.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
+const PLAYER_COUNT_OPTIONS = Object.freeze(
+  Array.from(
+    {
+      length:
+        PRACTICE_LIMITS.playerCountMax -
+        PRACTICE_LIMITS.playerCountMin +
+        1,
+    },
+    (_, index) => PRACTICE_LIMITS.playerCountMin + index,
+  ),
+);
 
 type AppPage = "new" | "play" | "history" | "settings" | "benchmark";
 type NewMatchMode = "offline" | "approved";
@@ -785,6 +800,10 @@ function SettingsPage({
   const playerDraftIssues = validatePlayerConfigDraft(playerDraft);
   const visiblePlayerErrors =
     playerErrors.length > 0 ? playerErrors : playerDraftIssues;
+  const maxSpawnDistance = maxFeasibleMinSpawnDistance(
+    settings.boardSize,
+    settings.playerCount,
+  );
   return (
     <main className="settings-page" aria-labelledby="settings-title">
       <div className="settings-head">
@@ -805,6 +824,8 @@ function SettingsPage({
             <NumberField
               label={tr("fieldSeed")}
               value={settings.seed}
+              min={PRACTICE_LIMITS.seedMin}
+              max={PRACTICE_LIMITS.seedMax}
               step={1}
               hint={tr("hintSeed")}
               onChange={(value) => onChange({ seed: value })}
@@ -818,7 +839,7 @@ function SettingsPage({
                   onChange({ playerCount: Number(event.currentTarget.value) })
                 }
               >
-                {[2, 3, 4].map((count) => (
+                {PLAYER_COUNT_OPTIONS.map((count) => (
                   <option key={count} value={count}>
                     {tr("optionPlayers", { count })}
                   </option>
@@ -828,8 +849,8 @@ function SettingsPage({
             <NumberField
               label={tr("fieldMaxRounds")}
               value={settings.maxRounds}
-              min={1}
-              max={60}
+              min={PRACTICE_LIMITS.maxRoundsMin}
+              max={PRACTICE_LIMITS.maxRoundsMax}
               onChange={(value) => onChange({ maxRounds: value })}
             />
           </div>
@@ -841,8 +862,8 @@ function SettingsPage({
             <NumberField
               label={tr("fieldBoardSize")}
               value={settings.boardSize}
-              min={3}
-              max={101}
+              min={PRACTICE_LIMITS.boardSizeMin}
+              max={PRACTICE_LIMITS.boardSizeMax}
               hint={tr("hintBoardSize")}
               onChange={(value) => onChange({ boardSize: value })}
             />
@@ -865,7 +886,12 @@ function SettingsPage({
             <NumberField
               label={tr("fieldMinSpawnDistance")}
               value={settings.minSpawnDistance}
-              min={0}
+              min={PRACTICE_LIMITS.minSpawnDistanceMin}
+              max={maxSpawnDistance}
+              hint={tr("hintMinSpawnDistance", {
+                min: PRACTICE_LIMITS.minSpawnDistanceMin,
+                max: maxSpawnDistance,
+              })}
               onChange={(value) => onChange({ minSpawnDistance: value })}
             />
             <SwitchField
