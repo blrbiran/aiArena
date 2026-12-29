@@ -762,6 +762,106 @@ tbody th {
   color: #433a2c;
 }
 
+/* Round-details rows wrap as stacked label/value pairs at sidebar and mobile
+   widths; generic .table-wrap/table horizontal-scroll behavior above remains
+   intact for other tables. */
+.round-table-wrap {
+  overflow-x: visible;
+  min-width: 0;
+  padding: 8px 10px 10px;
+}
+
+.round-details-table {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border-collapse: separate;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.round-details-table tbody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.round-details-table tbody tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1.5px solid rgba(43, 41, 37, 0.2);
+  border-radius: 12px;
+  background: #fffdf6;
+}
+
+.round-details-table tbody th,
+.round-details-table tbody td {
+  display: grid;
+  grid-template-columns: minmax(64px, 0.3fr) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 3px 8px;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.round-details-table tbody th {
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.round-details-table tbody td {
+  font-weight: 600;
+}
+
+.round-details-table .reason-cell {
+  min-width: 0;
+  color: #433a2c;
+}
+
+.round-details-table tbody th::before,
+.round-details-table tbody td::before {
+  content: attr(data-label);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6b5940;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.round-cell-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 480px) {
+  .round-table-wrap {
+    padding: 6px 7px 8px;
+  }
+
+  .round-details-table tbody tr {
+    padding: 7px 8px;
+  }
+
+  .round-details-table tbody th,
+  .round-details-table tbody td {
+    grid-template-columns: minmax(56px, 0.28fr) minmax(0, 1fr);
+  }
+}
+
 .settings-page {
   max-width: 980px;
   margin: 6px auto 0;

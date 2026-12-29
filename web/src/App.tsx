@@ -19,6 +19,7 @@ import {
 import { drawArena } from "./arena-canvas.ts";
 import { syncCanvasBackingStore } from "./canvas-sizing.ts";
 import { buildMatchResults } from "./match-results.ts";
+import { RoundDetailsTable } from "./RoundDetailsTable.tsx";
 import {
   deriveTracerTimeline,
   shouldAnimateReplayFrame,
@@ -375,31 +376,11 @@ function RoundCard({
           })}
         </span>
       </summary>
-      <div className="table-wrap">
-        <table>
-          <caption className="sr-only">
-            {tr("roundCaption", { round: round.round })}
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">{tr("colActor")}</th>
-              <th scope="col">{tr("colAction")}</th>
-              <th scope="col">{tr("colReason")}</th>
-              <th scope="col">{tr("colResult")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {details.map((detail) => (
-              <tr key={detail.actorId}>
-                <th scope="row">{detail.actorId.toUpperCase()}</th>
-                <td>{detail.actionLabel}</td>
-                <td className="reason-cell">{detail.reason}</td>
-                <td>{detail.result}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <RoundDetailsTable
+        round={round.round}
+        details={details}
+        language={language}
+      />
     </details>
   );
 }
