@@ -319,6 +319,12 @@ strategies in the browser; there are no provider/model/network calls.
 - **Board/rules**: default 19×19 FFA board with **4% default obstacle density**
   from the effective normalized rules; 2–4 players, seeded layout, full
   canonical settled events and `replay.ranking` from the accepted engine.
+- **Navigation**: Home presents the start path with a prominent **Start offline
+  practice** action plus links to New Match, History, and the script-only
+  Leaderboard. New Match explicitly chooses offline practice or an
+  operator-approved template; model templates are never selected by default.
+  History is the sole saved-match job list (pause/resume, direct completed
+  replay watch, spectator download, scorecard, and local file import).
 - **Square Canvas**: the CSS box is square (`aspect-ratio: 1 / 1`) and backing
   pixels are derived from the CSS layout side × uniform device pixel ratio
   (`round(min(CSS width, CSS height) × DPR)`), so cells stay square on phones
@@ -397,12 +403,18 @@ own server. Use a fresh `--outDir` for each build.
 
 ### Resumable matches in the local Web preview
 
-The **History** page's **Resumable matches** panel lists and controls jobs from the
-same local private match store used by the CLI (default `~/.aiArena/matches`,
-or the `AI_ARENA_MATCH_STORE` environment override; operators/tests can select
-an isolated root with `--match-store <dir>`). The Web server consumes the shared
-`match-jobs` service instead of touching manifests, locks, checkpoints or
-runner hooks directly. Active new-job concurrency caps and the shared per-match
+The **New Match** page starts offline practice or an operator-approved template
+(after budget summary, explicit confirmation, and the current template version
+token check); **History** is the sole saved-match job list from the same local
+private match store used by the CLI (default `~/.aiArena/matches`, or the
+`AI_ARENA_MATCH_STORE` environment override; operators/tests can select an
+isolated root with `--match-store <dir>`). History supports pause/resume,
+direct **Watch replay** for completed jobs through the same bounded export route
+and viewer-import validation, download/export, completed-match scorecard, and
+local file import. New Match's template section and History's job list share one
+polling/data/mutation hook and one replay-ingestion session/generation guard.
+The Web server consumes the shared `match-jobs` service instead of touching
+manifests, locks, checkpoints or runner hooks directly. Active new-job concurrency caps and the shared per-match
 lock are enforced across CLI checkpoint and Web paths, so concurrent
 resume/start cannot double-run or duplicate settlement. Read-only Web `GET`s
 use non-creating store access, so they never create or modify the store
@@ -477,8 +489,9 @@ panel polls job status while active, starts only operator-approved templates
 (script or explicit model), supports pause/resume and completed spectator-log
 export/import, and never auto-starts/resumes on reload; it is not a live board
 spectator for in-progress turns. Planned safe-template budget
-preview/confirmation and Web scorecard UI/read API are being developed in a
-parallel UI lane and are not part of this base.
+preview/confirmation and completed-match Web scorecard view are part of the
+current UI lane; the scorecard is per completed local job and does not verify
+imported viewer-file authenticity or create a model leaderboard.
 
 ## Log format (`ai-arena-game-log/1`; `run` emits `ai-arena-game-log/2`)
 
@@ -561,8 +574,9 @@ origin, producer, upload-authenticity or absolute tamper-proofness proof.
   private store/locks/budgets, pause/crash recovery) and bounded durable LLM
   recovery (`--max-attempts` 1 default or 2 for 429/503-only single retry,
   normalized receipts/telemetry, late-receipt safety, legacy compatibility),
-  plus operator-approved local Web templates and the Resumable matches panel
-  (list/start/pause/resume/export, whitelisted local API, status polling).
+  plus operator-approved local Web templates, New Match start/confirmation,
+  and History job control/watch/download/scorecard (shared hook, whitelisted
+  local API, bounded direct replay ingestion, status polling).
 - Offline script batch (`scripts/run-script-batch.ts`) with seed/slot rotation
   and insufficient-evidence handling; Web Benchmark summary import; bilingual
   EN/简体中文 Web replay UI with recorded-rule cues, ring/safe-zone display,
@@ -584,16 +598,14 @@ origin, producer, upload-authenticity or absolute tamper-proofness proof.
 - **Fixed teams in Web Play Start** (gated): Settings can edit/export a player
   config draft and CLI/configured-runner handles fixed teams, but the Web Play
   Start button still runs the local FFA script demo.
-- **Web scorecard UI/read API and safe approved-template budget
-  preview/confirmation** (gated/parallel UI lane): `score-match` CLI and
-  `docs/MATCH-SCORECARD-NOTES.md` exist, Web Benchmark imports offline script
-  summaries, and current-match results appear at terminal cursor; the browser
-  scorecard view/endpoint and pre-start approved-template budget summary/
-  confirmation are not in this base and should be rechecked after the UI lane.
-- **Live spectating / POV** (gated): the Resumable matches panel polls job
-  status, allows control actions, and exports completed spectator logs for
-  import/replay, but there is no live turn-by-turn board/event streaming for an
-  in-progress job and no POV rendering. CLI `play`/`web`/`ratings` subcommands
+- **Model leaderboard / imported-file authenticity** (gated): the Web scorecard
+  endpoint/view is for a completed local match job and does not claim origin or
+  authenticity of an imported viewer file; `score-match` remains the single
+  scorecard implementation and script-benchmark data is never a model ranking.
+- **Live spectating / POV** (gated): New Match starts jobs and History polls
+  job status, allows control actions, watches completed spectator exports, and
+  opens completed scorecards, but there is no live turn-by-turn board/event
+  streaming for an in-progress job and no POV rendering. CLI `play`/`web`/`ratings` subcommands
   are not shipped (`run` is the configured-runner CLI; local preview uses
   `src/web-preview.ts`).
 - **Full fog / hidden observation / older prompt history** (gated): fog-of-war

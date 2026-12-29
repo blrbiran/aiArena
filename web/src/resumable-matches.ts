@@ -3,6 +3,10 @@ import {
   parseResumableScorecard,
   type ResumableScorecard,
 } from "./resumable-scorecard.ts";
+import {
+  VIEWER_IMPORT_MAX_BYTES,
+  ViewerImportError,
+} from "./viewer-import.ts";
 
 export const RESUMABLE_MATCHES_ENDPOINT = "/api/matches";
 export const RESUMABLE_MATCH_REQUEST_HEADER = "X-AI-Arena-Request";
@@ -506,6 +510,130 @@ export function resumableMatchExportHref(matchId: string): string {
     );
   }
   return `${RESUMABLE_MATCHES_ENDPOINT}/${encodeURIComponent(matchId)}/export`;
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const declaredLength = response.headers.get("content-length");
+  if (declaredLength !== null) {
+    const length = Number(declaredLength);
+    if (Number.isFinite(length) && length > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Best-effort cancellation only; the over-limit error is static.
+      }
+      throw new ViewerImportError("too_large", "$");
+    }
+  }
+  if (response.body === null) {
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      throw new ViewerImportError("too_large", "$");
+    }
+    return new TextDecoder().decode(buffer);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value === undefined || value.byteLength === 0) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Best-effort cancellation only; the over-limit error is static.
+        }
+        throw new ViewerImportError("too_large", "$");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Fetch a completed local match's viewer export through the existing safe
+ * same-origin export route, with an explicit byte bound enforced while
+ * streaming. The same bounded text is then validated by the canonical viewer
+ * importer session before any playback state changes.
+ */
+export async function fetchResumableMatchExportText(
+  matchId: string,
+  fetcher?: ResumableMatchesFetcher,
+  signal?: AbortSignal,
+): Promise<string> {
+  const href = resumableMatchExportHref(matchId);
+  const activeFetcher = fetcher ?? defaultFetcher();
+  let response: Response;
+  try {
+    response = await activeFetcher(href, {
+      method: "GET",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      ...(signal === undefined ? {} : { signal }),
+    });
+  } catch (error) {
+    if (error instanceof ResumableMatchesClientError) {
+      throw error;
+    }
+    throw new ResumableMatchesClientError(
+      "network",
+      "Match export request failed",
+    );
+  }
+  if (!response.ok) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Do not read or echo raw error bodies.
+    }
+    throw new ResumableMatchesClientError(
+      errorCodeFor(response.status),
+      `Match export request failed with status ${response.status}`,
+      response.status,
+    );
+  }
+  try {
+    return await readBoundedResponseText(
+      response,
+      VIEWER_IMPORT_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof ViewerImportError) {
+      throw error;
+    }
+    if (signal?.aborted === true) {
+      throw new ResumableMatchesClientError(
+        "network",
+        "Match export request was aborted",
+      );
+    }
+    throw new ResumableMatchesClientError(
+      "network",
+      "Match export response could not be read",
+    );
+  }
 }
 
 export function resumableMatchPhaseMessageKey(

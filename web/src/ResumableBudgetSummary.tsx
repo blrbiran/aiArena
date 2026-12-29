@@ -61,4 +61,3 @@ export function ResumableBudgetSummary({
     </dl>
   );
 }
-

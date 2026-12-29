@@ -13,6 +13,7 @@ import {
   navigationText,
   type NavigationText,
 } from "../src/navigation-i18n.ts";
+import { defaultTemplateSelection } from "../src/resumable-template-selection.ts";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript") as typeof import("typescript");
@@ -22,7 +23,6 @@ const WEB_SRC = path.join(WEB_ROOT, "src");
 interface LandingPageProps {
   readonly language: "en" | "zh-CN";
   readonly onStartPractice: () => void;
-  readonly onOpenPlay: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenModelMatches: () => void;
   readonly onOpenHistory: () => void;
@@ -31,10 +31,6 @@ interface LandingPageProps {
 
 interface LandingPageModule {
   readonly LandingPage: ComponentType<LandingPageProps>;
-}
-
-function toDataUrl(source: string): string {
-  return `data:text/javascript;base64,${Buffer.from(source, "utf8").toString("base64")}`;
 }
 
 function transpileFile(fileName: string): string {
@@ -98,7 +94,6 @@ function renderLanding(
     createElement(mod.LandingPage, {
       language,
       onStartPractice: noop,
-      onOpenPlay: noop,
       onOpenSettings: noop,
       onOpenModelMatches: noop,
       onOpenHistory: noop,
@@ -107,7 +102,7 @@ function renderLanding(
   );
 }
 
-test("navigation message module is bilingual, complete, and keeps script/model scope explicit", () => {
+test("navigation message module is bilingual, complete, and keeps script/model/history scope explicit", () => {
   const enKeys = Object.keys(NAVIGATION_MESSAGES.en).sort();
   const zhKeys = Object.keys(NAVIGATION_MESSAGES["zh-CN"]).sort();
   assert.deepEqual(zhKeys, enKeys);
@@ -123,30 +118,46 @@ test("navigation message module is bilingual, complete, and keeps script/model s
   const en = navigationText("en");
   const zh = navigationText("zh-CN");
   assert.equal(en.navHome, "Home");
+  assert.equal(en.navNewMatch, "New match");
   assert.equal(en.navHistory, "History");
   assert.equal(en.navLeaderboard, "Leaderboard");
   assert.match(en.practiceStart, /Start offline practice/i);
-  assert.match(en.modelBody, /server-approved templates/i);
+  assert.match(en.modelBody, /operator-approved script or model template/i);
+  assert.match(en.modelBody, /never selected by default/i);
   assert.match(en.modelBody, /never supplies providers, endpoints, models, or credentials/i);
+  assert.doesNotMatch(en.modelBody, /In History, choose/i);
   assert.match(en.historyBody, /pause/i);
-  assert.match(en.historyBody, /replay/i);
+  assert.match(en.historyBody, /watch completed replays directly/i);
+  assert.match(en.historyBody, /download/i);
   assert.match(en.historyBody, /import/i);
+  assert.match(en.historyBody, /scorecard/i);
   assert.match(en.leaderboardBody, /script/i);
   assert.match(en.leaderboardBody, /never.*model ranking/i);
-  assert.match(en.historyPageLede, /pause.*resume.*import/is);
+  assert.match(en.historyPageLede, /New Match/);
   assert.match(en.historyPageLede, /no browser-supplied provider, endpoint, or credential/i);
+  assert.match(en.newMatchLede, /offline practice/i);
+  assert.match(en.newMatchLede, /server-approved template/i);
+  assert.match(en.historyJobsHint, /Watch completed matches directly/i);
+  assert.match(en.historyJobsHint, /New Match/);
 
   assert.equal(zh.navHome, "首页");
+  assert.equal(zh.navNewMatch, "新对局");
   assert.equal(zh.navHistory, "历史");
   assert.equal(zh.navLeaderboard, "排行榜");
   assert.match(zh.practiceStart, /离线练习/);
   assert.match(zh.modelBody, /服务器批准/);
+  assert.match(zh.modelBody, /默认不会选中模型模板/);
+  assert.match(zh.historyBody, /直接观看/);
+  assert.match(zh.historyBody, /下载/);
+  assert.match(zh.historyBody, /记分卡/);
   assert.match(zh.leaderboardBody, /脚本/);
   assert.match(zh.leaderboardBody, /模型排名/);
+  assert.match(zh.newMatchLede, /离线练习/);
+  assert.match(zh.newMatchLede, /服务器批准的模板/);
   assert.notEqual(zh.landingTitle, en.landingTitle);
 });
 
-test("landing page renders clear keyboard actions for practice, approved model matches, history, and leaderboard", async () => {
+test("landing page renders clear keyboard actions for practice, New Match, history, and leaderboard without duplicate board CTA", async () => {
   const mod = await loadLandingPage();
   const en = renderLanding(mod, "en");
   assert.match(en, /<main class="landing-page"[^>]*aria-labelledby="landing-title"/);
@@ -156,68 +167,113 @@ test("landing page renders clear keyboard actions for practice, approved model m
   assert.match(en, /<button type="button"[^>]*data-action="start-offline-practice"/);
   assert.match(en, /Start offline practice/);
   assert.match(en, /Runs only the built-in local script simulation/i);
+  assert.doesNotMatch(en, /data-action="open-board"/);
   assert.match(en, /data-landing-section="model"/);
-  assert.match(en, /data-action="open-approved-templates"/);
-  assert.match(en, /server-approved templates/i);
+  assert.match(en, /data-action="open-new-match"/);
+  assert.match(en, /Open New Match/);
+  assert.match(en, /operator-approved script or model template/i);
+  assert.match(en, /never selected by default/i);
   assert.match(en, /never supplies providers, endpoints, models, or credentials/i);
   assert.match(en, /data-landing-section="history"/);
   assert.match(en, /data-action="open-history"/);
+  assert.match(en, /watch completed replays directly/i);
   assert.match(en, /data-landing-section="leaderboard"/);
   assert.match(en, /data-action="open-leaderboard"/);
   assert.match(en, /script-benchmark/i);
   assert.match(en, /never treated as a model ranking/i);
-  assert.equal((en.match(/<button/g) ?? []).length >= 5, true);
+  assert.equal((en.match(/<button/g) ?? []).length, 5);
   assert.equal((en.match(/type="button"/g) ?? []).length, (en.match(/<button/g) ?? []).length);
   assert.doesNotMatch(en, /type="password"|<input|<form/);
   assert.doesNotMatch(en, /https?:\/\//);
 
   const zh = renderLanding(mod, "zh-CN");
   assert.match(zh, /离线练习/);
-  assert.match(zh, /模型对局/);
+  assert.match(zh, /已批准模板/);
   assert.match(zh, /历史与回放/);
   assert.match(zh, /排行榜/);
-  assert.match(zh, /服务器批准模板/);
+  assert.match(zh, /服务器批准/);
+  assert.match(zh, /默认不会选中模型模板/);
   assert.match(zh, /脚本基准/);
   assert.match(zh, /模型排名/);
 });
 
-test("App wires the landing start path, first-class History, Leaderboard, and preserves replay/settings APIs", () => {
+test("App wires dedicated New Match (offline vs approved), History sole job list, and one replay ingestion session", () => {
   const appSource = readFileSync(path.join(WEB_SRC, "App.tsx"), "utf8");
   assert.match(appSource, /import \{ LandingPage \} from "\.\/LandingPage\.tsx";/);
   assert.match(appSource, /import \{ navigationText \} from "\.\/navigation-i18n\.ts";/);
   assert.match(appSource, /useState<AppPage>\("home"\)/);
+  assert.match(appSource, /type AppPage = "home" \| "new" \| "play" \| "history" \| "settings" \| "benchmark"/);
   assert.match(appSource, /onStartPractice=\{startMatch\}/);
-  assert.match(appSource, /onOpenModelMatches=\{\(\) => navigateToPage\("history"\)\}/);
+  assert.match(appSource, /onOpenModelMatches=\{\(\) => openNewMatch\("approved"\)\}/);
   assert.match(appSource, /onOpenHistory=\{\(\) => navigateToPage\("history"\)\}/);
   assert.match(appSource, /onOpenLeaderboard=\{\(\) => navigateToPage\("benchmark"\)\}/);
-  assert.match(appSource, /onOpenPlay=\{\(\) => navigateToPage\("play"\)\}/);
+  assert.doesNotMatch(appSource, /onOpenPlay=/);
   assert.match(appSource, /onOpenSettings=\{openSettings\}/);
+  assert.match(appSource, /onClick=\{\(\) => openNewMatch\("offline"\)\}/);
   assert.match(appSource, /onClick=\{\(\) => navigateToPage\("home"\)\}/);
   assert.match(appSource, /onClick=\{\(\) => navigateToPage\("history"\)\}/);
   assert.match(appSource, /onClick=\{\(\) => navigateToPage\("benchmark"\)\}/);
+  assert.match(appSource, /page === "new"/);
+  assert.match(appSource, /data-new-match-choice="offline"/);
+  assert.match(appSource, /data-new-match-choice="approved"/);
+  assert.match(appSource, /aria-pressed=\{newMatchMode === "offline"\}/);
+  assert.match(appSource, /aria-pressed=\{newMatchMode === "approved"\}/);
+  assert.match(appSource, /data-new-match="offline-practice"/);
+  assert.match(appSource, /data-new-match="approved"/);
+  assert.match(appSource, /<ResumableMatchesPanel language=\{language\} mode="start" \/>/);
+  assert.match(appSource, /<ResumableMatchesPanel[\s\S]*mode="jobs"[\s\S]*watchBusyMatchId=\{watchReplayBusyId\}[\s\S]*watchError=\{watchReplayError\}[\s\S]*onWatchReplay=\{handleWatchReplay\}/);
   assert.match(appSource, /page === "history"/);
-  assert.match(appSource, /<ResumableMatchesPanel language=\{language\} \/>/);
   assert.match(appSource, /<ViewerImportPanel/);
   assert.match(appSource, /<LandingPage/);
   assert.match(appSource, /<BenchmarkPage/);
   assert.match(appSource, /page === "benchmark"/);
   assert.match(appSource, /state=\{benchmarkUi\}/);
   assert.match(appSource, /onStateChange=\{setBenchmarkUi\}/);
+  assert.doesNotMatch(appSource, /HistoryJobsPanel/);
   assert.match(appSource, /shouldInvalidateViewerImportOnNavigation/);
+  assert.match(appSource, /createViewerImportSession</);
+  assert.match(appSource, /fetchResumableMatchExportText\(source\.matchId/);
+  assert.match(appSource, /viewerImportSessionRef\.current\?\.select\(\{/);
+  assert.match(appSource, /kind: "file"/);
+  assert.match(appSource, /kind: "watch"/);
+  assert.doesNotMatch(appSource, /watchReplayGenerationRef/);
   assert.equal(
     (appSource.match(/viewerImportSessionRef\.current\?\.invalidate\(\)/g) ?? [])
       .length,
     3,
-    "only Start, Exit and navigation invalidate pending imports",
+    "Start, Exit and navigation invalidate pending replay ingestion; session.select guards newer selections",
   );
   assert.doesNotMatch(appSource, /\bfetch\s*\(|XMLHttpRequest/);
   assert.equal((appSource.match(/className=\{`nav-tab/g) ?? []).length, 2);
+
+  const historyStart = appSource.indexOf('aria-labelledby="history-page-title"');
+  const benchmarkStart = appSource.indexOf(
+    ') : page === "benchmark" ?',
+    historyStart,
+  );
+  assert.ok(historyStart >= 0 && benchmarkStart > historyStart);
+  const historySlice = appSource.slice(historyStart, benchmarkStart);
+  assert.match(historySlice, /<ResumableMatchesPanel/);
+  assert.match(historySlice, /mode="jobs"/);
+  assert.match(historySlice, /onWatchReplay=\{handleWatchReplay\}/);
+  assert.match(historySlice, /\{viewerImportPanel\}/);
+
+  const newStart = appSource.indexOf('aria-labelledby="new-match-title"');
+  const settingsBranch = appSource.indexOf(
+    ') : page === "settings" ?',
+    newStart,
+  );
+  assert.ok(newStart >= 0 && settingsBranch > newStart);
+  const newSlice = appSource.slice(newStart, settingsBranch);
+  assert.match(newSlice, /mode="start"/);
+  assert.equal(newSlice.includes("mode=\"jobs\""), false);
 
   const navModule = readFileSync(
     path.join(WEB_SRC, "navigation-i18n.ts"),
     "utf8",
   );
   assert.match(navModule, /navHome/);
+  assert.match(navModule, /navNewMatch/);
   assert.match(navModule, /navHistory/);
   assert.match(navModule, /navLeaderboard/);
   assert.doesNotMatch(navModule, /fetch\s*\(|XMLHttpRequest|apiKey|baseUrl/);
@@ -230,9 +286,63 @@ test("App wires the landing start path, first-class History, Leaderboard, and pr
     /fetch\s*\(|XMLHttpRequest|localStorage|sessionStorage|dangerouslySetInnerHTML|\beval\s*\(|new\s+Function\s*\(/,
   );
   assert.doesNotMatch(landingSource, /type="password"|<input|<select|<textarea/);
+
+  const panelSource = readFileSync(
+    path.join(WEB_SRC, "ResumableMatchesPanel.tsx"),
+    "utf8",
+  );
+  assert.match(panelSource, /export function useResumableMatches/);
+  assert.match(panelSource, /const showStart = mode !== "jobs"/);
+  assert.match(panelSource, /const showJobs = mode !== "start"/);
+  assert.match(panelSource, /mode="start"|mode === "start"/);
+  assert.match(panelSource, /data-action="watch-replay"/);
+  assert.match(panelSource, /download=\{`ai-arena-match-\$\{match\.id\}-viewer\.json`\}/);
+  assert.match(panelSource, /ResumableScorecard/);
+  assert.match(panelSource, /newMatchSelectPlaceholder/);
+  assert.match(panelSource, /selectedTemplateId\.length === 0/);
 });
 
-test("landing/history navigation CSS is responsive at 375px and keyboard focusable", () => {
+test("New Match never selects a paid/model template by default and preserves explicit selection", () => {
+  const script = {
+    id: "script-template",
+    label: "Script template",
+    budget: {
+      kind: "script" as const,
+      totalRequestCap: 0,
+      maxRounds: 4,
+      deadlineMs: 5000,
+      maxAttemptsPerSeat: 1,
+    },
+    versionToken: "a".repeat(64),
+  };
+  const model = {
+    id: "model-template",
+    label: "Model template",
+    budget: {
+      kind: "model" as const,
+      totalRequestCap: 12,
+      maxRounds: 4,
+      deadlineMs: 5000,
+      maxAttemptsPerSeat: 1,
+    },
+    versionToken: "b".repeat(64),
+  };
+  assert.equal(defaultTemplateSelection("", [model, script]), script.id);
+  assert.equal(defaultTemplateSelection("", [model]), "");
+  assert.equal(defaultTemplateSelection(model.id, [model, script]), model.id);
+  assert.equal(defaultTemplateSelection("stale", [model]), "");
+  assert.equal(defaultTemplateSelection("", []), "");
+  const invalidScript = {
+    ...script,
+    id: "invalid-script",
+    budget: null,
+    versionToken: null,
+  };
+  assert.equal(defaultTemplateSelection("", [invalidScript, model]), "");
+  assert.equal(defaultTemplateSelection(script.id, [script, model]), script.id);
+});
+
+test("landing/history/new-match navigation CSS is responsive at 375px and keyboard focusable", () => {
   const css = readFileSync(
     path.join(WEB_SRC, "navigation.css"),
     "utf8",
@@ -244,6 +354,10 @@ test("landing/history navigation CSS is responsive at 375px and keyboard focusab
   assert.match(css, /\.landing-actions\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.match(css, /\.history-page\s*\{[^}]*min-width:\s*0/s);
   assert.match(css, /\.history-grid\s*\{[^}]*minmax\(0,\s*1fr\)/s);
+  assert.match(css, /\.new-match-page\s*\{[^}]*min-width:\s*0/s);
+  assert.match(css, /\.new-match-mode\s*\{[^}]*flex-wrap:\s*wrap/s);
+  assert.match(css, /\.new-match-mode-button\s*\{[^}]*min-height:\s*44px/s);
+  assert.match(css, /\.new-match-mode-button:focus-visible\s*\{/);
   assert.match(css, /\.page-nav\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.match(
     css,
@@ -260,6 +374,10 @@ test("landing/history navigation CSS is responsive at 375px and keyboard focusab
   assert.match(
     css,
     /@media\s*\(max-width:\s*640px\)[\s\S]*\.history-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,
+  );
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*640px\)[\s\S]*\.new-match-mode-button\s*\{[^}]*flex:\s*1 1 100%/s,
   );
   assert.match(
     css,

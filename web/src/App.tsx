@@ -64,6 +64,10 @@ import {
 } from "./player-mode-presets.ts";
 import { ViewerImportPanel } from "./ViewerImportPanel.tsx";
 import { ResumableMatchesPanel } from "./ResumableMatchesPanel.tsx";
+import {
+  ResumableMatchesClientError,
+  fetchResumableMatchExportText,
+} from "./resumable-matches.ts";
 import { postMoveShotsCueText } from "./post-move-shots-cue.ts";
 import {
   deriveRingDisplay,
@@ -72,18 +76,24 @@ import {
   ringStatusText,
 } from "./ring-display.ts";
 import {
+  ViewerImportError,
   createViewerImportSession,
   exitImportedPlayback,
   shouldInvalidateViewerImportOnNavigation,
   type ActivePlaybackState,
   type ImportedViewerMatch,
-  type ViewerImportError,
   type ViewerImportSession,
 } from "./viewer-import.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
 
-type AppPage = "home" | "play" | "history" | "settings" | "benchmark";
+type AppPage = "home" | "new" | "play" | "history" | "settings" | "benchmark";
+type NewMatchMode = "offline" | "approved";
+
+type ReplayIngestSource =
+  | Readonly<{ kind: "file"; file: File; size: number }>
+  | Readonly<{ kind: "watch"; matchId: string; size: null }>;
+type ReplayIngestError = ViewerImportError | ResumableMatchesClientError;
 
 type Translate = (
   key: MessageKey,
@@ -1071,27 +1081,74 @@ export function App() {
   );
   const [viewerImportError, setViewerImportError] =
     useState<ViewerImportError | null>(null);
+  const [watchReplayBusyId, setWatchReplayBusyId] = useState<string | null>(
+    null,
+  );
+  const [watchReplayError, setWatchReplayError] =
+    useState<ReplayIngestError | null>(null);
+  const [newMatchMode, setNewMatchMode] = useState<NewMatchMode>("offline");
   const playbackRef = useRef<ActivePlaybackState>({
     replay: null,
     imported: null,
     cursor: 0,
     playing: false,
   });
-  const viewerImportSessionRef = useRef<ViewerImportSession<File> | null>(null);
+  const viewerImportSessionRef = useRef<ViewerImportSession<
+    ReplayIngestSource,
+    ReplayIngestError
+  > | null>(null);
   if (viewerImportSessionRef.current === null) {
-    viewerImportSessionRef.current = createViewerImportSession<File>({
-      readText: (file) => file.text(),
+    viewerImportSessionRef.current = createViewerImportSession<
+      ReplayIngestSource,
+      ReplayIngestError
+    >({
+      readText: (source, signal) =>
+        source.kind === "file"
+          ? source.file.text()
+          : fetchResumableMatchExportText(source.matchId, undefined, signal),
       getPlayback: () => playbackRef.current,
-      onSuccess: (imported, state) => {
+      mapReadError: (readError, source) => {
+        if (source.kind === "watch") {
+          if (
+            readError instanceof ViewerImportError ||
+            readError instanceof ResumableMatchesClientError
+          ) {
+            return readError;
+          }
+          return new ResumableMatchesClientError(
+            "network",
+            "Match export request failed",
+          );
+        }
+        return readError instanceof ViewerImportError
+          ? readError
+          : new ViewerImportError("file_read_failed", "$");
+      },
+      onSuccess: (imported, state, source) => {
+        setWatchReplayBusyId(null);
+        setWatchReplayError(null);
         setImportedMatch(imported);
         setReplay(state.replay);
         setCursor(state.cursor);
         setPlaying(state.playing);
         setViewerImportError(null);
         setError(null);
-        setPage("play");
+        if (source.kind === "file" || source.kind === "watch") {
+          setPage("play");
+        }
       },
-      onError: (importError) => setViewerImportError(importError),
+      onError: (importError, source) => {
+        setWatchReplayBusyId(null);
+        if (source.kind === "watch") {
+          setWatchReplayError(importError);
+          return;
+        }
+        setViewerImportError(
+          importError instanceof ViewerImportError
+            ? importError
+            : new ViewerImportError("file_read_failed", "$"),
+        );
+      },
     });
   }
   const [language, setLanguage] = useState<Language>(() =>
@@ -1129,6 +1186,8 @@ export function App() {
 
   const startMatch = () => {
     viewerImportSessionRef.current?.invalidate();
+    setWatchReplayBusyId(null);
+    setWatchReplayError(null);
     try {
       const config = buildGameConfig(draft);
       const result = simulate(config.seed, config.playerCount, config.rules);
@@ -1147,6 +1206,8 @@ export function App() {
   };
 
   const navigateToPage = (nextPage: AppPage) => {
+    setWatchReplayBusyId(null);
+    setWatchReplayError(null);
     if (
       shouldInvalidateViewerImportOnNavigation(page, nextPage) ||
       (page === "history" && nextPage !== "history")
@@ -1157,6 +1218,11 @@ export function App() {
       setPlaying(false);
     }
     setPage(nextPage);
+  };
+
+  const openNewMatch = (mode: NewMatchMode) => {
+    setNewMatchMode(mode);
+    navigateToPage("new");
   };
 
   const openSettings = () => {
@@ -1240,12 +1306,31 @@ export function App() {
   };
 
   const handleViewerFileSelected = (file: File) => {
+    setWatchReplayBusyId(null);
+    setWatchReplayError(null);
     setViewerImportError(null);
-    viewerImportSessionRef.current?.select(file);
+    viewerImportSessionRef.current?.select({
+      kind: "file",
+      file,
+      size: file.size,
+    });
+  };
+
+  const handleWatchReplay = (matchId: string): void => {
+    setViewerImportError(null);
+    setWatchReplayBusyId(matchId);
+    setWatchReplayError(null);
+    viewerImportSessionRef.current?.select({
+      kind: "watch",
+      matchId,
+      size: null,
+    });
   };
 
   const exitImportedReplay = () => {
     viewerImportSessionRef.current?.invalidate();
+    setWatchReplayBusyId(null);
+    setWatchReplayError(null);
     const next = exitImportedPlayback(playbackRef.current);
     setReplay(next.replay);
     setImportedMatch(next.imported);
@@ -1366,6 +1451,14 @@ export function App() {
           </button>
           <button
             type="button"
+            className={page === "new" ? "nav-tab is-active" : "nav-tab"}
+            aria-current={page === "new" ? "page" : undefined}
+            onClick={() => openNewMatch("offline")}
+          >
+            {navText.navNewMatch}
+          </button>
+          <button
+            type="button"
             className={`nav-tab ${page === "play" ? "is-active" : ""}`}
             aria-current={page === "play" ? "page" : undefined}
             onClick={() => navigateToPage("play")}
@@ -1407,12 +1500,93 @@ export function App() {
         <LandingPage
           language={language}
           onStartPractice={startMatch}
-          onOpenPlay={() => navigateToPage("play")}
           onOpenSettings={openSettings}
-          onOpenModelMatches={() => navigateToPage("history")}
+          onOpenModelMatches={() => openNewMatch("approved")}
           onOpenHistory={() => navigateToPage("history")}
           onOpenLeaderboard={() => navigateToPage("benchmark")}
         />
+      ) : page === "new" ? (
+        <main
+          className="new-match-page"
+          aria-labelledby="new-match-title"
+          data-page="new"
+        >
+          <header className="new-match-head">
+            <p className="eyebrow">{navText.newMatchEyebrow}</p>
+            <h1 id="new-match-title">{navText.newMatchTitle}</h1>
+            <p className="lede">{navText.newMatchLede}</p>
+          </header>
+          <div
+            className="new-match-mode"
+            role="group"
+            aria-label={navText.newMatchChoiceAria}
+          >
+            <button
+              type="button"
+              className={
+                newMatchMode === "offline"
+                  ? "new-match-mode-button is-active"
+                  : "new-match-mode-button"
+              }
+              aria-pressed={newMatchMode === "offline"}
+              data-new-match-choice="offline"
+              onClick={() => setNewMatchMode("offline")}
+            >
+              {navText.newMatchOfflineChoice}
+            </button>
+            <button
+              type="button"
+              className={
+                newMatchMode === "approved"
+                  ? "new-match-mode-button is-active"
+                  : "new-match-mode-button"
+              }
+              aria-pressed={newMatchMode === "approved"}
+              data-new-match-choice="approved"
+              onClick={() => setNewMatchMode("approved")}
+            >
+              {navText.newMatchApprovedChoice}
+            </button>
+          </div>
+          {newMatchMode === "offline" ? (
+            <section
+              className="landing-card landing-card-practice new-match-practice"
+              aria-labelledby="new-match-practice-title"
+              data-new-match="offline-practice"
+            >
+              <p className="eyebrow">{navText.practiceEyebrow}</p>
+              <h2 id="new-match-practice-title">{navText.practiceTitle}</h2>
+              <p className="landing-card-body">{navText.practiceBody}</p>
+              <div className="landing-actions">
+                <button
+                  type="button"
+                  className="btn btn-start landing-primary-action"
+                  data-action="start-offline-practice"
+                  onClick={startMatch}
+                >
+                  {navText.practiceStart}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-control"
+                  data-action="practice-settings"
+                  onClick={openSettings}
+                >
+                  {navText.practiceSettings}
+                </button>
+              </div>
+              <p className="landing-note">{navText.practiceLocalNote}</p>
+            </section>
+          ) : (
+            <section
+              className="new-match-model"
+              aria-label={navText.newMatchApprovedTitle}
+              data-new-match="approved"
+            >
+              <ResumableMatchesPanel language={language} mode="start" />
+            </section>
+          )}
+        </main>
       ) : page === "settings" ? (
         <SettingsPage
           settings={draft}
@@ -1442,7 +1616,13 @@ export function App() {
           </header>
           <div className="history-grid">
             <div className="history-column" data-history-section="matches">
-              <ResumableMatchesPanel language={language} />
+              <ResumableMatchesPanel
+                language={language}
+                mode="jobs"
+                watchBusyMatchId={watchReplayBusyId}
+                watchError={watchReplayError}
+                onWatchReplay={handleWatchReplay}
+              />
             </div>
             <div className="history-column" data-history-section="import">
               {viewerImportPanel}

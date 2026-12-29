@@ -101,9 +101,9 @@ browser never submits configs, models, credentials, or paths. Read-only GETs
 never auto-start/resume jobs.
 
 Use `docs/BROWSER-SMOKE-PLAN.md` for the browser checklist (home Start script,
-replay/history/results/benchmark, desktop/mobile/keyboard, isolated fake
-template/resumable panel). The UI lane is in development for some planned
-budget-preview/scorecard work; note the checked commit/scope in the plan.
+replay/history/results/benchmark, desktop/mobile/keyboard, New Match
+offline/approved choice, History sole job list with direct watch/download and
+scorecard, isolated fake template). Note the checked commit/scope in the plan.
 
 ## 5. Script batch and benchmark page
 

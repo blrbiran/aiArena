@@ -10,7 +10,11 @@ test("footer exposes two compact EN | ZH buttons with real aria-pressed state", 
     "utf8",
   );
   assert.match(appSource, /className="language-control"/);
-  assert.equal((appSource.match(/aria-pressed=/g) ?? []).length, 2);
+  assert.equal(
+    (appSource.match(/aria-pressed=\{language ===/g) ?? []).length,
+    2,
+    "only the two language buttons use the language aria-pressed state",
+  );
   assert.match(appSource, /aria-pressed=\{language === "en"\}/);
   assert.match(appSource, /aria-pressed=\{language === "zh-CN"\}/);
   assert.match(appSource, />EN</);

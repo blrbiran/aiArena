@@ -1422,58 +1422,98 @@ export function applyViewerImport(
 }
 
 export interface ViewerImportSelection {
-  readonly size: number;
+  /** Known byte size, or null when bounded while streaming (fetched export). */
+  readonly size: number | null;
 }
 
 export interface ViewerImportSessionOptions<
-  FileT extends ViewerImportSelection,
+  SourceT extends ViewerImportSelection,
+  ErrorT = ViewerImportError,
 > {
-  readonly readText: (file: FileT) => Promise<string>;
+  readonly readText: (source: SourceT, signal: AbortSignal) => Promise<string>;
   readonly getPlayback: () => ActivePlaybackState;
   readonly importOptions?: ViewerImportOptions;
   readonly onSuccess: (
     imported: ImportedViewerMatch,
     state: ActivePlaybackState,
+    source: SourceT,
   ) => void;
-  readonly onError: (error: ViewerImportError) => void;
+  readonly onError: (error: ErrorT, source: SourceT) => void;
+  readonly mapReadError?: (error: unknown, source: SourceT) => ErrorT;
+  readonly mapImportError?: (
+    error: ViewerImportError,
+    source: SourceT,
+  ) => ErrorT;
 }
 
-export interface ViewerImportSession<FileT extends ViewerImportSelection> {
-  select(file: FileT): void;
-  /** Invalidate all pending file reads (Start/Exit and explicit cancellation). */
+export interface ViewerImportSession<
+  SourceT extends ViewerImportSelection,
+  ErrorT = ViewerImportError,
+> {
+  select(source: SourceT): void;
+  /** Invalidate all pending reads/fetches (Start/Exit and navigation). */
   invalidate(): void;
 }
 
 /**
- * Selection-generation guarded local file import. Every selection increments a
- * generation token before sync size checks/read start; older completions or
- * rejections are ignored. New selections, Start and Exit call `invalidate()`
- * (select increments automatically) so stale async work never sets an alert
- * or replaces the active playback state.
+ * Selection-generation guarded replay ingestion. Both local file selection
+ * and direct completed-match export loading use this one session: every
+ * selection increments a generation token and aborts the previous read/fetch.
+ * Older completions or rejections are ignored, so stale async work never sets
+ * an alert or replaces the active playback state.
  */
 export function createViewerImportSession<
-  FileT extends ViewerImportSelection,
+  SourceT extends ViewerImportSelection,
+  ErrorT = ViewerImportError,
 >(
-  options: ViewerImportSessionOptions<FileT>,
-): ViewerImportSession<FileT> {
+  options: ViewerImportSessionOptions<SourceT, ErrorT>,
+): ViewerImportSession<SourceT, ErrorT> {
   let generation = 0;
+  let currentController: AbortController | null = null;
+
+  const abortCurrent = () => {
+    currentController?.abort();
+    currentController = null;
+  };
+
+  const mapImportError = (
+    error: ViewerImportError,
+    source: SourceT,
+  ): ErrorT =>
+    options.mapImportError === undefined
+      ? (error as ErrorT)
+      : options.mapImportError(error, source);
+
+  const mapReadError = (error: unknown, source: SourceT): ErrorT =>
+    options.mapReadError === undefined
+      ? (new ViewerImportError("file_read_failed", "$") as ErrorT)
+      : options.mapReadError(error, source);
+
   return {
-    select(file: FileT): void {
+    select(source: SourceT): void {
       const token = ++generation;
-      const sizeError = checkViewerImportFileSize(
-        file.size,
-        options.importOptions,
-      );
-      if (sizeError !== null) {
-        options.onError(sizeError);
-        return;
+      abortCurrent();
+      if (source.size !== null) {
+        const sizeError = checkViewerImportFileSize(
+          source.size,
+          options.importOptions,
+        );
+        if (sizeError !== null) {
+          options.onError(mapImportError(sizeError, source), source);
+          return;
+        }
       }
+      const controller = new AbortController();
+      currentController = controller;
       let read: Promise<string>;
       try {
-        read = options.readText(file);
-      } catch {
+        read = options.readText(source, controller.signal);
+      } catch (error) {
         if (generation === token) {
-          options.onError(new ViewerImportError("file_read_failed", "$"));
+          if (currentController === controller) {
+            currentController = null;
+          }
+          options.onError(mapReadError(error, source), source);
         }
         return;
       }
@@ -1482,27 +1522,37 @@ export function createViewerImportSession<
           if (generation !== token) {
             return;
           }
+          if (currentController === controller) {
+            currentController = null;
+          }
           const outcome = applyViewerImport(
             options.getPlayback(),
             text,
             options.importOptions,
           );
           if (!outcome.ok) {
-            options.onError(outcome.error);
+            options.onError(
+              mapImportError(outcome.error, source),
+              source,
+            );
             return;
           }
-          options.onSuccess(outcome.imported, outcome.state);
+          options.onSuccess(outcome.imported, outcome.state, source);
         },
-        () => {
+        (error: unknown) => {
           if (generation !== token) {
             return;
           }
-          options.onError(new ViewerImportError("file_read_failed", "$"));
+          if (currentController === controller) {
+            currentController = null;
+          }
+          options.onError(mapReadError(error, source), source);
         },
       );
     },
     invalidate(): void {
       generation += 1;
+      abortCurrent();
     },
   };
 }

@@ -395,7 +395,8 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   );
 
   assert.match(appSource, /import \{ ResumableMatchesPanel \} from "\.\/ResumableMatchesPanel\.tsx";/);
-  assert.match(appSource, /<ResumableMatchesPanel language=\{language\} \/>/);
+  assert.match(appSource, /<ResumableMatchesPanel language=\{language\} mode="start" \/>/);
+  assert.match(appSource, /mode="jobs"/);
   assert.ok(!panelSource.includes("<input"));
   assert.ok(!panelSource.includes("dangerouslySetInnerHTML"));
   assert.ok(!panelSource.includes("fetch("));
@@ -417,6 +418,8 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.match(panelSource, /resumableScorecardView/);
   assert.match(panelSource, /ResumableScorecard/);
   assert.match(panelSource, /resumableMatchExportHref\(match\.id\)/);
+  assert.match(panelSource, /data-action="watch-replay"/);
+  assert.match(panelSource, /download=\{`ai-arena-match-\$\{match\.id\}-viewer\.json`\}/);
   assert.match(panelSource, /resumableRecoveryAttempts/);
   assert.match(panelSource, /resumableRecoveryNote/);
 

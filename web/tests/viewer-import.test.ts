@@ -582,9 +582,12 @@ test("viewer import and replay path do not call simulate/engine/fetch, and App w
 
   const appSource = readFileSync(path.join(WEB_SRC, "App.tsx"), "utf8");
   assert.match(appSource, /<ViewerImportPanel/);
-  assert.match(appSource, /createViewerImportSession<File>/);
-  assert.match(appSource, /readText: \(file\) => file\.text\(\)/);
-  assert.match(appSource, /viewerImportSessionRef\.current\?\.select\(file\)/);
+  assert.match(appSource, /createViewerImportSession</);
+  assert.match(appSource, /source\.kind === "file"\s*\? source\.file\.text\(\)/);
+  assert.match(appSource, /fetchResumableMatchExportText\(source\.matchId/);
+  assert.match(appSource, /viewerImportSessionRef\.current\?\.select\(\{/);
+  assert.match(appSource, /kind: "file"/);
+  assert.match(appSource, /kind: "watch"/);
   assert.equal(
     (appSource.match(/viewerImportSessionRef\.current\?\.invalidate\(\)/g) ?? [])
       .length,
@@ -860,6 +863,84 @@ test("selection generation guards stale completions: latest selection wins", asy
   assert.equal(harness.successes.length, before + 1);
   assert.equal(harness.errors.length, 0);
   assert.equal(harness.current.imported, latest);
+});
+
+test("one session/generation guard covers file and fetched-export sources and aborts prior loads", async () => {
+  type Source =
+    | Readonly<{ kind: "file"; id: string; size: number | null }>
+    | Readonly<{ kind: "watch"; id: string; size: null }>;
+  const imported = fixtureMatch();
+  const initial = activeState(imported);
+  let current = initial;
+  const pending = new Map<
+    string,
+    {
+      readonly signal: AbortSignal;
+      resolve(text: string): void;
+      reject(error: unknown): void;
+    }
+  >();
+  const successes: Array<{ readonly id: string; readonly kind: string }> = [];
+  const errors: ViewerImportError[] = [];
+  const session = createViewerImportSession<Source>({
+    readText: (source, signal) => {
+      const entry = deferred<string>();
+      pending.set(source.id, {
+        signal,
+        resolve: entry.resolve,
+        reject: entry.reject,
+      });
+      return entry.promise;
+    },
+    getPlayback: () => current,
+    mapReadError: (error) =>
+      error instanceof ViewerImportError
+        ? error
+        : new ViewerImportError("file_read_failed", "$"),
+    onSuccess: (next, state, source) => {
+      successes.push({ id: source.id, kind: source.kind });
+      current = state;
+    },
+    onError: (error) => errors.push(error),
+  });
+  session.select({ kind: "watch", id: "watch-1", size: null });
+  const watch1 = pending.get("watch-1");
+  assert.ok(watch1 !== undefined);
+  assert.equal(watch1.signal.aborted, false);
+  session.select({ kind: "file", id: "file-1", size: 10 });
+  const file1 = pending.get("file-1");
+  assert.ok(file1 !== undefined);
+  assert.equal(watch1.signal.aborted, true, "newer selection aborts older watch fetch");
+  watch1.resolve(fixtureText({ driverKind: "model" }));
+  await flushMicrotasks();
+  assert.equal(successes.length, 0);
+  assert.equal(errors.length, 0);
+  assert.equal(current, initial);
+  file1.resolve(fixtureText({ driverKind: "script" }));
+  await flushMicrotasks();
+  assert.deepEqual(successes, [{ id: "file-1", kind: "file" }]);
+  assert.equal(current.imported?.metadata.driverKind, "script");
+
+  // Navigating away aborts a pending watch fetch and ignores its completion.
+  session.select({ kind: "watch", id: "watch-2", size: null });
+  const watch2 = pending.get("watch-2");
+  assert.ok(watch2 !== undefined);
+  session.invalidate();
+  assert.equal(watch2.signal.aborted, true);
+  watch2.resolve(fixtureText());
+  await flushMicrotasks();
+  assert.equal(successes.length, 1);
+  assert.equal(errors.length, 0);
+
+  // An unknown-size fetched source is bounded by readText, and read errors map.
+  session.select({ kind: "watch", id: "watch-3", size: null });
+  const watch3 = pending.get("watch-3");
+  assert.ok(watch3 !== undefined);
+  watch3.reject(new ViewerImportError("too_large", "$"));
+  await flushMicrotasks();
+  assert.equal(successes.length, 1);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].code, "too_large");
 });
 
 test("Exit/Start invalidation and stale size/read failures never alert or replace replay", async () => {

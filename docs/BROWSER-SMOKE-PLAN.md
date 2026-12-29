@@ -4,10 +4,11 @@ Scope: manual/operator browser verification of the current local Web preview.
 No real model/provider calls, no external network, no main/push/deploy, and no
 dependency or lockfile changes. Use only an isolated temporary match store and
 the generic fake template `examples/fake-approved-template.json` (script
-driver, providers `[]`, no secrets). UI lane note: planned safe approved-
-template budget preview/confirmation and Web scorecard UI/read endpoint are in
-development and are not part of this base; record the exact commit and scope
-when testing, and re-run after that UI lane lands.
+driver, providers `[]`, no secrets). UI lane note: New Match (offline practice vs
+approved template with budget preview/confirmation), History (sole job list,
+direct Watch replay, download and completed-match scorecard), and bounded
+direct/file replay ingestion are part of this UI lane; record the exact commit
+and scope when testing.
 
 ## Exact offline command to build and serve
 
@@ -40,8 +41,8 @@ finishing.
 
 ## Browser checklist
 
-1. **Home / Play — Start (local script)**
-   - Load **Home**; confirm the practice, approved-template, History and
+1. **Home / New Match — Start (local script or approved template)**
+   - Load **Home**; confirm the practice, New Match, History and
      script-only Leaderboard entries, plus the EN/简体中文 switch.
    - Click **Start offline practice**. It opens the replay board and runs the local offline script simulation only (no
      provider/model/network calls; no browser credentials). Confirm the board
@@ -60,21 +61,30 @@ finishing.
      (elimination or round cap), never guessed from current HP.
    - Use `export-viewer` on a saved log and import the viewer JSON from the Web
      panel; verify invalid/oversized/wrong-schema files leave the active replay
-     unchanged, and Exit returns to the local Script Start replay. This is the
-     current replay/history path; there is no external-multi-match leaderboard.
+     unchanged, and Exit returns to the local Script Start replay. In History,
+     verify **Watch replay** on a completed local job uses the same bounded
+     viewer validation without manual download/reupload, while Download and
+     local file import remain available; stale loads cancel on navigation or
+     newer selection. This is the current replay/history path; there is no
+     external-multi-match leaderboard.
    - Open **Leaderboard** and load a fresh offline script-batch `summary.json`
      (command in `docs/RUNBOOK.md`); verify it is labeled as offline script
      evidence, not a model leaderboard, and survives tab switches in memory.
-   - In **History**, confirm the **Resumable matches** panel is separate from live spectating:
-     it lists shared-store jobs/templates and polls status while active; it does
-     not auto-start/resume on reload and does not stream a running board. Start
-     the approved fake template, observe phase/count changes, pause/resume
-     where allowed, and export a completed spectator JSON (viewer-export/1).
+   - In **New Match**, confirm the explicit **Offline practice** / **Approved
+     template** choice, default no paid/model template selection, budget
+     summary and explicit confirmation for approved templates. In **History**,
+     confirm it is the sole job list with no start form/template selector; it
+     polls shared-store jobs while active, does not auto-start/resume on reload,
+     and does not stream a running board. Start the approved fake template from
+     New Match, observe phase/count changes, pause/resume where allowed in
+     History, watch the completed replay directly, download/export its viewer
+     JSON, and open its scorecard.
 
 3. **Isolated fake template / local API security**
-   - Start `offline-smoke` from the Resumable matches panel; confirm only the
-     approved template label is shown, the isolated store receives the job,
-     and no browser-supplied endpoint/model/credential/path input exists.
+   - Start `offline-smoke` from New Match's approved-template section; confirm
+     only the approved template label is shown, History lists the job, the
+     isolated store receives the job, and no browser-supplied
+     endpoint/model/credential/path input exists.
    - Verify `/api/matches`/job fields expose only whitelisted status/progress;
      invalid Host/Origin/header/content-type/body or arbitrary paths are
      rejected by the local API. Do not use real provider credentials.
@@ -85,10 +95,11 @@ finishing.
    - Mobile 375px: board remains square/usable; details panel moves below the
      board with internal scrolling; no horizontal page overflow; ring/terrain
      notes and controls wrap; touch targets remain usable.
-   - Keyboard: tab through Start/transport/ring toggle/round disclosure/import/
-     resumable controls/language/benchmark actions with visible focus; space/
-     enter activate; select/range/checkbox controls work; language buttons
-     expose `aria-pressed`; headings/landmarks/aria labels identify regions.
+   - Keyboard: tab through Home/New Match mode choices, Start/transport/ring
+     toggle/round disclosure/import/History job controls including Watch replay
+     and Scorecard/language/benchmark actions with visible focus; space/enter
+     activate; select/range/checkbox controls work; language buttons expose
+     `aria-pressed`; headings/landmarks/aria labels identify regions.
 
 ## Recorded validation for this lane
 

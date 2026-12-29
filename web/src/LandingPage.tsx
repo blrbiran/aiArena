@@ -4,7 +4,6 @@ import { navigationText } from "./navigation-i18n.ts";
 export interface LandingPageProps {
   readonly language: Language;
   readonly onStartPractice: () => void;
-  readonly onOpenPlay: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenModelMatches: () => void;
   readonly onOpenHistory: () => void;
@@ -14,7 +13,6 @@ export interface LandingPageProps {
 export function LandingPage({
   language,
   onStartPractice,
-  onOpenPlay,
   onOpenSettings,
   onOpenModelMatches,
   onOpenHistory,
@@ -53,14 +51,6 @@ export function LandingPage({
             <button
               type="button"
               className="btn btn-control"
-              data-action="open-board"
-              onClick={onOpenPlay}
-            >
-              {text.practiceOpenBoard}
-            </button>
-            <button
-              type="button"
-              className="btn btn-control"
               data-action="practice-settings"
               onClick={onOpenSettings}
             >
@@ -82,7 +72,7 @@ export function LandingPage({
             <button
               type="button"
               className="btn btn-ink"
-              data-action="open-approved-templates"
+              data-action="open-new-match"
               onClick={onOpenModelMatches}
             >
               {text.modelOpen}
