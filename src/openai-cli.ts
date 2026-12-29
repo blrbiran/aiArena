@@ -1,8 +1,11 @@
 import {
+  isConfiguredMatchPaused,
   runConfiguredMatch,
   type ConfiguredDecisionProvider,
   type ConfiguredDecisionRequest,
+  type ConfiguredMatchPausedResult,
   type ConfiguredMatchResult,
+  type ConfiguredMatchResume,
 } from "./configured-runner.ts";
 import { MALFORMED_DECISION_REPLY } from "./decision-reply.ts";
 import {
@@ -20,6 +23,13 @@ import {
   type ChatFetch,
 } from "./openai-chat-driver.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
+import {
+  ConfiguredResumeHookError,
+  isConfiguredResumeHookError,
+  runSyncResumeHook,
+  wrapResumeHookError,
+} from "./resume-hooks.ts";
+import type { ConfiguredRequestLedger } from "./resume-hooks.ts";
 import type { Ruleset } from "./types.ts";
 
 export {
@@ -29,6 +39,16 @@ export {
   MAX_MAX_RESPONSE_BYTES_BOUND,
   MIN_MAX_RESPONSE_BYTES_BOUND,
 };
+
+export {
+  ConfiguredResumeHookError,
+  isConfiguredResumeHookError,
+  wrapResumeHookError,
+} from "./resume-hooks.ts";
+export type {
+  ConfiguredMatchResume,
+  ConfiguredRequestLedger,
+} from "./resume-hooks.ts";
 
 export const DEFAULT_MAX_REQUESTS = 64;
 export const MAX_REQUESTS_BOUND = 1024;
@@ -43,6 +63,10 @@ export interface OpenAiCliDeps {
   readonly resolveCredential: CredentialResolver;
 }
 
+export interface OpenAiConfiguredMatchResume extends ConfiguredMatchResume {
+  readonly requestLedger?: ConfiguredRequestLedger;
+}
+
 export interface OpenAiConfiguredRunOptions {
   readonly config: PlayerConfig;
   readonly seed: number;
@@ -52,6 +76,7 @@ export interface OpenAiConfiguredRunOptions {
   readonly maxResponseBytes: number;
   readonly maxRequests: number;
   readonly deps: OpenAiCliDeps;
+  readonly resume?: OpenAiConfiguredMatchResume;
 }
 
 export interface OpenAiRunCounters {
@@ -84,6 +109,22 @@ export interface OpenAiRunCounters {
 export interface OpenAiConfiguredRunResult {
   readonly match: ConfiguredMatchResult;
   readonly counters: OpenAiRunCounters;
+}
+
+export interface OpenAiConfiguredPausedResult {
+  readonly kind: "paused";
+  readonly match: ConfiguredMatchPausedResult;
+  readonly counters: OpenAiRunCounters;
+}
+
+export type OpenAiConfiguredRunOutcome =
+  | OpenAiConfiguredRunResult
+  | OpenAiConfiguredPausedResult;
+
+export function isOpenAiConfiguredPaused(
+  result: OpenAiConfiguredRunOutcome,
+): result is OpenAiConfiguredPausedResult {
+  return (result as { kind?: unknown }).kind === "paused";
 }
 
 function requirementsForNormalizedConfig(
@@ -221,37 +262,157 @@ function bridgeResultValue(result: DriverBridgeResult): unknown | Promise<unknow
   return null;
 }
 
-/**
- * Run a configured match through the explicit OpenAI driver bridge with
- * caller-supplied bounds, injected fetch/credential resolution, and a
- * per-match total request budget that stops before making further calls.
- */
+function readLedgerReserved(ledger: ConfiguredRequestLedger): number {
+  const value = runSyncResumeHook(
+    "requestLedger.requestsReserved",
+    () => ledger.requestsReserved,
+  );
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < 0
+  ) {
+    throw wrapResumeHookError(
+      "requestLedger.requestsReserved",
+      new RangeError(
+        "requestLedger.requestsReserved must be a non-negative safe integer",
+      ),
+    );
+  }
+  return value;
+}
+
+function validateOpenAiResume(options: OpenAiConfiguredRunOptions): {
+  readonly resume: OpenAiConfiguredMatchResume | undefined;
+  readonly ledger: ConfiguredRequestLedger | undefined;
+  readonly initialReserved: number;
+} {
+  const resume = options.resume;
+  if (resume === undefined) {
+    return { resume: undefined, ledger: undefined, initialReserved: 0 };
+  }
+  if (
+    typeof resume !== "object" ||
+    resume === null ||
+    Array.isArray(resume)
+  ) {
+    throw new TypeError("resume must be a plain object");
+  }
+  const rawLedger = (resume as { requestLedger?: unknown }).requestLedger;
+  let ledger: ConfiguredRequestLedger | undefined;
+  if (rawLedger !== undefined) {
+    if (
+      typeof rawLedger !== "object" ||
+      rawLedger === null ||
+      Array.isArray(rawLedger) ||
+      typeof (rawLedger as { reserve?: unknown }).reserve !== "function" ||
+      typeof (rawLedger as { isReserved?: unknown }).isReserved !== "function"
+    ) {
+      throw new TypeError(
+        "resume.requestLedger must provide reserve and isReserved functions",
+      );
+    }
+    if (options.maxAttempts !== 1) {
+      throw new RangeError(
+        "resumable OpenAI runs with requestLedger require maxAttempts=1",
+      );
+    }
+    ledger = rawLedger as ConfiguredRequestLedger;
+  }
+  if (ledger === undefined) {
+    return { resume, ledger: undefined, initialReserved: 0 };
+  }
+  const initialReserved = readLedgerReserved(ledger);
+  if (initialReserved > options.maxRequests) {
+    throw new RangeError(
+      "requestLedger.requestsReserved must be between 0 and maxRequests",
+    );
+  }
+  return { resume, ledger, initialReserved };
+}
+
+function baseResumeFromOpenAiResume(
+  resume: OpenAiConfiguredMatchResume | undefined,
+): ConfiguredMatchResume | undefined {
+  if (resume === undefined) {
+    return undefined;
+  }
+  return {
+    ...(resume.prefixBytes === undefined
+      ? {}
+      : { prefixBytes: resume.prefixBytes }),
+    ...(resume.pendingDecisions === undefined
+      ? {}
+      : { pendingDecisions: resume.pendingDecisions }),
+    ...(resume.onDecision === undefined
+      ? {}
+      : { onDecision: resume.onDecision }),
+    ...(resume.onRoundCommitted === undefined
+      ? {}
+      : { onRoundCommitted: resume.onRoundCommitted }),
+    ...(resume.shouldPause === undefined
+      ? {}
+      : { shouldPause: resume.shouldPause }),
+  };
+}
+
+export function runOpenAiConfiguredMatch(
+  options: OpenAiConfiguredRunOptions & { readonly resume?: undefined },
+): Promise<OpenAiConfiguredRunResult>;
+export function runOpenAiConfiguredMatch(
+  options: OpenAiConfiguredRunOptions,
+): Promise<OpenAiConfiguredRunOutcome>;
 export async function runOpenAiConfiguredMatch(
   options: OpenAiConfiguredRunOptions,
-): Promise<OpenAiConfiguredRunResult> {
+): Promise<OpenAiConfiguredRunOutcome> {
   const config = validateRunOptions(options);
   requirementsForNormalizedConfig(config);
+  const resumeValidation = validateOpenAiResume(options);
+  const ledger = resumeValidation.ledger;
+  const resume = resumeValidation.resume;
 
-  let requestsSent = 0;
+  let requestsSent = resumeValidation.initialReserved;
   let budgetRefused = 0;
-  const guardedFetch: ChatFetch = async (url, init) => {
-    if (requestsSent >= options.maxRequests) {
-      budgetRefused += 1;
-      throw new Error("openai request budget exhausted");
-    }
-    requestsSent += 1;
-    return options.deps.fetch(url, init);
+  const guardedFetchForSlot = (
+    displayRound: number,
+    actorId: string,
+  ): ChatFetch => {
+    return (url, init) => {
+      if (requestsSent >= options.maxRequests) {
+        budgetRefused += 1;
+        throw new Error("openai request budget exhausted");
+      }
+      if (ledger !== undefined) {
+        const before = readLedgerReserved(ledger);
+        if (before !== requestsSent) {
+          throw wrapResumeHookError(
+            "requestLedger.reserve",
+            new Error("requestLedger.requestsReserved changed unexpectedly"),
+          );
+        }
+        runSyncResumeHook("requestLedger.reserve", () =>
+          ledger.reserve(displayRound, actorId),
+        );
+        const after = readLedgerReserved(ledger);
+        if (after !== before + 1) {
+          throw wrapResumeHookError(
+            "requestLedger.reserve",
+            new Error("requestLedger.requestsReserved must increase by exactly 1"),
+          );
+        }
+        if (after > options.maxRequests) {
+          throw wrapResumeHookError(
+            "requestLedger.reserve",
+            new RangeError("requestLedger.requestsReserved exceeds maxRequests"),
+          );
+        }
+        requestsSent = after;
+      } else {
+        requestsSent += 1;
+      }
+      return options.deps.fetch(url, init);
+    };
   };
-
-  const bridge = createOpenAiChatDriverBridge({
-    config,
-    deps: {
-      fetch: guardedFetch,
-      resolveCredential: options.deps.resolveCredential,
-    },
-    maxAttempts: options.maxAttempts,
-    maxResponseBytes: options.maxResponseBytes,
-  });
 
   const aggregate = {
     attempts: 0,
@@ -287,6 +448,19 @@ export async function runOpenAiConfiguredMatch(
   const provider: ConfiguredDecisionProvider = async (
     request: ConfiguredDecisionRequest,
   ) => {
+    const displayRound = request.round + 1;
+    const actorId = request.actorId;
+    if (ledger !== undefined) {
+      const alreadyReserved = runSyncResumeHook(
+        "requestLedger.isReserved",
+        () => ledger.isReserved(displayRound, actorId),
+      );
+      if (alreadyReserved) {
+        // A durable reservation without a saved decision is an interrupted
+        // paid request: never refetch/reserve; settle as static no_response.
+        return null;
+      }
+    }
     if (requestsSent >= options.maxRequests) {
       budgetRefused += 1;
       return null;
@@ -300,13 +474,22 @@ export async function runOpenAiConfiguredMatch(
       request.deadlineMs > 1
         ? { ...request, deadlineMs: request.deadlineMs - 1 }
         : request;
+    const slotBridge = createOpenAiChatDriverBridge({
+      config,
+      deps: {
+        fetch: guardedFetchForSlot(displayRound, actorId),
+        resolveCredential: options.deps.resolveCredential,
+      },
+      maxAttempts: options.maxAttempts,
+      maxResponseBytes: options.maxResponseBytes,
+    });
     const record: DecisionRecord = {
       actorId: request.actorId,
       round: request.round,
       result: null,
     };
     decisionRecords.push(record);
-    const decisionPromise = bridge.decide(bridgeRequest).then((result) => {
+    const decisionPromise = slotBridge.decide(bridgeRequest).then((result) => {
       record.result = result;
       return result;
     });
@@ -315,12 +498,14 @@ export async function runOpenAiConfiguredMatch(
     return bridgeResultValue(result);
   };
 
+  const baseResume = baseResumeFromOpenAiResume(resume);
   const match = await runConfiguredMatch({
     config,
     seed: options.seed,
     rules: options.rules,
     deadlineMs: options.deadlineMs,
     provider,
+    ...(baseResume === undefined ? {} : { resume: baseResume }),
   });
 
   // The runner hard deadline may have resolved a decision before the bridge's
@@ -394,5 +579,12 @@ export async function runOpenAiConfiguredMatch(
     lastHttpStatusCounts: Object.freeze(safeLastHttpStatusCounts),
   });
 
+  if (isConfiguredMatchPaused(match)) {
+    return Object.freeze({
+      kind: "paused" as const,
+      match,
+      counters,
+    });
+  }
   return Object.freeze({ match, counters });
 }

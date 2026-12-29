@@ -4,6 +4,7 @@ import {
 } from "./decision-reply.ts";
 import type { DecisionReplyParseResult } from "./decision-reply.ts";
 import type { Action } from "./types.ts";
+import { isConfiguredResumeHookError } from "./resume-hooks.ts";
 
 /**
  * OpenAI Chat-compatible one-decision driver.
@@ -440,7 +441,10 @@ async function runAttempt(
         signal: controller.signal,
         redirect: "error",
       });
-    } catch {
+    } catch (error) {
+      if (isConfiguredResumeHookError(error)) {
+        throw error;
+      }
       return controller.signal.aborted
         ? { kind: "timeout" }
         : { kind: "network_error" };

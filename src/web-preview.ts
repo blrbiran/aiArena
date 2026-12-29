@@ -5,6 +5,19 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import {
+  createWebMatchApi,
+  isWebMatchApiHostAllowed,
+  isWebMatchApiOriginAllowed,
+  validateWebMatchTemplate,
+  type WebMatchApi,
+  type WebMatchApiOptions,
+  type WebMatchJobsService,
+  type WebMatchTemplate,
+} from "./web-match-api.ts";
+import { readViewerExportInputFile } from "./viewer-export.ts";
+import { createCanonicalWebMatchJobsService } from "./web-match-jobs-adapter.ts";
+
 export const WEB_PREVIEW_HOST = "127.0.0.1";
 export const WEB_PREVIEW_DEFAULT_PORT = 4790;
 
@@ -13,6 +26,12 @@ export interface WebPreviewOptions {
   readonly commit: string;
   readonly port?: number;
   readonly version?: string;
+  readonly matchJobs?: WebMatchJobsService | null;
+  readonly matchTemplates?: readonly WebMatchTemplate[];
+  readonly matchTemplatePaths?: readonly string[];
+  readonly matchStoreDir?: string;
+  readonly maxConcurrentMutations?: number;
+  readonly maxConcurrentJobs?: number;
 }
 
 export interface WebPreviewServer {
@@ -27,6 +46,7 @@ interface HandlerConfig {
   readonly distRoot: string;
   readonly commit: string;
   readonly version?: string;
+  readonly matchApi: WebMatchApi;
 }
 
 interface ParsedPath {
@@ -239,21 +259,6 @@ function respondText(
   );
 }
 
-function isCrossOriginRequest(req: IncomingMessage): boolean {
-  const origin = req.headers.origin;
-  if (origin === undefined) {
-    return false;
-  }
-  if (typeof origin !== "string") {
-    return true;
-  }
-  const host = req.headers.host;
-  if (typeof host !== "string" || host.length === 0) {
-    return true;
-  }
-  return origin !== `http://${host}`;
-}
-
 async function serveStatic(
   res: ServerResponse,
   parsed: ParsedPath,
@@ -342,13 +347,6 @@ async function handleRequest(
 ): Promise<void> {
   const method = req.method ?? "GET";
   const head = method === "HEAD";
-  if (method !== "GET" && method !== "HEAD") {
-    respondText(res, 405, "Method Not Allowed\n", false, {
-      Allow: "GET, HEAD",
-    });
-    return;
-  }
-
   const rawUrl = req.url;
   if (typeof rawUrl !== "string" || !rawUrl.startsWith("/")) {
     respondText(res, 400, "Bad Request\n", head);
@@ -366,8 +364,28 @@ async function handleRequest(
     return;
   }
 
+  if (
+    await config.matchApi.handle(req, res, {
+      segments: parsed.segments,
+      trailingSlash: parsed.trailingSlash,
+      hasQuery: queryIndex !== -1,
+    })
+  ) {
+    return;
+  }
+
+  if (method !== "GET" && method !== "HEAD") {
+    respondText(res, 405, "Method Not Allowed\n", false, {
+      Allow: "GET, HEAD",
+    });
+    return;
+  }
+
   if (parsed.segments.length > 0 && parsed.segments[0] === "api") {
-    if (isCrossOriginRequest(req)) {
+    if (
+      !isWebMatchApiHostAllowed(req) ||
+      !isWebMatchApiOriginAllowed(req, false)
+    ) {
       respondText(res, 403, "Forbidden\n", head);
       return;
     }
@@ -396,6 +414,54 @@ async function handleRequest(
   await serveStatic(res, parsed, head, config.distRoot);
 }
 
+const MATCH_TEMPLATE_FILE_LIMIT_BYTES = 128 * 1024;
+
+function loadOperatorMatchTemplateFile(filename: string): WebMatchTemplate {
+  if (typeof filename !== "string" || filename.trim().length === 0) {
+    throw new Error("Web match template path must be a non-empty path");
+  }
+  let raw: string;
+  try {
+    raw = readViewerExportInputFile(filename, {
+      maxInputBytes: MATCH_TEMPLATE_FILE_LIMIT_BYTES,
+    });
+  } catch {
+    throw new Error(
+      "Web match template file must be a readable regular JSON file",
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Web match template file is not valid JSON");
+  }
+  return validateWebMatchTemplate(parsed);
+}
+
+function loadOperatorMatchTemplates(
+  options: WebPreviewOptions,
+): readonly WebMatchTemplate[] {
+  const templates: WebMatchTemplate[] = [];
+  if (options.matchTemplates !== undefined) {
+    if (!Array.isArray(options.matchTemplates)) {
+      throw new Error("Web match templates must be an array");
+    }
+    for (const template of options.matchTemplates) {
+      templates.push(validateWebMatchTemplate(template));
+    }
+  }
+  if (options.matchTemplatePaths !== undefined) {
+    if (!Array.isArray(options.matchTemplatePaths)) {
+      throw new Error("Web match template paths must be an array");
+    }
+    for (const filename of options.matchTemplatePaths) {
+      templates.push(loadOperatorMatchTemplateFile(filename));
+    }
+  }
+  return templates;
+}
+
 export async function startWebPreviewServer(
   options: WebPreviewOptions,
 ): Promise<WebPreviewServer> {
@@ -403,9 +469,29 @@ export async function startWebPreviewServer(
   const version = validateVersion(options.version);
   const port = validatePort(options.port ?? WEB_PREVIEW_DEFAULT_PORT);
   const distRoot = await resolveDistRoot(options.distDir);
+  if (
+    options.matchStoreDir !== undefined &&
+    (typeof options.matchStoreDir !== "string" ||
+      options.matchStoreDir.trim().length === 0)
+  ) {
+    throw new Error("Web match store directory must be a non-empty path");
+  }
+  const operatorTemplates = loadOperatorMatchTemplates(options);
+  const matchService =
+    options.matchJobs === null
+      ? undefined
+      : options.matchJobs ??
+        createCanonicalWebMatchJobsService({ storeDir: options.matchStoreDir });
+  const matchApiOptions: WebMatchApiOptions = {
+    service: matchService,
+    templates: operatorTemplates,
+    maxConcurrentMutations: options.maxConcurrentMutations,
+    maxConcurrentJobs: options.maxConcurrentJobs,
+  };
+  const matchApi = createWebMatchApi(matchApiOptions);
 
   const server = createServer((req, res) => {
-    void handleRequest(req, res, { distRoot, commit, version }).catch(() => {
+    void handleRequest(req, res, { distRoot, commit, version, matchApi }).catch(() => {
       if (!res.headersSent) {
         try {
           respondText(res, 500, "Internal Server Error\n", false);
@@ -501,6 +587,8 @@ export function parseWebPreviewArgs(
   let commit: string | undefined;
   let port: number | undefined;
   let version: string | undefined;
+  let matchStoreDir: string | undefined;
+  const matchTemplatePaths: string[] = [];
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -532,6 +620,25 @@ export function parseWebPreviewArgs(
       case "--version":
         version = takeValue();
         break;
+      case "--match-store": {
+        const value = takeValue();
+        if (value.trim().length === 0) {
+          throw new Error("Missing value for --match-store");
+        }
+        if (matchStoreDir !== undefined) {
+          throw new Error("Duplicate argument: --match-store");
+        }
+        matchStoreDir = value;
+        break;
+      }
+      case "--match-template": {
+        const value = takeValue();
+        if (value.trim().length === 0) {
+          throw new Error("Missing value for --match-template");
+        }
+        matchTemplatePaths.push(value);
+        break;
+      }
       case "--port": {
         const raw = takeValue();
         if (raw.trim().length === 0) {
@@ -557,6 +664,10 @@ export function parseWebPreviewArgs(
     commit,
     port,
     version,
+    ...(matchStoreDir === undefined ? {} : { matchStoreDir }),
+    ...(matchTemplatePaths.length === 0
+      ? {}
+      : { matchTemplatePaths }),
   };
 }
 

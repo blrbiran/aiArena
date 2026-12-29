@@ -1,0 +1,151 @@
+.resumable-matches {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.resumable-matches-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.resumable-matches-head h2 {
+  margin: 2px 0 0;
+  font-size: 1.05rem;
+}
+
+.resumable-matches-hint,
+.resumable-matches-no-templates,
+.resumable-matches-empty {
+  margin: 8px 0 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.resumable-matches-start {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.resumable-matches-start label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 220px;
+  font-size: 0.85rem;
+}
+
+.resumable-matches-start select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.resumable-match-list {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.resumable-match-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.resumable-match-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.resumable-match-id {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+}
+
+.resumable-phase-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 650;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.resumable-phase-in_progress {
+  color: #1d4ed8;
+}
+
+.resumable-phase-paused {
+  color: #92400e;
+}
+
+.resumable-phase-resumable {
+  color: #0f766e;
+}
+
+.resumable-phase-completed {
+  color: #166534;
+}
+
+.resumable-phase-error {
+  color: #b91c1c;
+}
+
+.resumable-match-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+}
+
+.resumable-match-stats div {
+  min-width: 0;
+}
+
+.resumable-match-stats dt {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.resumable-match-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.resumable-match-actions .btn {
+  text-decoration: none;
+}
+
+@media (max-width: 640px) {
+  .resumable-matches {
+    padding: 12px;
+  }
+
+  .resumable-matches-start label {
+    flex-basis: 100%;
+  }
+
+  .resumable-match-actions .btn {
+    flex: 1 1 auto;
+  }
+}

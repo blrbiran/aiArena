@@ -62,6 +62,7 @@ import {
   type PlayerPresetNotice,
 } from "./player-mode-presets.ts";
 import { ViewerImportPanel } from "./ViewerImportPanel.tsx";
+import { ResumableMatchesPanel } from "./ResumableMatchesPanel.tsx";
 import { postMoveShotsCueText } from "./post-move-shots-cue.ts";
 import {
   createViewerImportSession,
@@ -1427,6 +1428,8 @@ export function App() {
               onFileSelected={handleViewerFileSelected}
               onExitImported={exitImportedReplay}
             />
+
+            <ResumableMatchesPanel language={language} />
 
             {isReplay ? (
               <div

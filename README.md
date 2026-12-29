@@ -274,6 +274,64 @@ ephemeral loopback port and use the printed
 `listening on http://127.0.0.1:<port>/` URL for `/api/health`; stop only your
 own server. Use a fresh `--outDir` for each build.
 
+### Resumable matches in the local Web preview
+
+The Play page's **Resumable matches** panel lists and controls jobs from the
+same local private match store used by the CLI (default `~/.aiArena/matches`,
+or the `AI_ARENA_MATCH_STORE` environment override; operators/tests can select
+an isolated root with `--match-store <dir>`). The Web server consumes the shared
+`match-jobs` service instead of touching manifests, locks, checkpoints or
+runner hooks directly. Active new-job concurrency caps and the shared per-match
+lock are enforced across CLI checkpoint and Web paths, so concurrent
+resume/start cannot double-run or duplicate settlement. Read-only Web `GET`s
+use non-creating store access, so they never create or modify the store
+directory. Reloading the page only reads public status with `GET`; it never
+automatically starts or resumes a job. Closing the browser tab does not pause a
+job.
+
+The local API is loopback-only and intentionally narrow:
+
+- `GET /api/matches` and `GET /api/matches/<id>` return a whitelist projection
+  (match id, optional template id, phase, settled/max rounds, reserved request
+  count, interrupted-response count, and action/export flags). Paths, configs,
+  provider URLs, environment names, prompts, and raw service errors are never
+  returned.
+- `POST /api/matches` with `{"templateId":"<approved-id>"}` starts a
+  server-prepared template. `POST /api/matches/<id>/pause` and
+  `POST /api/matches/<id>/resume` accept only `{}`.
+- `GET /api/matches/<id>/export` returns an existing
+  `ai-arena-viewer-export/1` spectator document and only for completed jobs.
+- Every mutating request requires the exact loopback `Host`, exact same-origin
+  `Origin`, `Content-Type: application/json`, and the fixed custom header
+  `X-AI-Arena-Request: 1`. Bodies are limited to 8 KiB, mutations are serialized
+  (one in flight), at most one running job is allowed by default, and CORS is
+  never enabled. Browser clients use same-origin relative URLs and send no
+  credentials; they cannot supply endpoints, models, secrets, provider configs,
+  or filesystem paths.
+
+Operators may enable approved templates only at server startup with one or more
+`--match-template <path>` files (or the server-side `matchTemplates` option).
+Each template file is a regular JSON file (symlinks rejected, max 128 KiB) with
+exactly `id`, `label`, `driverKind` (`script` or `model`), and `payload`; only
+`id`/`label` are sent to the browser, while `payload` remains server-side and is
+validated by the adapter before creating a job. The `payload` object accepts
+exactly:
+
+- `config`: validated player config (normalized server-side)
+- `rules` (optional): new-match rules patch normalized with the current ruleset
+- `seed`: unsigned 32-bit integer
+- `deadlineMs`: positive safe integer
+- `maxResponseBytes`: positive safe integer
+- `maxRequests`: `0` for `script`/`fake`; `1..1024` for `model`/`openai`
+- `maxAttempts` (optional): must be exactly `1` for resumable jobs
+
+The fixed preview loads no template or model configuration by default and makes
+no provider calls in tests; real model templates must be operator-prepared
+server-side with any required credentials supplied only through the operator's
+environment. The adapter uses the canonical static `src/match-jobs.ts` and
+`src/match-checkpoints.ts` exports directly and fails closed with static errors
+if the store is unavailable or invalid.
+
 ## Log format (`ai-arena-game-log/1`; `run` emits `ai-arena-game-log/2`)
 
 Canonical JSONL: one canonical JSON object per line, keys sorted recursively,

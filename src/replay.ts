@@ -17,6 +17,7 @@ import type {
   GameLogRound,
   GameLogSchema,
   LoggedDecision,
+  StateUpdate,
 } from "./events.ts";
 import { normalizeRuleset } from "./rules.ts";
 import { rankFinal } from "./simulate.ts";
@@ -40,6 +41,26 @@ export interface ReplayReport {
   readonly finalStateHash: string;
   readonly ranking: readonly string[];
   readonly teamRanking: readonly string[] | null;
+}
+
+export interface ReplayPrefixRound {
+  readonly round: number;
+  readonly startState: State;
+  readonly endState: State;
+  readonly decisions: readonly LoggedDecision[];
+  readonly events: readonly GameEvent[];
+  readonly updates: readonly StateUpdate[];
+  readonly stateHash: string;
+}
+
+export interface ReplayPrefixReport {
+  readonly header: GameLogHeader;
+  readonly rules: Ruleset;
+  readonly initialState: State;
+  readonly rounds: readonly ReplayPrefixRound[];
+  readonly state: State;
+  readonly stateHash: string;
+  readonly terminal: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -447,7 +468,20 @@ function parseLines(raw: string): unknown[] {
  * round with resolveRound from logged decisions. Both must match every
  * checkpoint, every logged event/update, and the full canonical byte stream.
  */
-export function replayGameLog(raw: string): ReplayReport {
+interface VerifiedLog {
+  readonly header: GameLogHeader;
+  readonly rules: Ruleset;
+  readonly initialState: State;
+  readonly rounds: readonly ReplayPrefixRound[];
+  readonly foldStates: readonly State[];
+  readonly recomputedStates: readonly State[];
+  readonly recomputedRounds: readonly GameLogRound[];
+  readonly state: State;
+  readonly stateHash: string;
+  readonly terminal: boolean;
+}
+
+function verifyLog(raw: string, requireTerminal: boolean): VerifiedLog {
   const records = parseLines(raw);
   let verifiedHeader: ReturnType<typeof parseAndVerifyHeader>;
   try {
@@ -466,6 +500,7 @@ export function replayGameLog(raw: string): ReplayReport {
   const foldStates: State[] = [];
   const recomputedStates: State[] = [];
   const recomputedRounds: GameLogRound[] = [];
+  const verifiedRounds: ReplayPrefixRound[] = [];
   let foldState = initialState;
   let recomputeState = initialState;
 
@@ -485,6 +520,7 @@ export function replayGameLog(raw: string): ReplayReport {
       );
     }
 
+    const startState = recomputeState;
     const nextFold = foldRound(foldState, parsed);
     let recomputed: { state: State; record: GameLogRound };
     try {
@@ -515,6 +551,17 @@ export function replayGameLog(raw: string): ReplayReport {
       );
     }
 
+    verifiedRounds.push(
+      Object.freeze({
+        round: expectedRound,
+        startState,
+        endState: recomputed.state,
+        decisions: Object.freeze([...parsed.decisions]),
+        events: recomputed.record.events,
+        updates: recomputed.record.updates,
+        stateHash: recomputed.record.stateHash,
+      }),
+    );
     foldState = nextFold;
     recomputeState = recomputed.state;
     foldStates.push(foldState);
@@ -522,7 +569,7 @@ export function replayGameLog(raw: string): ReplayReport {
     recomputedRounds.push(recomputed.record);
   }
 
-  if (!terminal(recomputeState, rules)) {
+  if (requireTerminal && !terminal(recomputeState, rules)) {
     throw new ReplayError(
       recomputeState.round + 1,
       `log ends early before elimination or maxRounds (alive=${aliveCount(recomputeState)}, round=${recomputeState.round}/${rules.maxRounds})`,
@@ -561,6 +608,56 @@ export function replayGameLog(raw: string): ReplayReport {
       );
     }
   }
+
+  return {
+    header,
+    rules,
+    initialState,
+    rounds: Object.freeze(verifiedRounds),
+    foldStates,
+    recomputedStates,
+    recomputedRounds,
+    state: recomputeState,
+    stateHash: hashCanonicalState(recomputeState),
+    terminal: terminal(recomputeState, rules),
+  };
+}
+
+/**
+ * Strict two-path verification for a canonical complete-match prefix. Unlike
+ * replayGameLog this intentionally permits a non-terminal prefix (including
+ * header-only) but never skips header, rule, fold, decision recomputation,
+ * event/update/stateHash or canonical byte verification.
+ */
+export function replayGameLogPrefix(raw: string): ReplayPrefixReport {
+  const verified = verifyLog(raw, false);
+  return {
+    header: verified.header,
+    rules: verified.rules,
+    initialState: verified.initialState,
+    rounds: verified.rounds,
+    state: verified.state,
+    stateHash: verified.stateHash,
+    terminal: verified.terminal,
+  };
+}
+
+/**
+ * Offline replay: runs two genuinely separate paths per round.
+ * Path 1 folds logged state updates from the header; path 2 recomputes each
+ * round with resolveRound from logged decisions. Both must match every
+ * checkpoint, every logged event/update, and the full canonical byte stream.
+ */
+export function replayGameLog(raw: string): ReplayReport {
+  const verified = verifyLog(raw, true);
+  const {
+    rules,
+    initialState,
+    recomputedStates,
+    recomputedRounds,
+    state: recomputeState,
+    stateHash,
+  } = verified;
 
   // Match ranking is chronological (later elimination ranks higher), not the
   // round-local ranking from the final roundEnd event.
@@ -605,7 +702,7 @@ export function replayGameLog(raw: string): ReplayReport {
   return {
     rounds: recomputedRounds.length,
     finalState: recomputeState,
-    finalStateHash: hashCanonicalState(recomputeState),
+    finalStateHash: stateHash,
     ranking,
     teamRanking,
   };
