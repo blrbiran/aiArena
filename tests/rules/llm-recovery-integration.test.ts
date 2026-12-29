@@ -15,10 +15,21 @@ import {
   openMatchStore,
   readMatchCheckpoint,
 } from "../../src/match-checkpoints.ts";
-import { createMatchJob, runMatchJob } from "../../src/match-jobs.ts";
+import {
+  createMatchJob,
+  requestMatchPause,
+  runMatchJob,
+  type MatchRunner,
+} from "../../src/match-jobs.ts";
+import {
+  isOpenAiConfiguredPaused,
+  runOpenAiConfiguredMatch,
+} from "../../src/openai-cli.ts";
 import {
   DURABLE_MAX_ATTEMPTS_MAX,
+  isConfiguredReserveAdmissionClosed,
   isConfiguredResumeHookError,
+  type ConfiguredRequestLedger,
 } from "../../src/resume-hooks.ts";
 import { normalize, type PlayerConfig } from "../../src/player-config.ts";
 import { normalizeNewMatchRuleset } from "../../src/rules.ts";
@@ -270,6 +281,139 @@ test("real integrated current-round receipt storage failure propagates loudly an
     ]);
     assert.equal(snapshot.decisionsByRound["1"]?.p1, undefined);
     assert.equal(snapshot.decisionsByRound["1"]?.p2, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("real integrated pause marker written between post-wait shouldPause and attempt-2 reserve suppresses retry via admission-closed signal", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ai-arena-recovery-integration-"));
+  try {
+    const store = openMatchStore(path.join(root, "store"), { create: true });
+    const job = createMatchJob(store, {
+      config: integrationConfig(1),
+      rules: normalizeNewMatchRuleset({ maxRounds: 2 }),
+      seed: 42,
+      driverKind: "openai",
+      deadlineMs: 5000,
+      maxAttempts: DURABLE_MAX_ATTEMPTS_MAX,
+      maxResponseBytes: 4096,
+      maxRequests: 4,
+    });
+    const pauseSecretMarker = "RAW_PAUSE_GAP_SECRET";
+    let fetchCalls = 0;
+    let injectedPauseInGap = false;
+    let admissionClosedCaught = false;
+    const pauseGapFetch: typeof globalThis.fetch = () => {
+      fetchCalls += 1;
+      return Promise.resolve(
+        new Response(pauseSecretMarker, {
+          status: 429,
+          headers: { "content-type": "text/plain" },
+        }),
+      );
+    };
+    const runner: MatchRunner = async ({ manifest, resume }) => {
+      const ledger = resume.requestLedger;
+      assert.ok(ledger !== undefined);
+      const recordAttempt = ledger.recordAttempt;
+      assert.ok(recordAttempt !== undefined);
+      const wrappedLedger: ConfiguredRequestLedger = {
+        get requestsReserved(): number {
+          return ledger.requestsReserved;
+        },
+        isReserved: (round, actorId) => ledger.isReserved(round, actorId),
+        reserve: (round, actorId, attempt) => {
+          // The core has already passed its final shouldPause check and is
+          // synchronously entering attempt-2 reservation. Write the pause
+          // marker in that gap so the real store raises admission-closed.
+          if (
+            !injectedPauseInGap &&
+            round === 1 &&
+            actorId === "p1" &&
+            attempt === DURABLE_MAX_ATTEMPTS_MAX
+          ) {
+            injectedPauseInGap = true;
+            requestMatchPause(store, job.id);
+            try {
+              if (attempt === undefined) {
+                ledger.reserve(round, actorId);
+              } else {
+                ledger.reserve(round, actorId, attempt);
+              }
+            } catch (error) {
+              admissionClosedCaught =
+                isConfiguredReserveAdmissionClosed(error);
+              throw error;
+            }
+          }
+          if (attempt === undefined) {
+            ledger.reserve(round, actorId);
+            return;
+          }
+          ledger.reserve(round, actorId, attempt);
+        },
+        recordAttempt: (round, actorId, attempt, receipt) => {
+          recordAttempt.call(ledger, round, actorId, attempt, receipt);
+        },
+      };
+      const result = await runOpenAiConfiguredMatch({
+        config: manifest.config,
+        seed: manifest.seed,
+        rules: manifest.rules,
+        deadlineMs: manifest.deadlineMs,
+        maxAttempts: manifest.maxAttempts,
+        maxResponseBytes: manifest.maxResponseBytes,
+        maxRequests: manifest.maxRequests,
+        deps: {
+          fetch: pauseGapFetch,
+          resolveCredential,
+        },
+        resume: { ...resume, requestLedger: wrappedLedger },
+      });
+      assert.equal(isOpenAiConfiguredPaused(result), true);
+      if (isOpenAiConfiguredPaused(result)) {
+        return { outcome: "paused", logBytes: result.match.logBytes };
+      }
+      return {
+        outcome: "completed",
+        logBytes: result.match.logBytes,
+        ranking: result.match.ranking,
+        teamRanking: result.match.teamRanking,
+        finalStateHash: result.match.finalStateHash,
+      };
+    };
+
+    const outcome = await runMatchJob(store, job.id, { runner });
+    assert.equal(injectedPauseInGap, true);
+    assert.equal(admissionClosedCaught, true);
+    assert.equal(outcome.outcome, "paused");
+    assert.equal(outcome.job.status, "paused");
+    assert.equal(fetchCalls, 1, "attempt 2 must not fetch after admission-closed");
+    assert.equal(outcome.job.budget.requestsReserved, 1);
+    assert.equal(outcome.job.recoveryAttempts, 0);
+    assert.equal(outcome.job.interruptedResponses, 0);
+    const snapshot = readMatchCheckpoint(store, job.id).snapshot;
+    assert.equal(snapshot.committedRounds, 1);
+    assert.equal(snapshot.budget.requestsReserved, 1);
+    assert.equal(snapshot.budget.reservations.length, 1);
+    const reservation = snapshot.budget.reservations[0];
+    assert.equal(reservation.round, 1);
+    assert.equal(reservation.actorId, "p1");
+    assert.equal(reservation.attempt, 1);
+    assert.equal(reservation.receipt?.outcome, "http_error");
+    assert.equal(reservation.receipt?.status, 429);
+    assert.equal(snapshot.decisionsByRound["1"]?.p1.reason, "no_response");
+    assert.equal(snapshot.decisionsByRound["1"]?.p2.abstained, false);
+    assert.equal(
+      snapshot.decisionsByRound["1"]?.p2.reason,
+      "script: hold position",
+    );
+    const snapshotRaw = readFileSync(
+      path.join(store.rootDir, job.id, "snapshot.json"),
+      "utf8",
+    );
+    assert.equal(snapshotRaw.includes(pauseSecretMarker), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
