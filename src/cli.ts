@@ -24,7 +24,7 @@ import type {
 } from "./openai-cli.ts";
 import { normalize } from "./player-config.ts";
 import { ReplayError, replayGameLog } from "./replay.ts";
-import { normalizeRuleset } from "./rules.ts";
+import { normalizeNewMatchRuleset } from "./rules.ts";
 import { simulate } from "./simulate.ts";
 import {
   VIEWER_EXPORT_INPUT_LIMIT_BYTES,
@@ -148,7 +148,7 @@ function runSimulate(args: readonly string[]): number {
   let bytes: string;
   let rounds: number;
   try {
-    const rules = normalizeRuleset({ maxRounds: parsed.maxRounds });
+    const rules = normalizeNewMatchRuleset({ maxRounds: parsed.maxRounds });
     const result = simulate(parsed.seed, parsed.players, rules);
     const log = createGameLog(result);
     bytes = canonicalJsonl(log);
@@ -406,7 +406,7 @@ async function runConfigured(args: readonly string[]): Promise<number> {
   }
   let openAiCounters: OpenAiRunCounters | null = null;
   try {
-    const rules = normalizeRuleset({ maxRounds: parsed.maxRounds });
+    const rules = normalizeNewMatchRuleset({ maxRounds: parsed.maxRounds });
     if (parsed.driver === "fake") {
       const result = await runConfiguredMatch({
         config: normalized.config,

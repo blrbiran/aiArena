@@ -7,6 +7,7 @@ import type {
 } from "./types.ts";
 
 const DEFAULT_RULES_VERSION = "ai-arena-rules/0.2-first-slice";
+export const POST_MOVE_SHOT_RULES_VERSION = "ai-arena-rules/0.3-post-move-shots";
 const DEFAULT_DAMAGE_TABLE: readonly number[] = [40, 35, 30, 25, 20, 15];
 
 const TOP_LEVEL_KEYS = [
@@ -478,6 +479,24 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     maxRounds,
   };
   return Object.freeze(result);
+}
+
+/**
+ * Explicit opt-in entry point for new matches using post-move cannon shots.
+ * It forces the new rules version so effective-rule hashes and replay remain
+ * distinguishable from legacy v0.2 matches. Low-level normalizeRuleset() is
+ * intentionally left at the legacy default for historical logs/tests.
+ */
+export function normalizeNewMatchRuleset(
+  patch: RulesetInput = {},
+): Ruleset {
+  if (!isRecord(patch)) {
+    return normalizeRuleset(patch);
+  }
+  return normalizeRuleset({
+    ...patch,
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+  });
 }
 
 /** Legacy effective ruleset retained byte-compatibly for v1/v2 replay. */

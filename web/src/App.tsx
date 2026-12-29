@@ -62,6 +62,7 @@ import {
   type PlayerPresetNotice,
 } from "./player-mode-presets.ts";
 import { ViewerImportPanel } from "./ViewerImportPanel.tsx";
+import { postMoveShotsCueText } from "./post-move-shots-cue.ts";
 import {
   createViewerImportSession,
   exitImportedPlayback,
@@ -1174,6 +1175,9 @@ export function App() {
   const currentFrame =
     replay === null ? previewFrame : replay.frames[safeCursor];
   const isReplay = replay !== null;
+  const recordedRulesVersion =
+    replay?.frames[0]?.state.rules.rulesVersion ?? null;
+  const postMoveCue = postMoveShotsCueText(recordedRulesVersion, language);
   playbackRef.current = { replay, imported: importedMatch, cursor: safeCursor, playing };
 
   const togglePlay = () => {
@@ -1321,6 +1325,16 @@ export function App() {
               <strong>{tr("terrainCoverLabel")}</strong>{" "}
               <span>{tr("terrainCoverNote")}</span>
             </p>
+
+            {postMoveCue === null ? null : (
+              <p
+                className="post-move-shots-cue"
+                data-rules-cue="post-move-shots"
+                data-rules-version={recordedRulesVersion ?? undefined}
+              >
+                {postMoveCue}
+              </p>
+            )}
 
             <ViewerImportPanel
               language={language}

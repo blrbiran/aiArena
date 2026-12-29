@@ -79,6 +79,7 @@ export function buildDecisionContext(
       events: priorRound.events,
       before: priorRound.before,
       after: priorRound.after,
+      rulesVersion: state.rules.rulesVersion,
     });
     if (feedback === null) {
       throw new Error(

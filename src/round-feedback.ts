@@ -1,6 +1,7 @@
 import { ILLEGAL_PRECEDENCE } from "./actions.ts";
 import type { IllegalReason } from "./actions.ts";
 import { ray } from "./geometry.ts";
+import { POST_MOVE_SHOT_RULES_VERSION } from "./rules.ts";
 import type { Coord, GameEvent } from "./types.ts";
 
 export interface PublicActorView {
@@ -20,6 +21,8 @@ export interface RoundFeedbackInput {
   readonly events?: readonly GameEvent[];
   readonly before: ActorFeedbackView;
   readonly after: ActorFeedbackView;
+  /** Effective rules version; legacy inputs omit it and keep old projection. */
+  readonly rulesVersion?: string;
 }
 
 export type FeedbackEntry =
@@ -151,11 +154,19 @@ function rayFullyVisible(
   return true;
 }
 
+interface PostMoveFeedbackContext {
+  readonly afterVisibleCellKeys: ReadonlySet<string>;
+  readonly afterActorsById: ReadonlyMap<string, PublicActorView>;
+  readonly movedActorsByCell: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly unauthorizedVisibleMoveInRound: boolean;
+}
+
 function ownShotEntry(
   event: GameEvent,
   viewerPosition: Coord | null,
   visibleCellKeys: ReadonlySet<string>,
   publicActorIds: ReadonlySet<string>,
+  postMove?: PostMoveFeedbackContext,
 ): FeedbackEntry | null {
   const target = readCoord(event.target);
   if (target === null) {
@@ -175,26 +186,59 @@ function ownShotEntry(
       outcome: "unknown",
     });
   }
-  const outcome = event.outcome;
-  if (outcome === "blocked") {
-    const stopCell = readCoord(event.stopCell);
-    if (
-      stopCell !== null &&
-      visibleCellKeys.has(coordKey(stopCell))
-    ) {
-      return Object.freeze({
-        kind: "ownAction",
-        action: "fire",
-        target,
-        outcome: "blocked",
-        blockedAt: stopCell,
-      });
-    }
+  if (postMove !== undefined && postMove.unauthorizedVisibleMoveInRound) {
     return Object.freeze({
       kind: "ownAction",
       action: "fire",
       target,
       outcome: "unknown",
+    });
+  }
+  const outcome = event.outcome;
+  if (outcome === "blocked") {
+    const stopCell = readCoord(event.stopCell);
+    if (stopCell === null || !visibleCellKeys.has(coordKey(stopCell))) {
+      return Object.freeze({
+        kind: "ownAction",
+        action: "fire",
+        target,
+        outcome: "unknown",
+      });
+    }
+    if (postMove !== undefined) {
+      const stopKey = coordKey(stopCell);
+      if (!postMove.afterVisibleCellKeys.has(stopKey)) {
+        return Object.freeze({
+          kind: "ownAction",
+          action: "fire",
+          target,
+          outcome: "unknown",
+        });
+      }
+      const movedActors = postMove.movedActorsByCell.get(stopKey);
+      if (movedActors !== undefined) {
+        for (const actorId of movedActors) {
+          const afterActor = postMove.afterActorsById.get(actorId);
+          if (
+            afterActor === undefined ||
+            coordKey(afterActor.position) !== stopKey
+          ) {
+            return Object.freeze({
+              kind: "ownAction",
+              action: "fire",
+              target,
+              outcome: "unknown",
+            });
+          }
+        }
+      }
+    }
+    return Object.freeze({
+      kind: "ownAction",
+      action: "fire",
+      target,
+      outcome: "blocked",
+      blockedAt: stopCell,
     });
   }
   if (outcome === "hit") {
@@ -207,6 +251,22 @@ function ownShotEntry(
       stopCell !== null &&
       visibleCellKeys.has(coordKey(stopCell))
     ) {
+      if (postMove !== undefined) {
+        const stopKey = coordKey(stopCell);
+        const afterActor = postMove.afterActorsById.get(hitActorId);
+        if (
+          !postMove.afterVisibleCellKeys.has(stopKey) ||
+          afterActor === undefined ||
+          coordKey(afterActor.position) !== stopKey
+        ) {
+          return Object.freeze({
+            kind: "ownAction",
+            action: "fire",
+            target,
+            outcome: "unknown",
+          });
+        }
+      }
       return Object.freeze({
         kind: "ownAction",
         action: "fire",
@@ -286,6 +346,68 @@ export function projectLastRoundFeedback(
   if (completedRound === null) {
     return null;
   }
+  const postMove = input.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
+  const afterVisibleCellKeys = new Set<string>();
+  const afterActorsById = new Map<string, PublicActorView>();
+  const beforeAuthorizedIds = new Set<string>();
+  const afterAuthorizedIds = new Set<string>();
+  if (postMove) {
+    for (const cell of input.after.visibleCells) {
+      afterVisibleCellKeys.add(coordKey(cell));
+    }
+    for (const actor of input.before.visibleActors) {
+      beforeAuthorizedIds.add(actor.id);
+    }
+    for (const actor of input.after.visibleActors) {
+      afterActorsById.set(actor.id, actor);
+      afterAuthorizedIds.add(actor.id);
+    }
+    afterAuthorizedIds.add(input.viewerId);
+    beforeAuthorizedIds.add(input.viewerId);
+  }
+  let unauthorizedVisibleMoveInRound = false;
+  const movedActorsByCell = new Map<string, Set<string>>();
+  if (postMove) {
+    for (const event of events) {
+      if (
+        typeof event.round !== "number" ||
+        event.round !== completedRound ||
+        event.type === "roundEnd"
+      ) {
+        continue;
+      }
+      if (event.type === "move" && typeof event.actorId === "string") {
+        const to = readCoord(event.to);
+        if (to !== null) {
+          const key = coordKey(to);
+          const existing = movedActorsByCell.get(key);
+          if (existing === undefined) {
+            movedActorsByCell.set(key, new Set([event.actorId]));
+          } else {
+            existing.add(event.actorId);
+          }
+        }
+        const destination =
+          to ?? readCoord(event.attempted);
+        if (
+          destination !== null &&
+          !beforeAuthorizedIds.has(event.actorId) &&
+          !afterAuthorizedIds.has(event.actorId) &&
+          afterVisibleCellKeys.has(coordKey(destination))
+        ) {
+          unauthorizedVisibleMoveInRound = true;
+        }
+      }
+    }
+  }
+  const postMoveContext: PostMoveFeedbackContext | undefined = postMove
+    ? {
+        afterVisibleCellKeys,
+        afterActorsById,
+        movedActorsByCell,
+        unauthorizedVisibleMoveInRound,
+      }
+    : undefined;
 
   const viewerId = input.viewerId;
   const visibleCellKeys = new Set<string>();
@@ -356,6 +478,7 @@ export function projectLastRoundFeedback(
           viewerPosition,
           visibleCellKeys,
           publicActorIds,
+          postMoveContext,
         );
         if (entry !== null) {
           pushEntry(entries, entry);
@@ -397,11 +520,22 @@ export function projectLastRoundFeedback(
     if (event.type === "move") {
       const attempted =
         readCoord(event.attempted) ?? readCoord(event.to);
-      const target =
+      let target =
         attempted !== null &&
         visibleCellKeys.has(coordKey(attempted))
           ? attempted
           : null;
+      if (postMove && target !== null) {
+        const key = coordKey(target);
+        const afterActor = afterActorsById.get(actorId);
+        if (
+          !afterVisibleCellKeys.has(key) ||
+          afterActor === undefined ||
+          coordKey(afterActor.position) !== key
+        ) {
+          target = null;
+        }
+      }
       pushEntry(entries, {
         kind: "otherAction",
         actorId,
@@ -410,11 +544,17 @@ export function projectLastRoundFeedback(
       });
     } else if (event.type === "shot") {
       const targetCoord = readCoord(event.target);
-      const target =
+      let target =
         targetCoord !== null &&
         visibleCellKeys.has(coordKey(targetCoord))
           ? targetCoord
           : null;
+      if (postMove && target !== null) {
+        const key = coordKey(target);
+        if (!afterVisibleCellKeys.has(key) || !afterActorsById.has(actorId)) {
+          target = null;
+        }
+      }
       pushEntry(entries, {
         kind: "otherAction",
         actorId,
@@ -442,6 +582,13 @@ export function projectLastRoundFeedback(
     a < b ? -1 : a > b ? 1 : 0,
   );
   for (const actorId of orderedHpCandidateIds) {
+    if (
+      postMove &&
+      actorId !== viewerId &&
+      !afterActorsById.has(actorId)
+    ) {
+      continue;
+    }
     const beforeHp = authorizedHp(input.before, actorId);
     const afterHp = authorizedHp(input.after, actorId);
     if (beforeHp === undefined || afterHp === undefined) {

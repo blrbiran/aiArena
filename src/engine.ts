@@ -4,11 +4,13 @@ import { ray } from "./geometry.ts";
 import type { ExactFraction } from "./geometry.ts";
 import { observation } from "./observation.ts";
 import type { Observation } from "./observation.ts";
+import { POST_MOVE_SHOT_RULES_VERSION } from "./rules.ts";
 import { CELL_OBSTACLE } from "./types.ts";
 import type {
   Action,
   Coord,
   GameEvent,
+  Grid,
   PlayerState,
   Ruleset,
   State,
@@ -181,6 +183,123 @@ function damageAtDistance(rules: Ruleset, distance: number): number {
   }
   const index = Math.min(distance, rules.damage.table.length) - 1;
   return rules.damage.table[index] ?? 0;
+}
+
+interface CombatOccupant {
+  readonly id: string;
+  readonly position: Coord;
+}
+
+interface ShotGeometry {
+  readonly distance: number;
+  readonly impactDistance: number | null;
+  readonly path: readonly Coord[];
+  readonly stopCell: Coord;
+  readonly stopFraction: ExactFraction;
+  readonly outcome: "hit" | "miss" | "blocked";
+  readonly hitPlayerId: string | null;
+  readonly rawDamage: number;
+}
+
+/**
+ * Single shared ray/intercept implementation for both shot timings. Callers
+ * pass the same round-start alive population, differing only in the position
+ * map: pre-move legacy positions or post-move positions from the same round.
+ * Obstacles always come from the round-start grid and outrank characters in a
+ * tie group; a group's first chosen character stops the shot with exact
+ * stopFraction.
+ */
+function traceShotGeometry(
+  grid: Grid,
+  rules: Ruleset,
+  seed: number,
+  round: number,
+  shooterId: string,
+  from: Coord,
+  target: Coord,
+  occupants: readonly CombatOccupant[],
+): ShotGeometry {
+  const distance = chebyshev(from, target);
+  const groups = ray(from, target);
+  const path: Coord[] = [];
+  let outcome: "hit" | "miss" | "blocked" = "miss";
+  let stopCell = target;
+  let stopFraction: ExactFraction = ONE_FRACTION;
+  let hitPlayerId: string | null = null;
+
+  for (let groupIndex = 1; groupIndex < groups.length; groupIndex += 1) {
+    const group = groups[groupIndex];
+    let obstacleIndex = -1;
+    for (let cellIndex = 0; cellIndex < group.cells.length; cellIndex += 1) {
+      const cell = group.cells[cellIndex];
+      if (grid[cell.row][cell.col] === CELL_OBSTACLE) {
+        obstacleIndex = cellIndex;
+        break;
+      }
+    }
+    if (obstacleIndex >= 0) {
+      for (let cellIndex = 0; cellIndex <= obstacleIndex; cellIndex += 1) {
+        path.push(group.cells[cellIndex]);
+      }
+      outcome = "blocked";
+      stopCell = group.cells[obstacleIndex];
+      stopFraction = group.fraction;
+      break;
+    }
+
+    const groupKeys = new Set(group.cells.map((cell) => coordKey(cell)));
+    const characters = occupants.filter(
+      (candidate) =>
+        candidate.id !== shooterId &&
+        groupKeys.has(coordKey(candidate.position)),
+    );
+    if (characters.length > 0) {
+      const chosen =
+        characters.length === 1
+          ? characters[0]
+          : [...characters].sort((a, b) =>
+              compareSeededIds(seed, `intercept:${round}`, a.id, b.id),
+            )[0];
+      const chosenIndex = group.cells.findIndex(
+        (cell) =>
+          cell.row === chosen.position.row &&
+          cell.col === chosen.position.col,
+      );
+      for (let cellIndex = 0; cellIndex <= chosenIndex; cellIndex += 1) {
+        path.push(group.cells[cellIndex]);
+      }
+      outcome = "hit";
+      hitPlayerId = chosen.id;
+      stopCell = freezeCoord(chosen.position.row, chosen.position.col);
+      stopFraction = group.fraction;
+      break;
+    }
+
+    for (const cell of group.cells) {
+      path.push(cell);
+    }
+    if (groupIndex === groups.length - 1) {
+      outcome = "miss";
+      stopCell = freezeCoord(target.row, target.col);
+      stopFraction = ONE_FRACTION;
+      break;
+    }
+  }
+
+  const impactDistance =
+    outcome === "hit" ? chebyshev(from, stopCell) : null;
+  const rawDamage =
+    impactDistance === null ? 0 : damageAtDistance(rules, impactDistance);
+  return {
+    distance,
+    impactDistance,
+    path,
+    stopCell,
+    stopFraction,
+    outcome,
+    hitPlayerId,
+    rawDamage,
+  };
 }
 
 export interface ResolveRoundOptions {
@@ -377,90 +496,44 @@ export function resolveRound(
     });
   }
 
-  // Phase 3a: compute every shot geometrically from the round-start snapshot.
+  // Phase 3a: compute every shot geometrically in one batch from the same
+  // round-start alive combat population. Legacy sees round-start positions;
+  // post-move rules see the post-movement positions after collision failures
+  // stay at their original cells, before any combat damage is applied.
+  const postMoveShots = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
+  const preMoveOccupants: readonly CombatOccupant[] = roundStartAlive.map(
+    (candidate) => ({
+      id: candidate.id,
+      position: candidate.position,
+    }),
+  );
+  const postMoveOccupants: readonly CombatOccupant[] = roundStartAlive.map(
+    (candidate) => ({
+      id: candidate.id,
+      position: workById.get(candidate.id)!.position,
+    }),
+  );
+  const shotOccupants = postMoveShots ? postMoveOccupants : preMoveOccupants;
   const shotResults: ShotResult[] = [];
   for (const item of fireItems) {
     const shooterStart = roundStartById.get(item.actorId)!;
-    const from = freezeCoord(shooterStart.position.row, shooterStart.position.col);
-    const target = freezeCoord(item.target.row, item.target.col);
-    const distance = chebyshev(from, target);
-    const groups = ray(from, target);
-    const path: Coord[] = [];
-    let outcome: "hit" | "miss" | "blocked" = "miss";
-    let stopCell = target;
-    let stopFraction: ExactFraction = ONE_FRACTION;
-    let hitPlayerId: string | null = null;
-
-    for (let groupIndex = 1; groupIndex < groups.length; groupIndex += 1) {
-      const group = groups[groupIndex];
-      let obstacleIndex = -1;
-      for (let cellIndex = 0; cellIndex < group.cells.length; cellIndex += 1) {
-        const cell = group.cells[cellIndex];
-        if (state.grid[cell.row][cell.col] === CELL_OBSTACLE) {
-          obstacleIndex = cellIndex;
-          break;
-        }
-      }
-      if (obstacleIndex >= 0) {
-        for (let cellIndex = 0; cellIndex <= obstacleIndex; cellIndex += 1) {
-          path.push(group.cells[cellIndex]);
-        }
-        outcome = "blocked";
-        stopCell = group.cells[obstacleIndex];
-        stopFraction = group.fraction;
-        break;
-      }
-
-      const groupKeys = new Set(group.cells.map((cell) => coordKey(cell)));
-      const characters = roundStartAlive.filter(
-        (candidate) =>
-          candidate.id !== item.actorId &&
-          groupKeys.has(coordKey(candidate.position)),
-      );
-      if (characters.length > 0) {
-        const chosen =
-          characters.length === 1
-            ? characters[0]
-            : [...characters].sort((a, b) =>
-                compareSeededIds(
-                  state.seed,
-                  `intercept:${round}`,
-                  a.id,
-                  b.id,
-                ),
-              )[0];
-        const chosenIndex = group.cells.findIndex(
-          (cell) =>
-            cell.row === chosen.position.row &&
-            cell.col === chosen.position.col,
-        );
-        for (let cellIndex = 0; cellIndex <= chosenIndex; cellIndex += 1) {
-          path.push(group.cells[cellIndex]);
-        }
-        outcome = "hit";
-        hitPlayerId = chosen.id;
-        stopCell = freezeCoord(chosen.position.row, chosen.position.col);
-        stopFraction = group.fraction;
-        break;
-      }
-
-      for (const cell of group.cells) {
-        path.push(cell);
-      }
-      if (groupIndex === groups.length - 1) {
-        outcome = "miss";
-        stopCell = freezeCoord(target.row, target.col);
-        stopFraction = ONE_FRACTION;
-        break;
-      }
-    }
-
-    const impactDistance =
-      outcome === "hit" ? chebyshev(from, stopCell) : null;
-    const rawDamage =
-      impactDistance === null ? 0 : damageAtDistance(rules, impactDistance);
-
     const shooterWork = workById.get(item.actorId)!;
+    const shooterPosition = postMoveShots
+      ? shooterWork.position
+      : shooterStart.position;
+    const from = freezeCoord(shooterPosition.row, shooterPosition.col);
+    const target = freezeCoord(item.target.row, item.target.col);
+    const geometry = traceShotGeometry(
+      state.grid,
+      rules,
+      state.seed,
+      round,
+      item.actorId,
+      from,
+      target,
+      shotOccupants,
+    );
+
     const ammoBefore = shooterWork.ammo;
     shooterWork.ammo = Math.max(0, shooterWork.ammo - 1);
     shooterWork.energyCost += rules.energy.fireCost;
@@ -477,14 +550,14 @@ export function resolveRound(
       actorId: item.actorId,
       actionTarget: target,
       from,
-      distance,
-      impactDistance,
-      path: Object.freeze(path),
-      stopCell,
-      stopFraction,
-      outcome,
-      hitPlayerId,
-      rawDamage,
+      distance: geometry.distance,
+      impactDistance: geometry.impactDistance,
+      path: Object.freeze([...geometry.path]),
+      stopCell: geometry.stopCell,
+      stopFraction: geometry.stopFraction,
+      outcome: geometry.outcome,
+      hitPlayerId: geometry.hitPlayerId,
+      rawDamage: geometry.rawDamage,
       ammoBefore,
       ammoAfter: shooterWork.ammo,
       reloadingAfter: shooterWork.reloading,

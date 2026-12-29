@@ -1,5 +1,6 @@
 import { MAX_REASON_CODE_POINTS } from "./decision-reply.ts";
 import type { Observation } from "./observation.ts";
+import { POST_MOVE_SHOT_RULES_VERSION } from "./rules.ts";
 import type { FeedbackEntry, LastRoundFeedback } from "./round-feedback.ts";
 import { CELL_OBSTACLE, CELL_OPEN } from "./types.ts";
 import type { Coord, Ruleset } from "./types.ts";
@@ -7,6 +8,10 @@ import type { Coord, Ruleset } from "./types.ts";
 export const DECISION_PROMPT_VERSION = "ai-arena-decision-prompt/2";
 export const FIXED_TEAM_DECISION_PROMPT_VERSION =
   "ai-arena-decision-prompt/fixed-teams/2";
+export const POST_MOVE_SHOT_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/post-move-shots/3";
+export const FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/fixed-teams/post-move-shots/3";
 
 export interface DecisionPromptInput {
   readonly observation: Observation;
@@ -119,12 +124,18 @@ function renderVisiblePlayers(observation: Observation): readonly string[] {
   return lines;
 }
 
-function renderRules(rules: Ruleset): readonly string[] {
+function renderRules(rules: Ruleset, postMove: boolean): readonly string[] {
   const damageTable = JSON.stringify(rules.damage.table);
   const fixedTeams = rules.gameMode === "fixed-teams";
   const roundCapLine = fixedTeams
     ? `- round cap: the match runs at most maxRounds=${rules.maxRounds} rounds and also ends when at most one team remains alive (last team standing).`
     : `- round cap: the match runs at most maxRounds=${rules.maxRounds} rounds and also ends when at most one player remains alive.`;
+  const turnResolutionLine = postMove
+    ? "- turn resolution: synchronous snapshot; all actors choose from the same round-start state, so decision order never matters; movement/collision uses round-start positions, then all shots resolve using post-move positions (after movement/collision, before combat damage)."
+    : "- turn resolution: synchronous snapshot; all actions resolve from the round-start state, so decision order never matters.";
+  const fireLine = postMove
+    ? `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance from the shooter's post-move position; obstacles and living actors at post-move positions block the shared supercover ray, including non-45-degree rays.`
+    : `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance; obstacles and living actors block the shared supercover ray, including non-45-degree rays.`;
   const lines = [
     `RULES (rulesVersion=${rules.rulesVersion} boardSize=${rules.boardSize} maxRounds=${rules.maxRounds} players=${rules.players.min}-${rules.players.max}):`,
     `- hp: starting=${rules.hp.starting} max=${rules.hp.max}`,
@@ -133,9 +144,16 @@ function renderRules(rules: Ruleset): readonly string[] {
     `- damage: range=${rules.damage.range} table=${damageTable} collisionDamageHp=${rules.movement.collisionDamageHp}`,
     `- illegal: penaltyHp=${rules.illegal.penaltyHp} minHp=${rules.illegal.minHp}`,
     `- map: obstacleDensityBps=${rules.map.obstacleDensityBps} minSpawnDistance=${rules.map.minSpawnDistance}`,
-    "- turn resolution: synchronous snapshot; all actions resolve from the round-start state, so decision order never matters.",
+    turnResolutionLine,
     `- movement: move to a 4-neighbour (orthogonally adjacent) in-bounds open cell; when movers collide into the same cell, each colliding mover takes collisionDamageHp=${rules.movement.collisionDamageHp} damage.`,
-    `- fire: targets use Chebyshev distance within range ${rules.damage.range} and damage comes from table ${damageTable} by impact distance; obstacles and living actors block the shared supercover ray, including non-45-degree rays.`,
+    fireLine,
+    ...(postMove
+      ? [
+          "- post-move target timing: you observe only the round-start board; fire commits to a fixed target cell and is not locked to a vehicle. Vehicles may move into or out of the shot path before shots settle; all shots use the post-move positions (after movement/collision, before combat damage), obstacles stay fixed at round start, and a shot stops at the first post-move blocker.",
+          "- information boundary: you cannot see opponents' submitted actions this round, so estimate possible destination cells from observed state before choosing your fixed target; last-round feedback is only the prior settled round, and shots into unknown cells stay unknown.",
+          "- targeting: a fire target outside the board is illegal (out_of_bounds) and never fires; shooting the shooter's own cell is invalid_target, and the target cell does not change after movement.",
+        ]
+      : []),
     `- reload: you may reload only while reloading; any other action while reloading is illegal. Reloading lasts reloadRounds=${rules.ammo.reloadRounds} rounds and starts when ammo reaches 0 or after reloadEvery=${rules.ammo.reloadEvery} shots.`,
     `- energy: fire costs fireCost=${rules.energy.fireCost}, wait grants waitCharge=${rules.energy.waitCharge}, and surviving a round grants roundSurvived=${rules.energy.roundSurvived}.`,
     `- illegal: an illegal action has no action effect and takes penaltyHp=${rules.illegal.penaltyHp} damage, never reducing HP below minHp=${rules.illegal.minHp}.`,
@@ -152,8 +170,12 @@ function renderRules(rules: Ruleset): readonly string[] {
     "- fixed-team termination: last team standing wins; the match ends when at most one team remains alive (or at maxRounds).",
     "- fixed-team ranking: chronological reverse elimination, then the best-ranked member of each tied team by elimination layer, HP, energy, seed; never sum team HP. Within a team, teammates follow withinTeamRanking (ordered HP/energy/seed or draw).",
     friendlyFirePolicy === "illegal"
-      ? "- friendly fire (illegal): firing when a visible teammate is the first interceptor is illegal (friendly_fire) and spends no ammo/energy; a hidden or uncertain teammate interceptor consumes the legal shot but does not hurt the teammate, does not pass through the interceptor, applies no penalty and does not reveal friendly_fire."
-      : "- friendly fire (allow): teammate shots resolve as normal damage.",
+      ? postMove
+        ? "- friendly fire (illegal): firing when a visible teammate (from the round-start observation) is the first interceptor is illegal (friendly_fire) and spends no ammo/energy; a teammate that moves into the path after round start (not authorized in the round-start observation) is uncertain: the original legal shot is consumed, blocked, does not pass through, does not hurt the teammate, applies no penalty, and must not reveal unauthorized coordinate or identity."
+        : "- friendly fire (illegal): firing when a visible teammate is the first interceptor is illegal (friendly_fire) and spends no ammo/energy; a hidden or uncertain teammate interceptor consumes the legal shot but does not hurt the teammate, does not pass through the interceptor, applies no penalty and does not reveal friendly_fire."
+      : postMove
+        ? "- friendly fire (allow): teammate shots resolve as normal damage under post-move positions."
+        : "- friendly fire (allow): teammate shots resolve as normal damage.",
     "- energy: damage to a teammate never grants attack energy.",
   );
   return lines;
@@ -267,14 +289,18 @@ export function buildDecisionPrompt(input: DecisionPromptInput): string {
     }
   }
 
-  const promptVersion =
-    rules.gameMode === "fixed-teams"
+  const postMove = rules.rulesVersion === POST_MOVE_SHOT_RULES_VERSION;
+  const promptVersion = postMove
+    ? rules.gameMode === "fixed-teams"
+      ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+      : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+    : rules.gameMode === "fixed-teams"
       ? FIXED_TEAM_DECISION_PROMPT_VERSION
       : DECISION_PROMPT_VERSION;
   const lines: string[] = [
     `PROMPT_VERSION: ${promptVersion}`,
     "",
-    ...renderRules(rules),
+    ...renderRules(rules, postMove),
     "",
     ...renderSelf(observation),
     "",

@@ -1,4 +1,7 @@
-import { normalizeRuleset } from "../../src/rules.ts";
+import {
+  normalizeNewMatchRuleset,
+  normalizeRuleset,
+} from "../../src/rules.ts";
 import type { Ruleset, RulesetInput } from "../../src/types.ts";
 
 export interface WebGameSettings {
@@ -178,7 +181,7 @@ export function buildGameConfig(
       `Player count must be an integer between 2 and 4, got ${String(settings.playerCount)}`,
     );
   }
-  const rules = normalizeRuleset(settingsToRulesInput(settings));
+  const rules = normalizeNewMatchRuleset(settingsToRulesInput(settings));
   return Object.freeze({
     seed: settings.seed,
     playerCount: settings.playerCount,

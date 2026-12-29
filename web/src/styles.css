@@ -336,6 +336,19 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.post-move-shots-cue {
+  max-width: 760px;
+  margin: 8px auto 0;
+  padding: 6px 10px;
+  border: 1.5px dashed rgba(43, 41, 37, 0.35);
+  border-radius: 12px;
+  background: rgba(232, 245, 240, 0.72);
+  color: var(--ink);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .transport {
   max-width: 760px;
   margin: 14px auto 0;

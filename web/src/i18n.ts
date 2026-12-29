@@ -159,6 +159,8 @@ const EN_MESSAGES = {
   viewerImportInvalidEvent: "The exported event data is invalid.",
   viewerImportInvalidRanking: "The exported ranking data is invalid.",
   viewerImportFileReadFailed: "The selected file could not be read locally.",
+  postMoveShotsCue:
+    "Post-move shot timing (rules {version}): shots are settled against positions after movement, not round-start positions.",
   terrainCoverLabel: "Indestructible cover",
   terrainCoverNote:
     "All obstacle tiles — timber crates, rocks, and steel barricades — are indestructible cover and block movement, shots, and sight.",
@@ -374,6 +376,8 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   viewerImportInvalidEvent: "导出的事件数据无效。",
   viewerImportInvalidRanking: "导出的排名数据无效。",
   viewerImportFileReadFailed: "无法在本地读取所选文件。",
+  postMoveShotsCue:
+    "移动后炮火结算（规则 {version}）：炮弹按移动后的站位判定，而非轮初站位。",
   terrainCoverLabel: "不可破坏掩体",
   terrainCoverNote:
     "所有障碍格（木箱、岩石、钢制路障）均为不可破坏掩体，会阻挡移动、射击与视线。",

@@ -22,8 +22,8 @@ import {
   type RatingBatchSummary,
   type RatingParticipant,
 } from "../src/rating-batch.ts";
+import { normalizeNewMatchRuleset } from "../src/rules.ts";
 import { replayGameLog } from "../src/replay.ts";
-import { normalizeRuleset } from "../src/rules.ts";
 import { simulate, type ScriptStrategyName } from "../src/simulate.ts";
 import type { Ruleset } from "../src/types.ts";
 
@@ -135,7 +135,7 @@ export function planScriptBatch(
     );
   }
 
-  const rules = normalizeRuleset({ maxRounds });
+  const rules = normalizeNewMatchRuleset({ maxRounds });
   const participants = createScriptBatchParticipants();
   const condition: BatchCondition = {
     rulesetHash: hashCanonicalState(rules),
