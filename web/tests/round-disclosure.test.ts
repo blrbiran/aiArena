@@ -74,9 +74,14 @@ test("desktop details column beside board, mobile details below with internal sc
   assert.match(detailsPanel, /display:\s*flex/);
   assert.match(detailsPanel, /position:\s*sticky/);
   assert.match(detailsPanel, /max-height:/);
+  assert.match(detailsPanel, /overflow-y:\s*auto/);
   const roundList =
     css.match(/\.details-panel\s+\.round-list\s*\{([^}]*)\}/)?.[1] ?? "";
-  assert.match(roundList, /overflow-y:\s*auto/);
+  assert.match(roundList, /grid-auto-rows:\s*max-content/);
+  assert.match(roundList, /flex:\s*0 0 auto/);
+  const roundCard =
+    css.match(/\.round-card\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(roundCard, /min-height:\s*max-content/);
 
   const mediaStart = css.indexOf("@media (max-width: 900px)");
   const mobileStart = css.indexOf("@media (max-width: 640px)");
@@ -88,7 +93,8 @@ test("desktop details column beside board, mobile details below with internal sc
     media900.match(/\.play-grid\s*>\s*\.details-panel\s*\{([^}]*)\}/)?.[1] ??
     "";
   assert.match(mobileDetails, /position:\s*static/);
-  assert.match(mobileDetails, /max-height:\s*none/);
+  assert.match(mobileDetails, /max-height:\s*min\(/);
+  assert.match(mobileDetails, /overflow-y:\s*auto/);
 
   const appSource = readFileSync(
     new URL("../src/App.tsx", import.meta.url),
@@ -97,5 +103,6 @@ test("desktop details column beside board, mobile details below with internal sc
   assert.match(appSource, /defaultOpenRounds/);
   assert.match(appSource, /toggleRoundDisclosure/);
   assert.match(appSource, /computeInternalScrollTop/);
+  assert.match(appSource, /detailsPanelRef/);
   assert.doesNotMatch(appSource, /scrollIntoView|window\.scrollTo|document\.scrollTo/);
 });

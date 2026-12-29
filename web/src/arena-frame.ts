@@ -25,6 +25,7 @@ export interface ArenaFrame {
   readonly progress?: number;
   readonly headings?: Readonly<Record<string, TankHeading>>;
   readonly rotationProgress?: number;
+  readonly shotOpacity?: number;
 }
 
 export interface RoundActorDetail {

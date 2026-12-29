@@ -300,6 +300,7 @@ function drawShots(
     frame.state.players.map((player) => [player.id, player]),
   );
   const progress = clamp01(frame.progress ?? 1);
+  const pulseOpacity = clamp01(frame.shotOpacity ?? 1);
 
   for (const shot of frame.shots) {
     const geometry = deriveShotGeometry(
@@ -325,7 +326,7 @@ function drawShots(
     context.lineTo(end.x, end.y);
     context.shadowBlur = Math.max(6, cell * 0.95);
     context.strokeStyle = palette.glow;
-    context.globalAlpha = 0.34;
+    context.globalAlpha = 0.34 * pulseOpacity;
     context.lineWidth = Math.max(3, cell * 0.30);
     context.stroke();
 
@@ -334,7 +335,7 @@ function drawShots(
     context.lineTo(end.x, end.y);
     context.shadowBlur = Math.max(4, cell * 0.55);
     context.strokeStyle = palette.hull;
-    context.globalAlpha = 0.9;
+    context.globalAlpha = 0.9 * pulseOpacity;
     context.lineWidth = Math.max(1.8, cell * 0.16);
     context.stroke();
 
@@ -343,12 +344,12 @@ function drawShots(
     context.lineTo(end.x, end.y);
     context.shadowBlur = 0;
     context.strokeStyle = "#ffffff";
-    context.globalAlpha = 0.95;
+    context.globalAlpha = 0.95 * pulseOpacity;
     context.lineWidth = Math.max(1, cell * 0.055);
     context.stroke();
 
     // Impact flare at the exact stop point.
-    context.globalAlpha = 0.9;
+    context.globalAlpha = 0.9 * pulseOpacity;
     context.fillStyle = palette.light;
     context.shadowColor = palette.glow;
     context.shadowBlur = Math.max(4, cell * 0.6);
@@ -364,7 +365,7 @@ function drawShots(
 
     // Optional traveling spark; the trace itself always targets stopFraction.
     context.fillStyle = "#ffffff";
-    context.globalAlpha = 0.85;
+    context.globalAlpha = 0.85 * pulseOpacity;
     context.beginPath();
     context.arc(
       start.x + (end.x - start.x) * progress,
@@ -631,7 +632,9 @@ export function drawArena(canvas: HTMLCanvasElement, frame: ArenaFrame): void {
     // after the short shortest-arc heading rotation completes.
     const rotating =
       frame.rotationProgress !== undefined && frame.rotationProgress < 1;
-    if (!rotating) {
+    const pulseHidden =
+      frame.shotOpacity !== undefined && frame.shotOpacity <= 0;
+    if (!rotating && !pulseHidden) {
       drawShots(context, frame, layout);
     }
     drawTanks(context, frame, layout);

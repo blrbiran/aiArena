@@ -533,6 +533,13 @@ h2 {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.play-grid > .details-panel > * {
+  flex: 0 0 auto;
 }
 
 .results-block {
@@ -641,13 +648,10 @@ h2 {
 }
 
 .details-panel .round-list {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 0 0 auto;
+  grid-auto-rows: max-content;
   align-content: start;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding-right: 4px;
+  overflow: visible;
 }
 
 .section-head {
@@ -679,11 +683,13 @@ h2 {
 
 .round-list {
   display: grid;
+  grid-auto-rows: max-content;
   gap: 10px;
   margin-top: 12px;
 }
 
 .round-card {
+  min-height: max-content;
   border: 2px solid rgba(43, 41, 37, 0.26);
   border-radius: 16px;
   background: #f9f1df;
@@ -916,25 +922,46 @@ tbody th {
   overflow-wrap: anywhere;
 }
 
-.language-switch {
-  min-height: 40px;
-  padding: 0 14px;
+.language-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
   border: 2px solid var(--ink);
   border-radius: 999px;
   background: var(--cream);
-  color: var(--ink);
-  font-weight: 800;
-  font-size: 0.82rem;
-  cursor: pointer;
   box-shadow: 0 3px 0 rgba(43, 41, 37, 0.34);
-  transition:
-    transform 0.08s ease,
-    box-shadow 0.08s ease;
 }
 
-.language-switch:active {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 rgba(43, 41, 37, 0.34);
+.language-option {
+  min-height: 34px;
+  min-width: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 800;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.language-option[aria-pressed="true"] {
+  background: var(--asphalt);
+  color: var(--cream);
+}
+
+.language-option:focus-visible {
+  outline: 3px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.language-divider {
+  color: rgba(43, 41, 37, 0.45);
+  font-weight: 800;
+  font-size: 0.7rem;
+  line-height: 1;
 }
 
 @media (max-width: 900px) {
@@ -946,12 +973,9 @@ tbody th {
   .play-grid > .details-panel {
     position: static;
     top: auto;
-    max-height: none;
+    max-height: min(68vh, 560px);
     margin: 16px 12px 0;
-  }
-
-  .play-grid > .details-panel .round-list {
-    max-height: min(56vh, 460px);
+    overflow-y: auto;
   }
 
   .board-column .board-stage {
