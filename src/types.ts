@@ -51,6 +51,7 @@ export interface RulesetInput {
     flatDamage?: number;
     distinguishGrazes?: boolean;
     grazeDamageBps?: number;
+    continuePastTarget?: boolean;
   }>;
   readonly shield?: Readonly<{
     energyCost?: number;
@@ -107,6 +108,7 @@ export interface Ruleset {
     flatDamage?: number;
     distinguishGrazes?: boolean;
     grazeDamageBps?: number;
+    continuePastTarget?: true;
   }>;
   readonly shield?: Readonly<{
     energyCost: number;

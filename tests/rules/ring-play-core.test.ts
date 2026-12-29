@@ -362,16 +362,35 @@ test("ring rules hash separation: explicit ring enters hash, disabled/absent sta
   const newDefault = normalizeNewMatchRuleset();
   assert.equal(newDefault.rulesVersion, POST_MOVE_SHOT_RULES_VERSION);
   assert.deepEqual(newDefault.ring, DEFAULT_RING_CONFIG);
+  assert.equal(newDefault.damage.continuePastTarget, true);
   assert.notEqual(hashCanonicalState(newDefault), hashCanonicalState(oldPostMove));
   assert.equal(
-    hashCanonicalState(normalizeRuleset({ rulesVersion: POST_MOVE_SHOT_RULES_VERSION, ring: { enabled: true } })),
+    hashCanonicalState(
+      normalizeRuleset({
+        rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+        ring: { enabled: true },
+        damage: { continuePastTarget: true },
+      }),
+    ),
     hashCanonicalState(newDefault),
   );
 
+  const newPostMoveNoRing = normalizeRuleset({
+    rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
+    damage: { continuePastTarget: true },
+  });
   const disabled = normalizeNewMatchRuleset({ ring: { enabled: false } });
   assert.equal("ring" in disabled, false);
-  assert.deepEqual(disabled, oldPostMove);
-  assert.equal(hashCanonicalState(disabled), hashCanonicalState(oldPostMove));
+  assert.equal(disabled.damage.continuePastTarget, true);
+  assert.deepEqual(disabled, newPostMoveNoRing);
+  assert.equal(hashCanonicalState(disabled), hashCanonicalState(newPostMoveNoRing));
+  assert.deepEqual(
+    normalizeNewMatchRuleset({
+      ring: { enabled: false },
+      damage: { continuePastTarget: false },
+    }),
+    oldPostMove,
+  );
 
   const disabledWithIgnoredFields = normalizeNewMatchRuleset({
     ring: {
@@ -386,7 +405,7 @@ test("ring rules hash separation: explicit ring enters hash, disabled/absent sta
   assert.equal("ring" in disabledWithIgnoredFields, false);
   assert.equal(
     hashCanonicalState(disabledWithIgnoredFields),
-    hashCanonicalState(oldPostMove),
+    hashCanonicalState(newPostMoveNoRing),
   );
   assert.throws(
     () =>
@@ -722,6 +741,7 @@ test("ring events are strict wire records, replay both paths, export verifies an
   const oldRules = normalizeNewMatchRuleset({
     maxRounds: 12,
     ring: { enabled: false },
+    damage: { continuePastTarget: false },
   });
   const oldSim = simulate(2, 4, oldRules);
   const oldRaw = canonicalJsonl(createGameLog(oldSim));
@@ -740,7 +760,11 @@ test("ring events are strict wire records, replay both paths, export verifies an
 });
 
 test("ring prompt uses new ring version and public current/next geometry; old disabled prompt bytes stay unchanged and feedback hides opponent ring HP", () => {
-  const ring = normalizeNewMatchRuleset({ boardSize: 9, ring: { enabled: true } });
+  const ring = normalizeNewMatchRuleset({
+    boardSize: 9,
+    ring: { enabled: true },
+    damage: { continuePastTarget: false },
+  });
   const observationAt7 = makeObservation(9, 7, 12);
   const prompt = buildDecisionPrompt({
     observation: observationAt7,
@@ -781,7 +805,11 @@ test("ring prompt uses new ring version and public current/next geometry; old di
   assert.match(early, /damage=0/);
   assert.match(early, /damage=4/);
 
-  const disabled = normalizeNewMatchRuleset({ boardSize: 9, ring: { enabled: false } });
+  const disabled = normalizeNewMatchRuleset({
+    boardSize: 9,
+    ring: { enabled: false },
+    damage: { continuePastTarget: false },
+  });
   const oldPost = normalizeRuleset({
     boardSize: 9,
     rulesVersion: POST_MOVE_SHOT_RULES_VERSION,

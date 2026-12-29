@@ -26,6 +26,22 @@ export const RING_DECISION_PROMPT_VERSION =
   "ai-arena-decision-prompt/post-move-shots/ring/6";
 export const FIXED_TEAM_RING_DECISION_PROMPT_VERSION =
   "ai-arena-decision-prompt/fixed-teams/post-move-shots/ring/6";
+export const THROUGH_AIM_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/7";
+export const FIXED_TEAM_THROUGH_AIM_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/fixed-teams/7";
+export const THROUGH_AIM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/post-move-shots/7";
+export const FIXED_TEAM_THROUGH_AIM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/fixed-teams/post-move-shots/7";
+export const THROUGH_AIM_SHOT_DAMAGE_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/post-move-shots/shot-damage-options/7";
+export const FIXED_TEAM_THROUGH_AIM_SHOT_DAMAGE_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/fixed-teams/post-move-shots/shot-damage-options/7";
+export const THROUGH_AIM_RING_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/post-move-shots/ring/7";
+export const FIXED_TEAM_THROUGH_AIM_RING_DECISION_PROMPT_VERSION =
+  "ai-arena-decision-prompt/fixed-teams/post-move-shots/ring/7";
 
 export interface ShotDamagePromptOptions {
   readonly distanceFalloffOff: boolean;
@@ -37,6 +53,7 @@ export interface ShotDamagePromptOptions {
 export interface DecisionPromptProfile {
   readonly version: string;
   readonly postMove: boolean;
+  readonly continuePastTarget: boolean;
   readonly shotDamage: ShotDamagePromptOptions | null;
   readonly ringEnabled: boolean;
 }
@@ -97,6 +114,7 @@ function formatGrazePercent(grazeDamageBps: number): string {
 
 function renderShotDamageLines(
   options: ShotDamagePromptOptions,
+  continuePastTarget: boolean,
 ): readonly string[] {
   if (!options.grazeDistinctionOn || options.grazeDamageBps === null) {
     return [
@@ -113,13 +131,19 @@ function renderShotDamageLines(
     grazeDamageBps === DEFAULT_GRAZE_DAMAGE_BPS
       ? " = 50% half-damage"
       : "";
+  if (!continuePastTarget) {
+    return [
+      `- graze classification (distinguishGrazes=true, grazeDamageBps=${grazeDamageBps}): only the first living tank intercepted by the shared supercover ray under the existing cell/obstacle rules is classified; this does not change the first interceptor, ray entry cell, same-layer cover precedence, range check, ammo cost, or shield absorption order, and a graze does not pass through.`,
+      "- direct vs graze: take the exact center-to-center aim line from the shooter's post-move cell center to the committed target cell center. On the first intercepted living tank's cell, the hit is direct if that line intersects the closed square centered on the cell center whose side length is HALF the cell side (the central HALF-side square; boundaries inclusive); if the line only reaches the outer part of the cell, including outer corners, the hit is a graze. Use exact rational grid geometry with no epsilon; do not use sprite pixels, turret angle, or browser rendering.",
+      `- graze damage: select the base damage first (${baseDamageSource}), then multiply by grazeDamageBps=${grazeDamageBps}/10000 (${percent} of base${halfDamageNote}) and round the non-negative integer result half-up (for example 25 x 50% = 12.5 -> 13; validated to avoid JS safe-integer overflow). A direct hit keeps the full selected base damage; a graze still has outcome=hit even when rounded damage is 0, never miss.`,
+    ];
+  }
   return [
-    `- graze classification (distinguishGrazes=true, grazeDamageBps=${grazeDamageBps}): only the first living tank intercepted by the shared supercover ray under the existing cell/obstacle rules is classified; this does not change the first interceptor, ray entry cell, same-layer cover precedence, range check, ammo cost, or shield absorption order, and a graze does not pass through.`,
-    "- direct vs graze: take the exact center-to-center aim line from the shooter's post-move cell center to the committed target cell center. On the first intercepted living tank's cell, the hit is direct if that line intersects the closed square centered on the cell center whose side length is HALF the cell side (the central HALF-side square; boundaries inclusive); if the line only reaches the outer part of the cell, including outer corners, the hit is a graze. Use exact rational grid geometry with no epsilon; do not use sprite pixels, turret angle, or browser rendering.",
+    `- graze classification (distinguishGrazes=true, grazeDamageBps=${grazeDamageBps}): only the first living tank intercepted by the shared extended supercover trace under the through-aim cell/obstacle rules is classified; this does not change the first interceptor, entry cell, same-layer cover precedence, range check, ammo cost, or shield absorption order, and a graze does not pass through.`,
+    "- direct vs graze: take the exact center-to-center extended aim line from the shooter's post-move cell center through the committed aim target along d=target-from over the valid closed segment [0,tExit]. On the first intercepted living tank's cell, the hit is direct if that extended segment intersects the closed square centered on the cell center whose side length is HALF the cell side (the central HALF-side square; boundaries inclusive); if the line only reaches the outer part of the cell, including outer corners, the hit is a graze. Use exact rational grid geometry with no epsilon; do not use sprite pixels, turret angle, or browser rendering.",
     `- graze damage: select the base damage first (${baseDamageSource}), then multiply by grazeDamageBps=${grazeDamageBps}/10000 (${percent} of base${halfDamageNote}) and round the non-negative integer result half-up (for example 25 x 50% = 12.5 -> 13; validated to avoid JS safe-integer overflow). A direct hit keeps the full selected base damage; a graze still has outcome=hit even when rounded damage is 0, never miss.`,
   ];
 }
-
 export interface DecisionPromptInput {
   readonly observation: Observation;
   readonly rules: Ruleset;
@@ -312,6 +336,7 @@ function renderAbilityLines(rules: Ruleset): readonly string[] {
 function renderRules(
   rules: Ruleset,
   postMove: boolean,
+  continuePastTarget: boolean,
   shotDamage: ShotDamagePromptOptions | null,
   ringLines: readonly string[],
 ): readonly string[] {
@@ -333,12 +358,17 @@ function renderRules(
   const fireDamagePhrase = shotDamage?.distanceFalloffOff
     ? `impact distance is D from shooter ${pos} to first hit tank ${pos}; distanceFalloff=false fixed flatDamage=${shotDamage.flatDamage} regardless of impact distance (measured to actual first intercepted living tank)`
     : `impact distance=Chebyshev shooter ${pos} -> first hit tank ${pos}; damage comes from table ${damageTable} by impact distance from the shooter's ${pos} position, indexed (impactDistance-1): distance minus one, distance 1 -> table[0], distance 2 -> table[1], ... capped last`;
-  const fireLine = postMove
-    ? `- fire: fixed target cell (row 0..${rules.boardSize - 1},col 0..${rules.boardSize - 1}), not locked to a vehicle; illegal out_of_bounds, own round-start cell (invalid_target), or D>range=${rules.damage.range} from round-start. Vehicles may move into or out of the shot path; all shots use the post-move positions (after movement/collision, before combat damage), obstacles fixed at round start; ${fireDamagePhrase}; blocked/miss 0. Legal fire consumes 1 ammo+fireCost=${rules.energy.fireCost} energy even on miss/blocked, +shotsSinceReload; illegal none+penaltyHp.`
-    : `- fire: fixed target cell (row 0..${rules.boardSize - 1},col 0..${rules.boardSize - 1}), not locked to a vehicle; illegal out_of_bounds, own round-start cell (invalid_target), or D>range=${rules.damage.range} from round-start; obstacles and living actors at round-start positions block the shared supercover ray; ${fireDamagePhrase}; blocked/miss 0. Legal fire consumes 1 ammo+fireCost=${rules.energy.fireCost} energy even on miss/blocked, +shotsSinceReload; illegal none+penaltyHp.`;
-  const geometryLine = `- shot ray: inclusive center-to-center supercover from ${pos} shooter cell center to fixed target center; start not blocker; boundary crossings form groups; exact corner crossing=corner tie group with both side cells [(rowSide),(colSide)] then diagonal same fraction; target included. Cover precedence: round-start obstacles before living tanks per group; obstacle blocks first (outcome=blocked) even if tank in group; else first living tank in first occupied group stops shot (outcome=hit; first tank stops, does not pass through; corner-tie tanks seed order); none through target=miss; non-45-degree rays included.`;
-  const cornerExampleLine =
-    "- corner example: shot (row=0,col=0) -> fixed target (row=2,col=2) corner group [(row=1,col=0),(row=0,col=1)] at fraction 1/4 over diagonal (row=1,col=1); obstacle at (row=0,col=1) blocks at (row=0,col=1) stopFraction=1/4; tank at (row=1,col=1) is not hit.";
+  const fireLine = continuePastTarget
+    ? `- fire (continuePastTarget=true): committed target cell (row 0..${rules.boardSize - 1},col 0..${rules.boardSize - 1}) is only an aim point within D<=range=${rules.damage.range} of the round-start cell, not a stopping point or tracking object; illegal out_of_bounds, own round-start cell (invalid_target), or D>range. The projectile follows the exact integer from→target center vector past the aim cell until the first obstacle/living tank or the valid board∩range rectangle exit tExit; vehicles may move into or out of this extended path; all shots use post-move positions (after movement/collision, before combat damage), obstacles fixed at round start; ${fireDamagePhrase}; blocked/miss 0. Legal fire consumes 1 ammo+fireCost=${rules.energy.fireCost} energy even on miss/blocked, +shotsSinceReload; illegal none+penaltyHp.`
+    : postMove
+      ? `- fire: fixed target cell (row 0..${rules.boardSize - 1},col 0..${rules.boardSize - 1}), not locked to a vehicle; illegal out_of_bounds, own round-start cell (invalid_target), or D>range=${rules.damage.range} from round-start. Vehicles may move into or out of the shot path; all shots use the post-move positions (after movement/collision, before combat damage), obstacles fixed at round start; ${fireDamagePhrase}; blocked/miss 0. Legal fire consumes 1 ammo+fireCost=${rules.energy.fireCost} energy even on miss/blocked, +shotsSinceReload; illegal none+penaltyHp.`
+      : `- fire: fixed target cell (row 0..${rules.boardSize - 1},col 0..${rules.boardSize - 1}), not locked to a vehicle; illegal out_of_bounds, own round-start cell (invalid_target), or D>range=${rules.damage.range} from round-start; obstacles and living actors at round-start positions block the shared supercover ray; ${fireDamagePhrase}; blocked/miss 0. Legal fire consumes 1 ammo+fireCost=${rules.energy.fireCost} energy even on miss/blocked, +shotsSinceReload; illegal none+penaltyHp.`;
+  const geometryLine = continuePastTarget
+    ? `- shot ray (continuePastTarget=true): inclusive exact DDA from ${pos} shooter cell center along exact integer d=target-from, t=1 at aim target center, continuing through all crossings up to tExit inclusive (first exit from the board∩Chebyshev range valid-cell rectangle, outer half-cell boundary), so the exact valid flight segment is [0,tExit]. No rounded extended endpoint and no direction change for non-45-degree aim. Boundary crossings form groups with exact reduced fractions; corner crossing=corner tie group [(rowSide),(colSide)] then diagonal cell group at the same fraction; filter to valid board∩range cells before obstacle/tank checks or path insertion (never index outside the grid); a boundary corner may keep only its touched valid side cell. Per group: round-start obstacles before living tanks; obstacle blocks first (outcome=blocked) even if a tank shares the group; else living tank(s) in first occupied group stop shot (outcome=hit, seed order for multiple tanks), no pass-through, does not break through; no blocker/tank through tExit=miss. Miss stopCell is the last valid cell entered/touched and stopFraction=tExit; hit/blocked stopFraction is the group touch fraction; path contains valid cells in order through the stop group. Event target remains the submitted aim cell; distance is aim Chebyshev distance; impactDistance=Chebyshev shooter -> actual first hit cell and drives damage/falloff/graze.`
+    : `- shot ray: inclusive center-to-center supercover from ${pos} shooter cell center to fixed target center; start not blocker; boundary crossings form groups; exact corner crossing=corner tie group with both side cells [(rowSide),(colSide)] then diagonal same fraction; target included. Cover precedence: round-start obstacles before living tanks per group; obstacle blocks first (outcome=blocked) even if tank in group; else first living tank in first occupied group stops shot (outcome=hit; first tank stops, does not pass through; corner-tie tanks seed order); none through target=miss; non-45-degree rays included.`;
+  const cornerExampleLine = continuePastTarget
+    ? "- corner/boundary example: extended shot (row=0,col=0) -> aim (row=2,col=2) crosses corner tie groups at 1/4, 3/4, then 5/4=[(row=3,col=2),(row=2,col=3)] before diagonal (row=3,col=3); obstacle at (row=2,col=3) blocks in the 5/4 tie group before the diagonal tank. Board/range boundary example: board 5, range 3, (row=0,col=2)->aim (row=2,col=4) exits at tExit=5/4 touching only valid side cell (row=3,col=4); the invalid diagonal is filtered; miss stopCell=(row=3,col=4), stopFraction=5/4; a wall/tank at (row=3,col=4) intercepts in that side group."
+    : "- corner example: shot (row=0,col=0) -> fixed target (row=2,col=2) corner group [(row=1,col=0),(row=0,col=1)] at fraction 1/4 over diagonal (row=1,col=1); obstacle at (row=0,col=1) blocks at (row=0,col=1) stopFraction=1/4; tank at (row=1,col=1) is not hit.";
   const reloadLine = `- reload: you may reload only while reloading; other actions while reloading illegal (must_reload, penaltyHp); reload while not reloading illegal (not_reloading). Forced reload when legal fire leaves ammo=0 or shotsSinceReload>=reloadEvery=${rules.ammo.reloadEvery}: reloading=true, reloadRemaining=reloadRounds=${rules.ammo.reloadRounds} (starting ammo 0 reloads). Each reload decrements reloadRemaining by1; at0 reloading=false, reloadRemaining=0, ammo=max=${rules.ammo.max}, shotsSinceReload=0.`;
   const energyAccountingLine = `- energy rules: validate round-start energy (no future gains); +1 attack energy per shot${hasUltimate ? "/ultimate" : ""} damage instance deducting >=1 actual HP from another non-teammate enemy after shield absorption (self/teammate/fully absorbed/excess/ring/collision/illegal none); waitCharge/roundSurvived as configured (survival only if alive after all damage); final energy clamps [0,max=${rules.energy.max}]; completed wait charge settles even if ring later eliminates.`;
   const unknownPredictionLine = postMove
@@ -358,7 +388,9 @@ function renderRules(
     fireLine,
     geometryLine,
     cornerExampleLine,
-    ...(shotDamage === null ? [] : renderShotDamageLines(shotDamage)),
+    ...(shotDamage === null
+      ? []
+      : renderShotDamageLines(shotDamage, continuePastTarget)),
     ...ringLines,
     ...renderAbilityLines(rules),
     unknownPredictionLine,
@@ -378,12 +410,16 @@ function renderRules(
     "- fixed-team termination: last team standing wins; the match ends when at most one team remains alive (or at maxRounds).",
     "- fixed-team ranking: chronological reverse elimination, then the best-ranked member of each tied team by elimination layer, HP, energy, seed; never sum team HP. Within a team, teammates follow withinTeamRanking (ordered HP/energy/seed or draw).",
     friendlyFirePolicy === "illegal"
-      ? postMove
-        ? "- friendly fire (illegal): firing when a visible teammate (from the round-start observation) is the first interceptor is illegal (friendly_fire) and spends no ammo/energy; a teammate that moves into the path after round start (not authorized in the round-start observation) is uncertain: the original legal shot is consumed, blocked, does not pass through, does not hurt the teammate, applies no penalty, and must not reveal unauthorized coordinate or identity."
-        : "- friendly fire (illegal): firing when a visible teammate is the first interceptor is illegal (friendly_fire) and spends no ammo/energy; a hidden or uncertain teammate interceptor consumes the legal shot but does not hurt the teammate, does not pass through the interceptor, applies no penalty and does not reveal friendly_fire."
-      : postMove
-        ? "- friendly fire (allow): teammate shots resolve as normal damage under post-move positions."
-        : "- friendly fire (allow): teammate shots resolve as normal damage.",
+      ? continuePastTarget
+        ? "- friendly fire (illegal): firing when the first valid intercept group of the extended trace that contains any visible living other actor (from the round-start observation) contains a visible teammate is illegal (friendly_fire) and spends no ammo/energy; mixed tie groups conservatively count as friendly without reading hidden seed/state. A visible teammate that moves away after round start remains illegal by the round-start observation. A teammate that moves into the extended path after round start (not authorized in the round-start observation) is uncertain: the original legal shot is consumed, stopped, does not pass through, does not hurt the teammate, applies no penalty, and must not reveal unauthorized coordinate, identity, or cause."
+        : postMove
+          ? "- friendly fire (illegal): firing when a visible teammate (from the round-start observation) is the first interceptor is illegal (friendly_fire) and spends no ammo/energy; a teammate that moves into the path after round start (not authorized in the round-start observation) is uncertain: the original legal shot is consumed, blocked, does not pass through, does not hurt the teammate, applies no penalty, and must not reveal unauthorized coordinate or identity."
+          : "- friendly fire (illegal): firing when a visible teammate is the first interceptor is illegal (friendly_fire) and spends no ammo/energy; a hidden or uncertain teammate interceptor consumes the legal shot but does not hurt the teammate, does not pass through the interceptor, applies no penalty and does not reveal friendly_fire."
+      : continuePastTarget
+        ? "- friendly fire (allow): teammate shots resolve as normal damage under the post-move extended trace."
+        : postMove
+          ? "- friendly fire (allow): teammate shots resolve as normal damage under post-move positions."
+          : "- friendly fire (allow): teammate shots resolve as normal damage.",
     "- energy: damage to a teammate never grants attack energy.",
   );
   return lines;
@@ -517,24 +553,42 @@ export function resolveDecisionPromptProfile(
   const shotDamage =
     rawShotDamage === null ? null : Object.freeze(rawShotDamage);
   const ringEnabled = rules.ring?.enabled === true;
-  const version = ringEnabled
-    ? rules.gameMode === "fixed-teams"
-      ? FIXED_TEAM_RING_DECISION_PROMPT_VERSION
-      : RING_DECISION_PROMPT_VERSION
-    : shotDamage !== null
+  const continuePastTarget = rules.damage.continuePastTarget === true;
+  const version = continuePastTarget
+    ? ringEnabled
       ? rules.gameMode === "fixed-teams"
-        ? FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
-        : SHOT_DAMAGE_DECISION_PROMPT_VERSION
-      : postMove
+        ? FIXED_TEAM_THROUGH_AIM_RING_DECISION_PROMPT_VERSION
+        : THROUGH_AIM_RING_DECISION_PROMPT_VERSION
+      : shotDamage !== null
         ? rules.gameMode === "fixed-teams"
-          ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
-          : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
-        : rules.gameMode === "fixed-teams"
-          ? FIXED_TEAM_DECISION_PROMPT_VERSION
-          : DECISION_PROMPT_VERSION;
+          ? FIXED_TEAM_THROUGH_AIM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
+          : THROUGH_AIM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
+        : postMove
+          ? rules.gameMode === "fixed-teams"
+            ? FIXED_TEAM_THROUGH_AIM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+            : THROUGH_AIM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+          : rules.gameMode === "fixed-teams"
+            ? FIXED_TEAM_THROUGH_AIM_DECISION_PROMPT_VERSION
+            : THROUGH_AIM_DECISION_PROMPT_VERSION
+    : ringEnabled
+      ? rules.gameMode === "fixed-teams"
+        ? FIXED_TEAM_RING_DECISION_PROMPT_VERSION
+        : RING_DECISION_PROMPT_VERSION
+      : shotDamage !== null
+        ? rules.gameMode === "fixed-teams"
+          ? FIXED_TEAM_SHOT_DAMAGE_DECISION_PROMPT_VERSION
+          : SHOT_DAMAGE_DECISION_PROMPT_VERSION
+        : postMove
+          ? rules.gameMode === "fixed-teams"
+            ? FIXED_TEAM_POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+            : POST_MOVE_SHOT_DECISION_PROMPT_VERSION
+          : rules.gameMode === "fixed-teams"
+            ? FIXED_TEAM_DECISION_PROMPT_VERSION
+            : DECISION_PROMPT_VERSION;
   return Object.freeze({
     version,
     postMove,
+    continuePastTarget,
     shotDamage,
     ringEnabled,
   });
@@ -564,6 +618,7 @@ export function buildDecisionPrompt(input: DecisionPromptInput): string {
 
   const profile = resolveDecisionPromptProfile(rules);
   const postMove = profile.postMove;
+  const continuePastTarget = profile.continuePastTarget;
   const shotDamage = profile.shotDamage;
   const ringEnabled = profile.ringEnabled;
   const promptVersion = profile.version;
@@ -573,7 +628,7 @@ export function buildDecisionPrompt(input: DecisionPromptInput): string {
   const lines: string[] = [
     `PROMPT_VERSION: ${promptVersion}`,
     "",
-    ...renderRules(rules, postMove, shotDamage, ringLines),
+    ...renderRules(rules, postMove, continuePastTarget, shotDamage, ringLines),
     "",
     ...renderSelf(observation, rules),
     "",

@@ -451,6 +451,9 @@ function rulesetInputFromNormalized(baseRules: Ruleset): RulesetInput {
       ...(baseRules.damage.grazeDamageBps === undefined
         ? {}
         : { grazeDamageBps: baseRules.damage.grazeDamageBps }),
+      ...(baseRules.damage.continuePastTarget === true
+        ? { continuePastTarget: true as const }
+        : {}),
     },
     movement: baseRules.movement,
     illegal: baseRules.illegal,

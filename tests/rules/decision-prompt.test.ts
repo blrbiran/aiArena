@@ -557,6 +557,7 @@ test("prompt versions advance for the instruction revision and post-move prompt 
       boardSize: 9,
       map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
       maxRounds: 20,
+      damage: { continuePastTarget: false },
     }),
     feedback: null,
   });
@@ -706,21 +707,35 @@ test("prompt conditionally documents shield and ultimate rules, strict shapes, s
 });
 
 test("default new-match prompt stays concise while grouping decision-critical rules", () => {
+  const oldRules = normalizeNewMatchRuleset({
+    damage: { continuePastTarget: false },
+  });
+  const oldState = createInitialState(42, 4, oldRules);
+  const oldPrompt = buildDecisionContext({ state: oldState, actorId: "p1" }).prompt;
+  const oldBytes = new TextEncoder().encode(oldPrompt).length;
+  assert.ok(
+    oldBytes <= 8300,
+    `old /6 default prompt must stay concise (seed42, 4 seats, round1, ring on), got ${oldBytes} bytes`,
+  );
+
   const rules = normalizeNewMatchRuleset();
   const state = createInitialState(42, 4, rules);
   const prompt = buildDecisionContext({ state, actorId: "p1" }).prompt;
   const bytes = new TextEncoder().encode(prompt).length;
   assert.ok(
-    bytes <= 8300,
-    `default new-match prompt must stay concise (seed42, 4 seats, round1, ring on), got ${bytes} bytes`,
+    bytes <= 9800,
+    `through-aim default prompt must stay bounded (seed42, 4 seats, round1, ring on), got ${bytes} bytes`,
   );
+  assert.match(prompt, /PROMPT_VERSION: ai-arena-decision-prompt\/post-move-shots\/ring\/7\n/);
+  assert.match(prompt, /continuePastTarget=true/);
+  assert.match(prompt, /\[0,tExit\]/);
   assert.match(prompt, /ROUND: 0/);
   assert.match(prompt, /synchronous snapshot/);
   assert.match(prompt, /reverse chronological elimination|elimination layer/i);
   assert.match(prompt, /unoccupied at round start/i);
   assert.match(prompt, /1 ammo\+fireCost|consumes 1 ammo/i);
   assert.match(prompt, /corner tie group/i);
-  assert.match(prompt, /stopFraction=1\/4/);
+  assert.match(prompt, /stopFraction=5\/4/);
   assert.match(
     prompt,
     /Supported action types in this version: "move", "fire", "reload", "wait"\./,
