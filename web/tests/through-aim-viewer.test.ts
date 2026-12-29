@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { createInitialState } from "../../src/board.ts";
 import { hashCanonicalState } from "../../src/canonical-json.ts";
+import { traceExtendedShotRay } from "../../src/geometry.ts";
 import { normalizeNewMatchRuleset, normalizeRuleset } from "../../src/rules.ts";
 import { rankFinal } from "../../src/simulate.ts";
 import type { Coord, GameEvent, Ruleset, State } from "../../src/types.ts";
@@ -234,4 +235,48 @@ test("round-detail cards keep the submitted aim target while reporting the actua
   const details = deriveRoundDetails(decisions as never, events, "en");
   assert.equal(details[0].actionLabel, "Fire at (2, 2)");
   assert.match(details[0].result, /Blocked at \(3, 3\)/);
+});
+
+test("continuation stopFraction is bounded by core exact tExit, while exact boundary touch is accepted", () => {
+  const rules = newRules();
+  const exit = traceExtendedShotRay(
+    { row: 0, col: 0 },
+    { row: 2, col: 2 },
+    5,
+    rules.damage.range,
+  ).exitFraction;
+  assert.deepEqual(exit, { numerator: 9, denominator: 4 });
+
+  // Exact tExit boundary is accepted.
+  const boundaryDoc = buildShotFixture(rules, exit);
+  assert.doesNotThrow(() => parseViewerExportText(JSON.stringify(boundaryDoc)));
+
+  // Reduced 100/1 exceeds tExit 9/4 and must be rejected.
+  assert.ok(100 * exit.denominator > exit.numerator * 1);
+  const excessive = buildShotFixture(rules, { numerator: 100, denominator: 1 });
+  assert.throws(
+    () => parseViewerExportText(JSON.stringify(excessive)),
+    (error: unknown) =>
+      error instanceof ViewerImportError &&
+      error.code === "invalid_event" &&
+      /rounds\[0\]\.events\[0\]\.stopFraction/.test(error.path),
+  );
+
+  // Zero-vector shots are rejected in both continuation and old modes.
+  for (const modeRules of [rules, oldRules()]) {
+    const zeroDoc = buildShotFixture(modeRules, { numerator: 1, denominator: 1 });
+    const rounds = zeroDoc.rounds as Array<{
+      events: Array<Record<string, unknown>>;
+    }>;
+    const shot = rounds[0].events[0];
+    shot.from = { row: 0, col: 0 };
+    shot.target = { row: 0, col: 0 };
+    assert.throws(
+      () => parseViewerExportText(JSON.stringify(zeroDoc)),
+      (error: unknown) =>
+        error instanceof ViewerImportError &&
+        error.code === "invalid_event" &&
+        /rounds\[0\]\.events\[0\]/.test(error.path),
+    );
+  }
 });

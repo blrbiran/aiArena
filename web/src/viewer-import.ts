@@ -1,5 +1,6 @@
 import type { Action, Coord, GameEvent, Grid, PlayerState, Ruleset, RulesetInput, State } from "../../src/types.ts";
 import { rankFixedTeams } from "../../src/engine.ts";
+import { traceExtendedShotRay } from "../../src/geometry.ts";
 import { normalizeRuleset } from "../../src/rules.ts";
 import { rankFinal } from "../../src/simulate.ts";
 import { buildReplay, type ReplayDecision, type ReplayModel, type ReplaySource } from "./arena-frame.ts";
@@ -443,7 +444,14 @@ function fractionGcd(a: number, b: number): number {
 function validateStopFraction(
   value: unknown,
   path: string,
-  continuePastTarget: boolean,
+  options: {
+    readonly continuePastTarget: boolean;
+    readonly boardSize: number;
+    readonly shotRange: number;
+    readonly from: Coord;
+    readonly target: Coord;
+    readonly eventPath: string;
+  },
 ): { readonly numerator: number; readonly denominator: number } {
   const record = expectRecord(value, "invalid_event", path);
   expectExactKeys(record, ["numerator", "denominator"], [], "invalid_event", path);
@@ -452,7 +460,35 @@ function validateStopFraction(
   if (fractionGcd(numerator, denominator) !== 1) {
     reject("invalid_event", path);
   }
-  if (!continuePastTarget && numerator > denominator) {
+  if (
+    options.from.row === options.target.row &&
+    options.from.col === options.target.col
+  ) {
+    reject("invalid_event", options.eventPath);
+  }
+  if (!options.continuePastTarget) {
+    if (numerator > denominator) {
+      reject("invalid_event", path);
+    }
+    return { numerator, denominator };
+  }
+  let exitFraction: { readonly numerator: number; readonly denominator: number };
+  try {
+    exitFraction = traceExtendedShotRay(
+      options.from,
+      options.target,
+      options.boardSize,
+      options.shotRange,
+    ).exitFraction;
+  } catch {
+    reject("invalid_event", options.eventPath);
+  }
+  // Core exact extended DDA authority: continuation stopFraction may not
+  // exceed the inclusive valid board/range exit tExit.
+  if (
+    numerator * exitFraction.denominator >
+    exitFraction.numerator * denominator
+  ) {
     reject("invalid_event", path);
   }
   return { numerator, denominator };
@@ -479,6 +515,7 @@ function validateEvent(
   distinguishGrazes: boolean,
   ringEnabled: boolean,
   continuePastTarget: boolean,
+  shotRange: number,
   path: string,
 ): GameEvent {
   const record = expectRecord(value, "invalid_event", path);
@@ -545,8 +582,8 @@ function validateEvent(
       ["hitPlayerId", "hitQuality"],
     );
     requireKnownActor("actorId");
-    requireCoordField("from");
-    requireCoordField("target");
+    const shotFrom = requireCoordField("from");
+    const shotTarget = requireCoordField("target");
     requireIntField("distance");
     if (record.impactDistance !== null) {
       requireIntField("impactDistance");
@@ -561,7 +598,14 @@ function validateEvent(
     validateStopFraction(
       record.stopFraction,
       `${path}.stopFraction`,
-      continuePastTarget,
+      {
+        continuePastTarget,
+        boardSize,
+        shotRange,
+        from: shotFrom,
+        target: shotTarget,
+        eventPath: path,
+      },
     );
     const outcome = expectString(record.outcome, "invalid_event", `${path}.outcome`);
     if (outcome !== "hit" && outcome !== "miss" && outcome !== "blocked") {
@@ -1318,6 +1362,7 @@ export function parseViewerExportText(
         distinguishGrazes,
         ringEnabled,
         continuePastTarget,
+        rulesReference.damage.range,
         `${path}.events[${eventIndex}]`,
       ),
     );
