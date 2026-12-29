@@ -23,6 +23,7 @@ export interface ResumableMatchSummary {
   readonly phase: ResumableMatchPhase;
   readonly settledRounds: number;
   readonly maxRounds: number;
+  readonly recoveryAttempts: number;
   readonly requestsReserved: number;
   readonly interruptedResponses: number;
   readonly canPause: boolean;
@@ -124,6 +125,7 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
     phase,
     settledRounds,
     maxRounds,
+    recoveryAttempts,
     requestsReserved,
     interruptedResponses,
     canPause,
@@ -136,6 +138,7 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
     !isResumablePhase(phase) ||
     !isNonNegativeSafeInteger(settledRounds) ||
     !isPositiveSafeInteger(maxRounds) ||
+    !isNonNegativeSafeInteger(recoveryAttempts) ||
     !isNonNegativeSafeInteger(requestsReserved) ||
     !isNonNegativeSafeInteger(interruptedResponses) ||
     typeof canPause !== "boolean" ||
@@ -150,6 +153,7 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
     phase,
     settledRounds,
     maxRounds,
+    recoveryAttempts,
     requestsReserved,
     interruptedResponses,
     canPause,

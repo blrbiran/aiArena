@@ -30,6 +30,7 @@ const MATCH: ResumableMatchSummary = {
   phase: "paused",
   settledRounds: 2,
   maxRounds: 12,
+  recoveryAttempts: 1,
   requestsReserved: 3,
   interruptedResponses: 1,
   canPause: false,
@@ -206,6 +207,9 @@ test("response parsing keeps only whitelist-safe fields and rejects malformed da
     { ...MATCH, phase: "running" },
     { ...MATCH, settledRounds: -1 },
     { ...MATCH, maxRounds: 0 },
+    { ...MATCH, recoveryAttempts: -1 },
+    { ...MATCH, recoveryAttempts: "1" },
+    { ...MATCH, recoveryAttempts: null },
     { ...MATCH, canResume: "yes" },
   ]) {
     assert.throws(() => parseResumableMatch(bad), /invalid match api response/i);
@@ -288,6 +292,22 @@ test("all five phases and error states have bilingual EN/zh-CN labels", () => {
   }
   assert.match(t("en", "resumableInterruptedResponses", { count: 2 }), /Interrupted responses: 2/);
   assert.match(t("zh-CN", "resumableInterruptedResponses", { count: 2 }), /中断回复数：2/);
+  assert.match(t("en", "resumableRecoveryAttempts", { count: 1 }), /Recovery attempts recorded: 1/);
+  assert.match(t("zh-CN", "resumableRecoveryAttempts", { count: 1 }), /已记录恢复尝试次数：1/);
+  const enRecoveryNote = t("en", "resumableRecoveryNote", { maxAttempts: 2 });
+  const zhRecoveryNote = t("zh-CN", "resumableRecoveryNote", { maxAttempts: 2 });
+  assert.match(enRecoveryNote, /single|one attempt/i);
+  assert.match(enRecoveryNote, /max attempts 2/i);
+  assert.match(enRecoveryNote, /HTTP 429 or 503/i);
+  assert.match(enRecoveryNote, /at most once|retry once/i);
+  assert.match(enRecoveryNote, /budget/i);
+  assert.match(enRecoveryNote, /interrupted|unknown sends/i);
+  assert.match(zhRecoveryNote, /只尝试一次/);
+  assert.match(zhRecoveryNote, /每席最多 2 次尝试/);
+  assert.match(zhRecoveryNote, /HTTP 429 或 503/);
+  assert.match(zhRecoveryNote, /最多重试一次/);
+  assert.match(zhRecoveryNote, /请求预算/);
+  assert.match(zhRecoveryNote, /中断或状态未知/);
   assert.match(t("en", "resumableRounds", { settled: 3, total: 12 }), /3 \/ 12/);
   assert.match(t("zh-CN", "resumableRounds", { settled: 3, total: 12 }), /3 \/ 12/);
 
@@ -373,6 +393,8 @@ test("panel has no browser-supplied config/path inputs and never POSTs on initia
   assert.match(panelSource, /pauseResumableMatch\(match\.id, fetcher\)/);
   assert.match(panelSource, /startResumableMatch\(selectedTemplateId, fetcher\)/);
   assert.match(panelSource, /resumableMatchExportHref\(match\.id\)/);
+  assert.match(panelSource, /resumableRecoveryAttempts/);
+  assert.match(panelSource, /resumableRecoveryNote/);
 
   const firstEffect = panelSource.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[fetcher\]\);/)?.[0] ?? "";
   assert.ok(firstEffect.includes("listResumableMatches(fetcher)"));

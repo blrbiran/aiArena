@@ -173,8 +173,14 @@ Expected: `run ok: wrote ... (3 round(s), ranking p2,p1, ... byte(s))` and
 `--out` path is exclusive-create and refuses pre-existing files (exit 1). Run
 bounds: `--seed` unsigned 32-bit, `--max-rounds` `1..1000`, `--timeout-ms`
 `1..600000` (default `600000`), plus the openai-only `--max-attempts`,
-`--max-response-bytes` and `--max-requests` bounds above. Invalid player configs
-exit 1 without writing output; unknown/unsupported drivers exit 2. To run a
+`--max-response-bytes` and `--max-requests` bounds above. For durable
+`--checkpoint --driver openai`, `--max-attempts` defaults to `1` (single
+attempt) and accepts only `1` or `2`; `2` explicitly enables at most one
+automatic recovery retry after an explicit HTTP 429 or 503 only (each attempt
+counts toward `--max-requests`; pause, deadline, backoff and budget limits still
+apply). Non-checkpoint legacy behavior is unchanged. `status` prints safe
+aggregate `recovery attempts` and `interrupted responses` counts. Invalid player
+configs exit 1 without writing output; unknown/unsupported drivers exit 2. To run a
 fixed-team fixture, export or prepare a config with `teamMode: "fixed"` and
 assign every player to a team. Use at least two distinct labels; there can be
 as many teams as players, including one player per team. Labels are
@@ -302,8 +308,9 @@ converted to an empty list.
 The local API is loopback-only and intentionally narrow:
 
 - `GET /api/matches` and `GET /api/matches/<id>` return a whitelist projection
-  (match id, optional template id, phase, settled/max rounds, reserved request
-  count, interrupted-response count, and action/export flags). Paths, configs,
+  (match id, optional template id, phase, settled/max rounds, recorded
+  recovery-attempt count, reserved request count, interrupted-response count,
+  and action/export flags). Paths, configs,
   provider URLs, environment names, prompts, and raw service errors are never
   returned.
 - `POST /api/matches` with `{"templateId":"<approved-id>"}` starts a
@@ -333,7 +340,10 @@ exactly:
 - `deadlineMs`: positive safe integer
 - `maxResponseBytes`: positive safe integer
 - `maxRequests`: `0` for `script`/`fake`; `1..1024` for `model`/`openai`
-- `maxAttempts` (optional): must be exactly `1` for resumable jobs
+- `maxAttempts` (optional): `1` (default, single attempt) or `2` for
+  `model`/`openai` templates only (enables at most one automatic recovery retry
+  after an explicit HTTP 429 or 503; every attempt counts toward `--max-requests`;
+  `script`/`fake` templates must remain `1`)
 
 The fixed preview loads no template or model configuration by default and makes
 no provider calls in tests; real model templates must be operator-prepared

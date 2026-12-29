@@ -53,13 +53,25 @@ import type {
 } from "./types.ts";
 
 export {
+  CONFIGURED_ATTEMPT_OUTCOMES,
+  ConfiguredReserveAdmissionClosedError,
   ConfiguredResumeHookError,
+  DURABLE_MAX_ATTEMPTS_DEFAULT,
+  DURABLE_MAX_ATTEMPTS_MAX,
+  isConfiguredReserveAdmissionClosed,
   isConfiguredResumeHookError,
+  RECOVERY_DEFAULT_BACKOFF_MS,
+  RECOVERY_MAX_WAIT_MS,
+  RECOVERY_RETRYABLE_HTTP_STATUSES,
+  RESERVE_ADMISSION_CLOSED_CODE,
   wrapResumeHookError,
 } from "./resume-hooks.ts";
 export type {
+  ConfiguredAttemptOutcome,
+  ConfiguredAttemptReceipt,
   ConfiguredMatchResume,
   ConfiguredRequestLedger,
+  ReserveAdmissionClosedReason,
 } from "./resume-hooks.ts";
 
 export const SIGNED_TIMEOUT_MS = 600_000;

@@ -41,6 +41,13 @@ import {
   MIN_MAX_RESPONSE_BYTES_BOUND,
 } from "./openai-cli.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
+import {
+  CONFIGURED_ATTEMPT_OUTCOMES,
+  DURABLE_MAX_ATTEMPTS_DEFAULT,
+  DURABLE_MAX_ATTEMPTS_MAX,
+  type ConfiguredAttemptReceipt,
+  type ConfiguredAttemptOutcome,
+} from "./resume-hooks.ts";
 import { normalizeRuleset } from "./rules.ts";
 import type { Action, Ruleset, RulesetInput, State } from "./types.ts";
 
@@ -125,6 +132,10 @@ export interface StoredMatchManifest {
 export interface StoredReservation {
   readonly round: number;
   readonly actorId: string;
+  /** Omitted only for legacy single-attempt `{round,actorId}` records. */
+  readonly attempt?: number;
+  /** Optional normalized confirmation receipt (recovery records only). */
+  readonly receipt?: ConfiguredAttemptReceipt;
 }
 
 export interface StoredBudget {
@@ -167,7 +178,7 @@ export interface CreateMatchCheckpointInit {
   readonly seed: number;
   readonly driverKind: MatchDriverKind;
   readonly deadlineMs: number;
-  readonly maxAttempts: number;
+  readonly maxAttempts?: number;
   readonly maxResponseBytes: number;
   readonly maxRequests: number;
   readonly now?: () => Date;
@@ -588,8 +599,23 @@ function validateManifest(value: unknown, expectedId: string): StoredMatchManife
   if (!isSafeInteger(value.deadlineMs, MIN_DEADLINE_MS, MAX_DEADLINE_MS)) {
     throw matchError("corrupted_record", "manifest deadlineMs is invalid", "manifest.deadlineMs");
   }
-  if (value.maxAttempts !== 1) {
-    throw matchError("corrupted_record", "resumable manifest maxAttempts must be 1", "manifest.maxAttempts");
+  if (value.driverKind === "openai") {
+    if (
+      value.maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT &&
+      value.maxAttempts !== DURABLE_MAX_ATTEMPTS_MAX
+    ) {
+      throw matchError(
+        "corrupted_record",
+        "durable openai manifest maxAttempts must be 1 or 2",
+        "manifest.maxAttempts",
+      );
+    }
+  } else if (value.maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT) {
+    throw matchError(
+      "corrupted_record",
+      "fake manifest maxAttempts must be 1",
+      "manifest.maxAttempts",
+    );
   }
   if (
     !isSafeInteger(
@@ -757,17 +783,93 @@ function validateDecisionRecord(
   });
 }
 
+function validateConfiguredAttemptReceipt(value: unknown): ConfiguredAttemptReceipt {
+  if (!isPlainObject(value)) {
+    throw matchError("corrupted_record", "stored attempt receipt is invalid", "snapshot.budget");
+  }
+  const hasStatus = Object.prototype.hasOwnProperty.call(value, "status");
+  const expectedKeys = hasStatus
+    ? ["outcome", "elapsedMs", "status"]
+    : ["outcome", "elapsedMs"];
+  if (!exactKeys(value, expectedKeys)) {
+    throw matchError("corrupted_record", "stored attempt receipt has unexpected or missing keys", "snapshot.budget");
+  }
+  if (
+    typeof value.outcome !== "string" ||
+    !(CONFIGURED_ATTEMPT_OUTCOMES as readonly string[]).includes(value.outcome)
+  ) {
+    throw matchError("corrupted_record", "stored attempt receipt outcome is invalid", "snapshot.budget");
+  }
+  if (!isSafeInteger(value.elapsedMs, 0)) {
+    throw matchError("corrupted_record", "stored attempt receipt elapsedMs is invalid", "snapshot.budget");
+  }
+  if (hasStatus && !isSafeInteger(value.status, 100, 599)) {
+    throw matchError("corrupted_record", "stored attempt receipt status is invalid", "snapshot.budget");
+  }
+  return Object.freeze({
+    outcome: value.outcome as ConfiguredAttemptOutcome,
+    ...(hasStatus ? { status: value.status as number } : {}),
+    elapsedMs: value.elapsedMs,
+  });
+}
+
 function validateReservation(
   value: unknown,
   allowedActorIds: ReadonlySet<string>,
 ): StoredReservation {
-  if (!isPlainObject(value) || !exactKeys(value, ["round", "actorId"])) {
+  if (!isPlainObject(value)) {
     throw matchError("corrupted_record", "stored reservation is invalid", "snapshot.budget");
   }
-  if (!isSafeInteger(value.round, 1, 1000) || typeof value.actorId !== "string" || !allowedActorIds.has(value.actorId)) {
+  const legacy = exactKeys(value, ["round", "actorId"]);
+  const modernWithoutReceipt = exactKeys(value, ["round", "actorId", "attempt"]);
+  const modernWithReceipt = exactKeys(value, [
+    "round",
+    "actorId",
+    "attempt",
+    "receipt",
+  ]);
+  if (!legacy && !modernWithoutReceipt && !modernWithReceipt) {
+    throw matchError("corrupted_record", "stored reservation is invalid", "snapshot.budget");
+  }
+  if (
+    !isSafeInteger(value.round, 1, 1000) ||
+    typeof value.actorId !== "string" ||
+    !allowedActorIds.has(value.actorId)
+  ) {
     throw matchError("corrupted_record", "stored reservation values are invalid", "snapshot.budget");
   }
-  return Object.freeze({ round: value.round, actorId: value.actorId });
+  const round = value.round;
+  const actorId = value.actorId;
+  if (legacy) {
+    return Object.freeze({ round, actorId });
+  }
+  if (!isSafeInteger(value.attempt, 1, DURABLE_MAX_ATTEMPTS_MAX)) {
+    throw matchError("corrupted_record", "stored reservation attempt is invalid", "snapshot.budget");
+  }
+  const attempt = value.attempt;
+  if (modernWithReceipt) {
+    return Object.freeze({
+      round,
+      actorId,
+      attempt,
+      receipt: validateConfiguredAttemptReceipt(value.receipt),
+    });
+  }
+  return Object.freeze({ round, actorId, attempt });
+}
+
+function reservationAttempt(reservation: StoredReservation): number {
+  return reservation.attempt ?? DURABLE_MAX_ATTEMPTS_DEFAULT;
+}
+
+function hasConfirmedRetryReceipt(
+  receipt: ConfiguredAttemptReceipt | undefined,
+): boolean {
+  return (
+    receipt !== undefined &&
+    receipt.outcome === "http_error" &&
+    (receipt.status === 429 || receipt.status === 503)
+  );
 }
 
 function validateResult(
@@ -957,7 +1059,21 @@ function validateSnapshot(
     if (reservation.round > manifest.rules.maxRounds) {
       throw matchError("corrupted_record", "reservation round exceeds maxRounds", "snapshot.budget.reservations");
     }
-    const key = `${reservation.round}:${reservation.actorId}`;
+    const attempt = reservationAttempt(reservation);
+    if (attempt > manifest.maxAttempts) {
+      throw matchError("corrupted_record", "reservation attempt exceeds manifest maxAttempts", "snapshot.budget.reservations");
+    }
+    if (
+      manifest.maxAttempts === DURABLE_MAX_ATTEMPTS_DEFAULT &&
+      reservation.receipt !== undefined
+    ) {
+      throw matchError(
+        "corrupted_record",
+        "single-attempt reservation cannot carry a recovery receipt",
+        "snapshot.budget.reservations",
+      );
+    }
+    const key = `${reservation.round}:${reservation.actorId}:${attempt}`;
     if (reservationKeys.has(key)) {
       throw matchError("corrupted_record", "duplicate reservation", "snapshot.budget.reservations");
     }
@@ -969,6 +1085,24 @@ function validateSnapshot(
       throw matchError("corrupted_record", "committed reservation lacks a saved decision", "snapshot.budget.reservations");
     }
     reservations.push(reservation);
+  }
+  for (const reservation of reservations) {
+    const attempt = reservationAttempt(reservation);
+    if (attempt === 2) {
+      const first = reservations.find(
+        (entry) =>
+          entry.round === reservation.round &&
+          entry.actorId === reservation.actorId &&
+          reservationAttempt(entry) === 1,
+      );
+      if (first === undefined || !hasConfirmedRetryReceipt(first.receipt)) {
+        throw matchError(
+          "corrupted_record",
+          "attempt 2 requires a confirmed 429/503 first-attempt receipt",
+          "snapshot.budget.reservations",
+        );
+      }
+    }
   }
   if (
     !isSafeInteger(value.budget.requestsReserved, 0, manifest.maxRequests) ||
@@ -983,10 +1117,22 @@ function validateSnapshot(
   const interruptedKeys = new Set<string>();
   for (const item of value.interruptedReservations) {
     const reservation = validateReservation(item, allowedActorIds);
-    const key = `${reservation.round}:${reservation.actorId}`;
+    if (reservation.receipt !== undefined) {
+      throw matchError("corrupted_record", "interrupted reservation cannot carry a receipt", "snapshot.interruptedReservations");
+    }
+    const attempt = reservationAttempt(reservation);
+    const key = `${reservation.round}:${reservation.actorId}:${attempt}`;
+    const matching = reservations.find(
+      (entry) =>
+        entry.round === reservation.round &&
+        entry.actorId === reservation.actorId &&
+        reservationAttempt(entry) === attempt &&
+        (entry.attempt === undefined) === (reservation.attempt === undefined),
+    );
     if (
       interruptedKeys.has(key) ||
-      !reservationKeys.has(key) ||
+      matching === undefined ||
+      matching.receipt !== undefined ||
       decisionsByRound[String(reservation.round)]?.[reservation.actorId] === undefined
     ) {
       throw matchError("corrupted_record", "interrupted reservation is inconsistent", "snapshot.interruptedReservations");
@@ -1155,10 +1301,15 @@ function buildInitialSnapshot(manifest: StoredMatchManifest): StoredMatchSnapsho
 function validateInit(options: CreateMatchCheckpointInit): {
   config: PlayerConfig;
   rules: Ruleset;
+  maxAttempts: number;
 } {
   if (!isPlainObject(options)) {
     throw matchError("invalid_state", "match creation options must be an object", "options");
   }
+  const maxAttempts =
+    options.maxAttempts === undefined
+      ? DURABLE_MAX_ATTEMPTS_DEFAULT
+      : options.maxAttempts;
   const configResult = normalize(options.config);
   if (!configResult.ok) {
     throw matchError("invalid_state", "match config is invalid", "options.config");
@@ -1184,8 +1335,23 @@ function validateInit(options: CreateMatchCheckpointInit): {
   if (!isSafeInteger(options.deadlineMs, MIN_DEADLINE_MS, MAX_DEADLINE_MS)) {
     throw matchError("invalid_state", "match deadlineMs is invalid", "options.deadlineMs");
   }
-  if (options.maxAttempts !== 1) {
-    throw matchError("invalid_state", "resumable matches support maxAttempts 1 only", "options.maxAttempts");
+  if (options.driverKind === "openai") {
+    if (
+      maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT &&
+      maxAttempts !== DURABLE_MAX_ATTEMPTS_MAX
+    ) {
+      throw matchError(
+        "invalid_state",
+        "durable openai matches support maxAttempts 1 or 2 only",
+        "options.maxAttempts",
+      );
+    }
+  } else if (maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT) {
+    throw matchError(
+      "invalid_state",
+      "fake matches support maxAttempts 1 only",
+      "options.maxAttempts",
+    );
   }
   if (
     !isSafeInteger(
@@ -1206,7 +1372,7 @@ function validateInit(options: CreateMatchCheckpointInit): {
   if (options.now !== undefined && typeof options.now !== "function") {
     throw matchError("invalid_state", "match now must be a function", "options.now");
   }
-  return { config: configResult.config, rules: normalizedRules };
+  return { config: configResult.config, rules: normalizedRules, maxAttempts };
 }
 
 export function createMatchCheckpoint(
@@ -1249,7 +1415,7 @@ export function createMatchCheckpoint(
         rules: validated.rules,
         driverKind: options.driverKind,
         deadlineMs: options.deadlineMs,
-        maxAttempts: options.maxAttempts,
+        maxAttempts: validated.maxAttempts,
         maxResponseBytes: options.maxResponseBytes,
         maxRequests: options.maxRequests,
       });

@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 
+import { DURABLE_MAX_ATTEMPTS_MAX } from "../../src/resume-hooks.ts";
 import { t, type Language, type MessageKey } from "./i18n.ts";
 import {
   ResumableMatchesClientError,
@@ -189,6 +190,9 @@ export function ResumableMatchesPanel({
         </button>
       </div>
       <p className="resumable-matches-hint">{tr("resumableHint")}</p>
+      <p className="resumable-recovery-note">
+        {tr("resumableRecoveryNote", { maxAttempts: DURABLE_MAX_ATTEMPTS_MAX })}
+      </p>
 
       {errorKey === null ? null : (
         <p className="error-banner" role="alert">
@@ -265,13 +269,18 @@ export function ResumableMatchesPanel({
                     })}</dt>
                   </div>
                   <div>
-                    <dt>{tr("resumableRequestsReserved", {
-                      count: match.requestsReserved,
+                    <dt>{tr("resumableRecoveryAttempts", {
+                      count: match.recoveryAttempts,
                     })}</dt>
                   </div>
                   <div>
                     <dt>{tr("resumableInterruptedResponses", {
                       count: match.interruptedResponses,
+                    })}</dt>
+                  </div>
+                  <div>
+                    <dt>{tr("resumableRequestsReserved", {
+                      count: match.requestsReserved,
                     })}</dt>
                   </div>
                 </dl>

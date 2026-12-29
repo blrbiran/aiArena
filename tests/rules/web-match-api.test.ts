@@ -132,6 +132,7 @@ class FakeMatchService implements WebMatchJobsService {
       phase: "paused",
       settledRounds: 1,
       maxRounds: 8,
+      recoveryAttempts: 0,
       requestsReserved: 1,
       interruptedResponses: 0,
       canPause: false,
@@ -174,6 +175,7 @@ class FakeMatchService implements WebMatchJobsService {
       phase: "in_progress",
       settledRounds: 0,
       maxRounds: 12,
+      recoveryAttempts: 0,
       requestsReserved: 0,
       interruptedResponses: 0,
       canPause: true,
@@ -300,6 +302,7 @@ test("lists CLI-created jobs from the shared store without auto-resuming or leak
       phase: "paused",
       settledRounds: 3,
       maxRounds: 12,
+      recoveryAttempts: 1,
       requestsReserved: 4,
       interruptedResponses: 1,
       canPause: false,
@@ -339,6 +342,7 @@ test("lists CLI-created jobs from the shared store without auto-resuming or leak
     );
     assert.equal(matches[0].phase, "paused");
     assert.equal(matches[0].settledRounds, 3);
+    assert.equal(matches[0].recoveryAttempts, 1);
     assert.equal(matches[0].interruptedResponses, 1);
     const text = list.body.toString("utf8");
     assert.ok(!text.includes("SERVER_ONLY_TEMPLATE_SECRET"));
@@ -362,6 +366,7 @@ test("lists CLI-created jobs from the shared store without auto-resuming or leak
       phase: "paused",
       settledRounds: 3,
       maxRounds: 12,
+      recoveryAttempts: 1,
       requestsReserved: 4,
       interruptedResponses: 1,
       canPause: false,
@@ -873,5 +878,21 @@ test("rejects invalid server-side template configuration and unavailable match s
   assert.equal(
     (jsonBody(list).error as Record<string, unknown>).code,
     "match_service_unavailable",
+  );
+});
+
+test("rejects invalid recovery attempt counts from the match service", async (t) => {
+  const { server } = await createFixture(t, (fake) => {
+    fake.addJob({
+      id: "bad-recovery-count",
+      phase: "paused",
+      recoveryAttempts: -1 as unknown as number,
+    });
+  });
+  const response = await rawRequest(server.port, "/api/matches");
+  assert.equal(response.status, 500);
+  assert.equal(
+    (jsonBody(response).error as Record<string, unknown>).code,
+    "match_service_invalid",
   );
 });

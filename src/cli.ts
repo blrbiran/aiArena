@@ -40,6 +40,10 @@ import {
   type MatchJobView,
 } from "./match-jobs.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
+import {
+  DURABLE_MAX_ATTEMPTS_DEFAULT,
+  DURABLE_MAX_ATTEMPTS_MAX,
+} from "./resume-hooks.ts";
 import { ReplayError, replayGameLog } from "./replay.ts";
 import {
   GRAZE_DAMAGE_BPS_FULL,
@@ -71,8 +75,9 @@ const USAGE = `Usage:
 Resumable configured matches (checkpoint/resume/status):
   --checkpoint   create and run a durable match job in the private store; SIGINT/SIGTERM request a round-boundary pause; SIGKILL/crash leaves durable partial decisions, reservations and committed prefix for resume
   --store-dir    isolated private match store directory (only with --checkpoint/resume/status; default ~/.aiArena/matches or AI_ARENA_MATCH_STORE)
+  --max-attempts with --checkpoint --driver openai: ${DURABLE_MAX_ATTEMPTS_DEFAULT} (default, single attempt) or ${DURABLE_MAX_ATTEMPTS_MAX} (explicitly enable at most one automatic recovery retry after an explicit HTTP 429 or 503 only; each attempt counts toward --max-requests; no retry on timeout, other HTTP, malformed response, pause or budget exhaustion)
   resume         continue the same match from its private snapshot (restores config/rules/budget, never resets budgets, completed matches never call a runner)
-  status         read-only safe progress summary (no paths, config, credentials or prompts)
+  status         read-only safe progress summary (no paths, config, credentials or prompts; includes recovery attempts and interrupted responses)
 
 Shot-damage options (new matches only; omitted = current behavior; inactive values are not materialized):
   --distance-falloff on|off       distance damage table (on, default) or flat damage (off)
@@ -85,7 +90,7 @@ Bounds:
   --players      integer 2..4
   --max-rounds   integer 1..${MAX_ROUNDS_CAP}
   --timeout-ms   caller-controlled per-round deadline in ms, integer 1..${SIGNED_TIMEOUT_MS} (default ${SIGNED_TIMEOUT_MS})
-  --max-attempts bounded attempts per openai decision, integer 1..${MAX_ATTEMPTS_BOUND} (default ${DEFAULT_MAX_ATTEMPTS}; openai only)
+  --max-attempts openai attempts per decision: non-checkpoint integer 1..${MAX_ATTEMPTS_BOUND} (default ${DEFAULT_MAX_ATTEMPTS}); --checkpoint defaults to ${DURABLE_MAX_ATTEMPTS_DEFAULT} and supports ${DURABLE_MAX_ATTEMPTS_DEFAULT} or ${DURABLE_MAX_ATTEMPTS_MAX} (${DURABLE_MAX_ATTEMPTS_MAX} enables one automatic recovery retry for HTTP 429/503 only)
   --max-response-bytes bounded response size for openai, integer ${MIN_MAX_RESPONSE_BYTES_BOUND}..${MAX_MAX_RESPONSE_BYTES_BOUND} (default ${DEFAULT_MAX_RESPONSE_BYTES}; openai only)
   --max-requests per-match total request cap for openai, integer 1..${MAX_REQUESTS_BOUND} (default ${DEFAULT_MAX_REQUESTS}; openai only)
   --out          must not already exist; existing files are never overwritten
@@ -474,15 +479,21 @@ function parseRunArgs(args: readonly string[]): RunArgs {
   const maxAttempts = values.has("--max-attempts")
     ? parseStrictInteger(values.get("--max-attempts")!, "--max-attempts")
     : checkpoint
-      ? 1
+      ? DURABLE_MAX_ATTEMPTS_DEFAULT
       : DEFAULT_MAX_ATTEMPTS;
   if (maxAttempts < 1 || maxAttempts > MAX_ATTEMPTS_BOUND) {
     throw new UsageError(
       `--max-attempts must be between 1 and ${MAX_ATTEMPTS_BOUND}, got ${maxAttempts}`,
     );
   }
-  if (checkpoint && maxAttempts !== 1) {
-    throw new UsageError("--checkpoint supports --max-attempts 1 only");
+  if (
+    checkpoint &&
+    maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT &&
+    maxAttempts !== DURABLE_MAX_ATTEMPTS_MAX
+  ) {
+    throw new UsageError(
+      `--checkpoint supports --max-attempts ${DURABLE_MAX_ATTEMPTS_DEFAULT} or ${DURABLE_MAX_ATTEMPTS_MAX} only`,
+    );
   }
   const maxResponseBytes = values.has("--max-response-bytes")
     ? parseStrictInteger(
@@ -1022,23 +1033,13 @@ async function runResume(
   return 0;
 }
 
-async function runStatus(args: readonly string[]): Promise<number> {
-  const parsed = parseStatusArgs(args);
-  let view: MatchJobView;
-  try {
-    const store = openMatchStore(parsed.storeDir, { create: false });
-    view = getMatchJob(store, parsed.id);
-  } catch (error) {
-    process.stderr.write(
-      `status failed: ${error instanceof Error ? error.message : String(error)}\n`,
-    );
-    return 1;
-  }
+export function formatMatchStatus(view: MatchJobView): readonly string[] {
   const lines = [
     `match id: ${view.id}`,
     `status: ${view.status}`,
     `rounds: ${view.committedRounds}/${view.maxRounds}`,
     `pause requested: ${view.pauseRequested ? "yes" : "no"}`,
+    `recovery attempts: ${view.recoveryAttempts}`,
     `interrupted responses: ${view.interruptedResponses}`,
     `budget requests: ${view.budget.requestsReserved}/${view.budget.maxRequests}`,
     `players: ${view.playerCount}`,
@@ -1051,6 +1052,22 @@ async function runStatus(args: readonly string[]): Promise<number> {
     );
     lines.push(`final state: ${view.finalStateHash ?? ""}`);
   }
+  return lines;
+}
+
+async function runStatus(args: readonly string[]): Promise<number> {
+  const parsed = parseStatusArgs(args);
+  let view: MatchJobView;
+  try {
+    const store = openMatchStore(parsed.storeDir, { create: false });
+    view = getMatchJob(store, parsed.id);
+  } catch (error) {
+    process.stderr.write(
+      `status failed: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 1;
+  }
+  const lines = formatMatchStatus(view);
   process.stdout.write(`${lines.join("\n")}\n`);
   return 0;
 }

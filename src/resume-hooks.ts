@@ -1,5 +1,72 @@
 import type { ModelDecisionRecord } from "./model-round.ts";
 
+export const CONFIGURED_ATTEMPT_OUTCOMES = Object.freeze([
+  "response",
+  "http_error",
+  "network_error",
+  "timeout",
+  "invalid_response",
+  "malformed_reply",
+  "oversized",
+] as const);
+
+export type ConfiguredAttemptOutcome =
+  (typeof CONFIGURED_ATTEMPT_OUTCOMES)[number];
+
+/**
+ * Safe per-attempt receipt persisted after a reserved attempt settles.
+ * `status` is a 3-digit HTTP status only; no raw response/header/prompt data.
+ */
+export interface ConfiguredAttemptReceipt {
+  readonly outcome: ConfiguredAttemptOutcome;
+  readonly status?: number;
+  readonly elapsedMs: number;
+}
+
+export const DURABLE_MAX_ATTEMPTS_DEFAULT = 1;
+export const DURABLE_MAX_ATTEMPTS_MAX = 2;
+export const RECOVERY_RETRYABLE_HTTP_STATUSES: readonly number[] =
+  Object.freeze([429, 503]);
+export const RECOVERY_DEFAULT_BACKOFF_MS = 250;
+export const RECOVERY_MAX_WAIT_MS = 5_000;
+
+/**
+ * Explicit orderly admission-closed signal (currently pause). Distinct from
+ * fatal configured-resume-hook/storage failures so the recovery runner can
+ * suppress a retry without failing the round/job.
+ */
+export const RESERVE_ADMISSION_CLOSED_CODE =
+  "configured_reserve_admission_closed" as const;
+export type ReserveAdmissionClosedReason = "pause";
+
+export class ConfiguredReserveAdmissionClosedError extends Error {
+  readonly code = RESERVE_ADMISSION_CLOSED_CODE;
+  readonly reason: ReserveAdmissionClosedReason;
+
+  constructor(reason: ReserveAdmissionClosedReason = "pause") {
+    super(`request reservation admission closed (${reason})`);
+    this.name = "ConfiguredReserveAdmissionClosedError";
+    this.reason = reason;
+  }
+}
+
+export function isConfiguredReserveAdmissionClosed(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  if (record.code === RESERVE_ADMISSION_CLOSED_CODE) {
+    return true;
+  }
+  if (
+    record.code === "configured_resume_hook_error" &&
+    "cause" in record
+  ) {
+    return isConfiguredReserveAdmissionClosed(record.cause);
+  }
+  return false;
+}
+
 /**
  * Synchronous durable request-budget ledger used by the resumable OpenAI path.
  * Rounds are 1-based display rounds (matching log round numbers).
@@ -12,8 +79,21 @@ export interface ConfiguredRequestLedger {
   /**
    * Synchronously reserve one request before network fetch. Must durably
    * increment requestsReserved by exactly 1 or throw (which fails upward).
+   * `attempt` defaults to 1; recovery-mode ledgers persist `(round, actorId,
+   * attempt)` and count every reservation against the original budget.
    */
-  reserve(round: number, actorId: string): void;
+  reserve(round: number, actorId: string, attempt?: number): void;
+  /**
+   * Synchronously persist a safe receipt for one reserved attempt before
+   * considering recovery retry/backoff. Required only for recovery-enabled
+   * durable runs (maxAttempts=2); failures fail upward.
+   */
+  recordAttempt?(
+    round: number,
+    actorId: string,
+    attempt: number,
+    receipt: ConfiguredAttemptReceipt,
+  ): void;
 }
 
 /**

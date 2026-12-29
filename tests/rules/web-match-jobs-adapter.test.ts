@@ -28,7 +28,9 @@ import { canonicalJson } from "../../src/canonical-json.ts";
 import { replayGameLog } from "../../src/replay.ts";
 import { normalizeNewMatchRuleset } from "../../src/rules.ts";
 import {
+  buildWebMatchTemplateCreateOptions,
   createCanonicalWebMatchJobsService,
+  mapCanonicalJobViewToPublic,
 } from "../../src/web-match-jobs-adapter.ts";
 import {
   WebMatchApiError,
@@ -418,5 +420,108 @@ test("adapter listing skips only incomplete creation dirs while direct get fails
     assert.deepEqual((await service.listJobs()).map((entry) => entry.id), [valid.id]);
   } finally {
     cleanup(root);
+  }
+});
+
+test("adapter exposes recovery fields from canonical job views and defaults missing legacy field to zero", () => {
+  const baseView = {
+    id: "match_aaaaaaaaaaaaaaaaaaaaaaaa",
+    status: "paused",
+    pauseRequested: false,
+    committedRounds: 1,
+    maxRounds: 4,
+    driverKind: "openai",
+    budget: { maxRequests: 10, requestsReserved: 3 },
+    interruptedResponses: 1,
+    recoveryAttempts: 1,
+    privateManifestPath: "/private/manifest.json",
+  } as const;
+  const mapped = mapCanonicalJobViewToPublic(baseView);
+  assert.equal(mapped.recoveryAttempts, 1);
+  assert.equal(mapped.interruptedResponses, 1);
+  assert.equal(mapped.phase, "resumable");
+  assert.equal("privateManifestPath" in mapped, false);
+
+  const legacyView = {
+    id: "match_bbbbbbbbbbbbbbbbbbbbbbbb",
+    status: "completed",
+    pauseRequested: false,
+    committedRounds: 2,
+    maxRounds: 2,
+    driverKind: "fake",
+    budget: { maxRequests: 0, requestsReserved: 0 },
+    interruptedResponses: 0,
+  };
+  const legacy = mapCanonicalJobViewToPublic(legacyView);
+  assert.equal(legacy.recoveryAttempts, 0);
+  assert.equal(legacy.phase, "completed");
+
+  for (const bad of [
+    { ...baseView, recoveryAttempts: -1 },
+    { ...baseView, recoveryAttempts: "1" },
+    { ...baseView, recoveryAttempts: null },
+  ]) {
+    assert.throws(
+      () => mapCanonicalJobViewToPublic(bad),
+      (error: unknown) =>
+        error instanceof WebMatchApiError &&
+        error.code === "match_service_invalid" &&
+        error.status === 500,
+    );
+  }
+});
+
+test("Web template validation accepts model maxAttempts 2 only and keeps fake at 1", () => {
+  const baseTemplate = scriptTemplate();
+  const basePayload = baseTemplate.payload as Record<string, unknown>;
+  const model = {
+    ...baseTemplate,
+    id: "model-recovery",
+    label: "Model recovery",
+    driverKind: "model" as const,
+    payload: {
+      ...basePayload,
+      maxRequests: 7,
+      maxAttempts: 2,
+    },
+  };
+  const options = buildWebMatchTemplateCreateOptions(model);
+  assert.equal(options.driverKind, "openai");
+  assert.equal(options.maxAttempts, 2);
+  assert.equal(options.maxRequests, 7);
+
+  const modelSingle = {
+    ...model,
+    payload: { ...model.payload, maxAttempts: 1 },
+  };
+  assert.equal(
+    buildWebMatchTemplateCreateOptions(modelSingle).maxAttempts,
+    1,
+  );
+  const modelDefault = {
+    ...model,
+    payload: { ...model.payload, maxAttempts: undefined },
+  };
+  assert.equal(
+    buildWebMatchTemplateCreateOptions(modelDefault).maxAttempts,
+    1,
+  );
+
+  for (const badTemplate of [
+    { ...baseTemplate, payload: { ...basePayload, maxAttempts: 2 } },
+    { ...model, payload: { ...model.payload, maxAttempts: 0 } },
+    { ...model, payload: { ...model.payload, maxAttempts: 3 } },
+    { ...model, payload: { ...model.payload, maxAttempts: "2" } },
+  ]) {
+    assert.throws(
+      () =>
+        buildWebMatchTemplateCreateOptions(
+          badTemplate as unknown as WebMatchTemplate,
+        ),
+      (error: unknown) =>
+        error instanceof WebMatchApiError &&
+        error.code === "invalid_template" &&
+        error.status === 500,
+    );
   }
 });

@@ -10,6 +10,10 @@ import type { MatchStore } from "./match-checkpoints.ts";
 import { openMatchStore } from "./match-checkpoints.ts";
 import type { CreateMatchJobOptions } from "./match-jobs.ts";
 import { MAX_REQUESTS_BOUND } from "./openai-cli.ts";
+import {
+  DURABLE_MAX_ATTEMPTS_DEFAULT,
+  DURABLE_MAX_ATTEMPTS_MAX,
+} from "./resume-hooks.ts";
 import { normalize } from "./player-config.ts";
 import { normalizeNewMatchRuleset } from "./rules.ts";
 import type { RulesetInput } from "./types.ts";
@@ -125,7 +129,7 @@ function invalidTemplate(): WebMatchApiError {
   );
 }
 
-function buildCreateOptions(
+export function buildWebMatchTemplateCreateOptions(
   template: WebMatchTemplate,
 ): CreateMatchJobOptions {
   const payload = template.payload;
@@ -164,8 +168,14 @@ function buildCreateOptions(
   if (!isSafePositiveInteger(deadlineMs)) {
     throw invalidTemplate();
   }
-  const maxAttempts = payload.maxAttempts === undefined ? 1 : payload.maxAttempts;
-  if (maxAttempts !== 1) {
+  const maxAttempts =
+    payload.maxAttempts === undefined
+      ? DURABLE_MAX_ATTEMPTS_DEFAULT
+      : payload.maxAttempts;
+  if (
+    maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT &&
+    maxAttempts !== DURABLE_MAX_ATTEMPTS_MAX
+  ) {
     throw invalidTemplate();
   }
   const maxResponseBytes = payload.maxResponseBytes;
@@ -185,6 +195,12 @@ function buildCreateOptions(
     throw invalidTemplate();
   }
   if (
+    driverKind === "fake" &&
+    maxAttempts !== DURABLE_MAX_ATTEMPTS_DEFAULT
+  ) {
+    throw invalidTemplate();
+  }
+  if (
     driverKind === "openai" &&
     (maxRequests < 1 || maxRequests > MAX_REQUESTS_BOUND)
   ) {
@@ -196,7 +212,7 @@ function buildCreateOptions(
     seed,
     driverKind,
     deadlineMs,
-    maxAttempts: 1,
+    maxAttempts,
     maxResponseBytes,
     maxRequests,
   };
@@ -213,6 +229,7 @@ interface CanonicalJobView {
     readonly maxRequests: number;
     readonly requestsReserved: number;
   };
+  readonly recoveryAttempts: number;
   readonly interruptedResponses: number;
 }
 
@@ -232,6 +249,8 @@ function parseCanonicalView(value: unknown): CanonicalJobView {
   const driverKind = value.driverKind;
   const budget = value.budget;
   const interruptedResponses = value.interruptedResponses;
+  const recoveryAttemptsValue =
+    value.recoveryAttempts === undefined ? 0 : value.recoveryAttempts;
   if (
     typeof id !== "string" ||
     (status !== "ready" &&
@@ -247,6 +266,9 @@ function parseCanonicalView(value: unknown): CanonicalJobView {
     !Number.isSafeInteger(maxRounds) ||
     maxRounds < 1 ||
     (driverKind !== "fake" && driverKind !== "openai") ||
+    typeof recoveryAttemptsValue !== "number" ||
+    !Number.isSafeInteger(recoveryAttemptsValue) ||
+    recoveryAttemptsValue < 0 ||
     !isPlainObject(budget) ||
     typeof budget.requestsReserved !== "number" ||
     !Number.isSafeInteger(budget.requestsReserved) ||
@@ -277,6 +299,7 @@ function parseCanonicalView(value: unknown): CanonicalJobView {
           : 0,
       requestsReserved: budget.requestsReserved,
     },
+    recoveryAttempts: recoveryAttemptsValue,
     interruptedResponses,
   };
 }
@@ -295,7 +318,7 @@ function phaseForStatus(status: CanonicalJobView["status"]): WebMatchPhase {
   }
 }
 
-function toPublicJob(value: unknown): PublicMatchJob {
+export function mapCanonicalJobViewToPublic(value: unknown): PublicMatchJob {
   const view = parseCanonicalView(value);
   const phase = phaseForStatus(view.status);
   return {
@@ -304,6 +327,7 @@ function toPublicJob(value: unknown): PublicMatchJob {
     phase,
     settledRounds: view.committedRounds,
     maxRounds: view.maxRounds,
+    recoveryAttempts: view.recoveryAttempts,
     requestsReserved: view.budget.requestsReserved,
     interruptedResponses: view.interruptedResponses,
     canPause: view.status === "running" && !view.pauseRequested,
@@ -381,7 +405,7 @@ export function createCanonicalWebMatchJobsService(
           "Match service returned an invalid list",
         );
       }
-      return Object.freeze(views.map((view) => toPublicJob(view)));
+      return Object.freeze(views.map((view) => mapCanonicalJobViewToPublic(view)));
     },
 
     async getJob(id: string): Promise<PublicMatchJob | null> {
@@ -398,7 +422,7 @@ export function createCanonicalWebMatchJobsService(
         throw error;
       }
       try {
-        return toPublicJob(getMatchJob(store, id));
+        return mapCanonicalJobViewToPublic(getMatchJob(store, id));
       } catch (error) {
         const code = errorCodeOf(error);
         if (code === "not_found" || code === "invalid_id") {
@@ -409,7 +433,7 @@ export function createCanonicalWebMatchJobsService(
     },
 
     async startJob(request: StartWebMatchRequest): Promise<PublicMatchJob> {
-      const createOptions = buildCreateOptions(request.template);
+      const createOptions = buildWebMatchTemplateCreateOptions(request.template);
       const store = openStore(true);
       let created: unknown;
       try {
@@ -420,7 +444,7 @@ export function createCanonicalWebMatchJobsService(
       const createdView = parseCanonicalView(created);
       await launchRun(store, createdView.id, false);
       try {
-        return toPublicJob(getMatchJob(store, createdView.id));
+        return mapCanonicalJobViewToPublic(getMatchJob(store, createdView.id));
       } catch (error) {
         throw mapCanonicalError(error);
       }
@@ -429,7 +453,7 @@ export function createCanonicalWebMatchJobsService(
     async pauseJob(id: string): Promise<PublicMatchJob> {
       const store = openStore(false);
       try {
-        return toPublicJob(requestMatchPause(store, id));
+        return mapCanonicalJobViewToPublic(requestMatchPause(store, id));
       } catch (error) {
         throw mapCanonicalError(error);
       }
@@ -452,7 +476,7 @@ export function createCanonicalWebMatchJobsService(
       }
       await launchRun(store, id, true);
       try {
-        return toPublicJob(getMatchJob(store, id));
+        return mapCanonicalJobViewToPublic(getMatchJob(store, id));
       } catch (error) {
         throw mapCanonicalError(error);
       }

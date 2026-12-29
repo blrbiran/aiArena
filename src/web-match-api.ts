@@ -38,6 +38,7 @@ export interface PublicMatchJob {
   readonly phase: WebMatchPhase;
   readonly settledRounds: number;
   readonly maxRounds: number;
+  readonly recoveryAttempts: number;
   readonly requestsReserved: number;
   readonly interruptedResponses: number;
   readonly canPause: boolean;
@@ -244,11 +245,13 @@ function sanitizePublicJob(value: unknown): PublicMatchJob {
   }
   const settledRounds = value.settledRounds;
   const maxRounds = value.maxRounds;
+  const recoveryAttempts = value.recoveryAttempts;
   const requestsReserved = value.requestsReserved;
   const interruptedResponses = value.interruptedResponses;
   if (
     !isNonNegativeSafeInteger(settledRounds) ||
     !isPositiveSafeInteger(maxRounds) ||
+    !isNonNegativeSafeInteger(recoveryAttempts) ||
     !isNonNegativeSafeInteger(requestsReserved) ||
     !isNonNegativeSafeInteger(interruptedResponses)
   ) {
@@ -278,6 +281,7 @@ function sanitizePublicJob(value: unknown): PublicMatchJob {
     phase: phase as WebMatchPhase,
     settledRounds,
     maxRounds,
+    recoveryAttempts,
     requestsReserved,
     interruptedResponses,
     canPause,

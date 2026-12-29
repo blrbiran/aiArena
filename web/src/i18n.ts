@@ -186,6 +186,9 @@ const EN_MESSAGES = {
   resumableStart: "Start approved match",
   resumableId: "Match ID",
   resumablePhase: "State",
+  resumableRecoveryNote:
+    "Default jobs make one attempt per seat. Recovery-enabled jobs (max attempts {maxAttempts}) may retry once only after an explicit HTTP 429 or 503; each attempt counts toward the same saved request budget, and interrupted or unknown sends are never replayed automatically.",
+  resumableRecoveryAttempts: "Recovery attempts recorded: {count}",
   resumableRounds: "Settled rounds: {settled} / {total}",
   resumableRequestsReserved: "Reserved requests: {count}",
   resumableInterruptedResponses: "Interrupted responses: {count}",
@@ -454,6 +457,9 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   resumableStart: "开始模板对局",
   resumableId: "对局 ID",
   resumablePhase: "状态",
+  resumableRecoveryNote:
+    "默认对局每席只尝试一次。启用恢复的对局（每席最多 {maxAttempts} 次尝试）仅会在明确的 HTTP 429 或 503 后最多重试一次；每次尝试都计入同一份已保存的请求预算，中断或状态未知的请求不会在重启后自动重放。",
+  resumableRecoveryAttempts: "已记录恢复尝试次数：{count}",
   resumableRounds: "已结算轮数：{settled} / {total}",
   resumableRequestsReserved: "已预留请求数：{count}",
   resumableInterruptedResponses: "中断回复数：{count}",

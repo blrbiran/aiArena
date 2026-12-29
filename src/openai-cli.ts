@@ -12,6 +12,7 @@ import {
   createOpenAiChatDriverBridge,
   toDecisionReplyShape,
   type CredentialResolver,
+  type DriverBridgeMetrics,
   type DriverBridgeResult,
 } from "./driver-bridge.ts";
 import {
@@ -22,14 +23,24 @@ import {
   MIN_MAX_RESPONSE_BYTES_BOUND,
   type ChatFetch,
 } from "./openai-chat-driver.ts";
+import type { ModelDecisionRecord } from "./model-round.ts";
 import { normalize, type PlayerConfig } from "./player-config.ts";
 import {
   ConfiguredResumeHookError,
+  DURABLE_MAX_ATTEMPTS_MAX,
+  isConfiguredReserveAdmissionClosed,
   isConfiguredResumeHookError,
+  RECOVERY_DEFAULT_BACKOFF_MS,
+  RECOVERY_MAX_WAIT_MS,
+  RECOVERY_RETRYABLE_HTTP_STATUSES,
   runSyncResumeHook,
   wrapResumeHookError,
 } from "./resume-hooks.ts";
-import type { ConfiguredRequestLedger } from "./resume-hooks.ts";
+import type {
+  ConfiguredAttemptOutcome,
+  ConfiguredAttemptReceipt,
+  ConfiguredRequestLedger,
+} from "./resume-hooks.ts";
 import type { Ruleset } from "./types.ts";
 
 export {
@@ -41,13 +52,25 @@ export {
 };
 
 export {
+  CONFIGURED_ATTEMPT_OUTCOMES,
+  ConfiguredReserveAdmissionClosedError,
   ConfiguredResumeHookError,
+  DURABLE_MAX_ATTEMPTS_DEFAULT,
+  DURABLE_MAX_ATTEMPTS_MAX,
+  isConfiguredReserveAdmissionClosed,
   isConfiguredResumeHookError,
+  RECOVERY_DEFAULT_BACKOFF_MS,
+  RECOVERY_MAX_WAIT_MS,
+  RECOVERY_RETRYABLE_HTTP_STATUSES,
+  RESERVE_ADMISSION_CLOSED_CODE,
   wrapResumeHookError,
 } from "./resume-hooks.ts";
 export type {
+  ConfiguredAttemptOutcome,
+  ConfiguredAttemptReceipt,
   ConfiguredMatchResume,
   ConfiguredRequestLedger,
+  ReserveAdmissionClosedReason,
 } from "./resume-hooks.ts";
 
 export const DEFAULT_MAX_REQUESTS = 64;
@@ -282,6 +305,249 @@ function readLedgerReserved(ledger: ConfiguredRequestLedger): number {
   return value;
 }
 
+const RECOVERY_PAUSE_POLL_MS = 25;
+
+interface DecisionSlot {
+  closed: boolean;
+  hasFailure: boolean;
+  failure: unknown;
+  readonly closeListeners: Set<() => void>;
+}
+
+interface ClockMark {
+  readonly perf: number;
+  readonly wall: number;
+}
+
+function createDecisionSlot(): DecisionSlot {
+  return {
+    closed: false,
+    hasFailure: false,
+    failure: null,
+    closeListeners: new Set(),
+  };
+}
+
+function recordSlotFailure(slot: DecisionSlot, error: unknown): void {
+  if (!slot.closed && !slot.hasFailure) {
+    slot.hasFailure = true;
+    slot.failure = error;
+  }
+}
+
+function closeDecisionSlot(slot: DecisionSlot): void {
+  if (slot.closed) {
+    return;
+  }
+  slot.closed = true;
+  const listeners = [...slot.closeListeners];
+  slot.closeListeners.clear();
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function startClock(): ClockMark {
+  return { perf: performance.now(), wall: Date.now() };
+}
+
+function elapsedSince(mark: ClockMark): number {
+  const perf = performance.now() - mark.perf;
+  const wall = Date.now() - mark.wall;
+  return Math.max(
+    0,
+    Number.isFinite(perf) ? perf : 0,
+    Number.isFinite(wall) ? wall : 0,
+  );
+}
+
+function parseRetryAfterMs(
+  value: string | null,
+  nowMs: number,
+): number | null {
+  if (value === null) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (/^[0-9]+$/.test(trimmed)) {
+    try {
+      const seconds = BigInt(trimmed);
+      if (seconds > BigInt(Math.floor(Number.MAX_SAFE_INTEGER / 1000))) {
+        return Number.MAX_SAFE_INTEGER;
+      }
+      const ms = Number(seconds) * 1000;
+      return Number.isSafeInteger(ms) ? ms : Number.MAX_SAFE_INTEGER;
+    } catch {
+      return null;
+    }
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isFinite(dateMs)) {
+    return null;
+  }
+  return Math.max(0, dateMs - nowMs);
+}
+
+async function waitRecoveryDelay(
+  waitMs: number,
+  slot: DecisionSlot,
+  checkPause: (() => boolean) | undefined,
+): Promise<boolean> {
+  if (slot.closed) {
+    return true;
+  }
+  if (checkPause !== undefined && checkPause()) {
+    return true;
+  }
+  return new Promise<boolean>((resolve, reject) => {
+    let done = false;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    let pollTimer: ReturnType<typeof setInterval> | undefined;
+    const cleanup = (): void => {
+      if (waitTimer !== undefined) {
+        clearTimeout(waitTimer);
+      }
+      if (pollTimer !== undefined) {
+        clearInterval(pollTimer);
+      }
+      slot.closeListeners.delete(onSlotClosed);
+    };
+    const finish = (cancelled: boolean): void => {
+      if (done) {
+        return;
+      }
+      done = true;
+      cleanup();
+      resolve(cancelled);
+    };
+    const check = (): void => {
+      if (done) {
+        return;
+      }
+      try {
+        if (
+          slot.closed ||
+          (checkPause !== undefined && checkPause())
+        ) {
+          finish(true);
+        }
+      } catch (error) {
+        done = true;
+        cleanup();
+        reject(error);
+      }
+    };
+    const onSlotClosed = (): void => {
+      finish(true);
+    };
+    slot.closeListeners.add(onSlotClosed);
+    waitTimer = setTimeout(() => {
+      check();
+      finish(false);
+    }, waitMs);
+    if (checkPause !== undefined) {
+      pollTimer = setInterval(check, RECOVERY_PAUSE_POLL_MS);
+    }
+  });
+}
+
+function elapsedSafeMs(mark: ClockMark): number {
+  const elapsed = elapsedSince(mark);
+  if (!Number.isFinite(elapsed) || elapsed <= 0) {
+    return 0;
+  }
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(elapsed));
+}
+
+function buildAttemptReceipt(
+  result: DriverBridgeResult,
+  elapsedMs: number,
+): ConfiguredAttemptReceipt {
+  const rawStatus = result.metrics.lastHttpStatus;
+  const status =
+    typeof rawStatus === "number" &&
+    Number.isSafeInteger(rawStatus) &&
+    rawStatus >= 100 &&
+    rawStatus <= 599
+      ? rawStatus
+      : undefined;
+  let outcome: ConfiguredAttemptOutcome;
+  if (result.status === "ok") {
+    outcome = "response";
+  } else {
+    switch (result.code) {
+      case "http_error":
+        outcome = "http_error";
+        break;
+      case "network_error":
+        outcome = "network_error";
+        break;
+      case "timeout":
+        outcome = "timeout";
+        break;
+      case "invalid_response":
+        outcome = "invalid_response";
+        break;
+      case MALFORMED_DECISION_REPLY:
+        outcome = "malformed_reply";
+        break;
+      case "oversized_response":
+        outcome = "oversized";
+        break;
+      default:
+        throw new Error(
+          `unsupported configured attempt outcome code ${result.code}`,
+        );
+    }
+  }
+  return Object.freeze({
+    outcome,
+    ...(status === undefined ? {} : { status }),
+    elapsedMs,
+  });
+}
+
+function mergeBridgeMetrics(
+  first: DriverBridgeMetrics,
+  second: DriverBridgeMetrics,
+): DriverBridgeMetrics {
+  return Object.freeze({
+    attempts: first.attempts + second.attempts,
+    httpRequests: first.httpRequests + second.httpRequests,
+    malformedReplies: first.malformedReplies + second.malformedReplies,
+    httpErrors: first.httpErrors + second.httpErrors,
+    networkErrors: first.networkErrors + second.networkErrors,
+    timeouts: first.timeouts + second.timeouts,
+    oversizedResponses: first.oversizedResponses + second.oversizedResponses,
+    invalidResponses: first.invalidResponses + second.invalidResponses,
+    lastHttpStatus: second.lastHttpStatus ?? first.lastHttpStatus,
+  });
+}
+
+function mergeBridgeResults(
+  first: DriverBridgeResult,
+  second: DriverBridgeResult,
+): DriverBridgeResult {
+  const metrics = mergeBridgeMetrics(first.metrics, second.metrics);
+  if (second.status === "ok") {
+    return Object.freeze({
+      status: "ok" as const,
+      action: second.action,
+      reason: second.reason,
+      metrics,
+    });
+  }
+  return Object.freeze({
+    status: "abstain" as const,
+    abstain: true as const,
+    code: second.code,
+    metrics,
+  });
+}
+
 function validateOpenAiResume(options: OpenAiConfiguredRunOptions): {
   readonly resume: OpenAiConfiguredMatchResume | undefined;
   readonly ledger: ConfiguredRequestLedger | undefined;
@@ -312,9 +578,30 @@ function validateOpenAiResume(options: OpenAiConfiguredRunOptions): {
         "resume.requestLedger must provide reserve and isReserved functions",
       );
     }
-    if (options.maxAttempts !== 1) {
+    if (
+      options.maxAttempts !== 1 &&
+      options.maxAttempts !== DURABLE_MAX_ATTEMPTS_MAX
+    ) {
       throw new RangeError(
-        "resumable OpenAI runs with requestLedger require maxAttempts=1",
+        `resumable OpenAI runs with requestLedger require maxAttempts 1 or ${DURABLE_MAX_ATTEMPTS_MAX}`,
+      );
+    }
+    const rawRecordAttempt = (rawLedger as { recordAttempt?: unknown })
+      .recordAttempt;
+    if (
+      rawRecordAttempt !== undefined &&
+      typeof rawRecordAttempt !== "function"
+    ) {
+      throw new TypeError(
+        "resume.requestLedger.recordAttempt must be a function when provided",
+      );
+    }
+    if (
+      options.maxAttempts === DURABLE_MAX_ATTEMPTS_MAX &&
+      typeof rawRecordAttempt !== "function"
+    ) {
+      throw new TypeError(
+        "resume.requestLedger.recordAttempt is required when maxAttempts=2",
       );
     }
     ledger = rawLedger as ConfiguredRequestLedger;
@@ -376,41 +663,63 @@ export async function runOpenAiConfiguredMatch(
   const guardedFetchForSlot = (
     displayRound: number,
     actorId: string,
+    attempt?: number,
+    onReserved?: () => void,
+    onResponse?: (response: Response) => void,
+    slot?: DecisionSlot,
   ): ChatFetch => {
-    return (url, init) => {
+    return async (url, init) => {
       if (requestsSent >= options.maxRequests) {
         budgetRefused += 1;
         throw new Error("openai request budget exhausted");
       }
       if (ledger !== undefined) {
-        const before = readLedgerReserved(ledger);
-        if (before !== requestsSent) {
-          throw wrapResumeHookError(
-            "requestLedger.reserve",
-            new Error("requestLedger.requestsReserved changed unexpectedly"),
+        try {
+          const before = readLedgerReserved(ledger);
+          if (before !== requestsSent) {
+            throw wrapResumeHookError(
+              "requestLedger.reserve",
+              new Error("requestLedger.requestsReserved changed unexpectedly"),
+            );
+          }
+          runSyncResumeHook("requestLedger.reserve", () =>
+            attempt === undefined
+              ? ledger.reserve(displayRound, actorId)
+              : ledger.reserve(displayRound, actorId, attempt),
           );
+          const after = readLedgerReserved(ledger);
+          if (after !== before + 1) {
+            throw wrapResumeHookError(
+              "requestLedger.reserve",
+              new Error("requestLedger.requestsReserved must increase by exactly 1"),
+            );
+          }
+          if (after > options.maxRequests) {
+            throw wrapResumeHookError(
+              "requestLedger.reserve",
+              new RangeError("requestLedger.requestsReserved exceeds maxRequests"),
+            );
+          }
+          requestsSent = after;
+        } catch (error) {
+          if (
+            !(
+              attempt === DURABLE_MAX_ATTEMPTS_MAX &&
+              isConfiguredReserveAdmissionClosed(error)
+            ) &&
+            slot !== undefined
+          ) {
+            recordSlotFailure(slot, error);
+          }
+          throw error;
         }
-        runSyncResumeHook("requestLedger.reserve", () =>
-          ledger.reserve(displayRound, actorId),
-        );
-        const after = readLedgerReserved(ledger);
-        if (after !== before + 1) {
-          throw wrapResumeHookError(
-            "requestLedger.reserve",
-            new Error("requestLedger.requestsReserved must increase by exactly 1"),
-          );
-        }
-        if (after > options.maxRequests) {
-          throw wrapResumeHookError(
-            "requestLedger.reserve",
-            new RangeError("requestLedger.requestsReserved exceeds maxRequests"),
-          );
-        }
-        requestsSent = after;
       } else {
         requestsSent += 1;
       }
-      return options.deps.fetch(url, init);
+      onReserved?.();
+      const response = await options.deps.fetch(url, init);
+      onResponse?.(response);
+      return response;
     };
   };
 
@@ -431,8 +740,21 @@ export async function runOpenAiConfiguredMatch(
     readonly round: number;
     result: DriverBridgeResult | null;
   }
+  interface TrackedDecisionPromise {
+    readonly promise: Promise<unknown>;
+    readonly slot: DecisionSlot;
+  }
   const decisionRecords: DecisionRecord[] = [];
-  const decisionPromises: Array<Promise<unknown>> = [];
+  const decisionPromises: TrackedDecisionPromise[] = [];
+  const decisionSlots = new Map<string, DecisionSlot>();
+  const decisionSlotKey = (displayRound: number, actorId: string): string =>
+    `${displayRound}:${actorId}`;
+  const markDecisionClosed = (displayRound: number, actorId: string): void => {
+    const slot = decisionSlots.get(decisionSlotKey(displayRound, actorId));
+    if (slot !== undefined) {
+      closeDecisionSlot(slot);
+    }
+  };
 
   const mergeMetrics = (result: DriverBridgeResult): void => {
     aggregate.attempts += result.metrics.attempts;
@@ -445,11 +767,272 @@ export async function runOpenAiConfiguredMatch(
     aggregate.invalidResponses += result.metrics.invalidResponses;
   };
 
+  const shouldPauseNow = (): boolean => {
+    if (resume?.shouldPause === undefined) {
+      return false;
+    }
+    return (
+      runSyncResumeHook("shouldPause", () => resume.shouldPause!()) === true
+    );
+  };
+
+  const shouldPauseForSlot = (slot: DecisionSlot): boolean => {
+    try {
+      return shouldPauseNow();
+    } catch (error) {
+      recordSlotFailure(slot, error);
+      throw error;
+    }
+  };
+
+  const runRecoveryAttempt = async (
+    request: ConfiguredDecisionRequest,
+    displayRound: number,
+    actorId: string,
+    attempt: number,
+    attemptBudgetMs: number,
+    slot: DecisionSlot,
+  ): Promise<
+    | {
+        readonly status: "settled";
+        readonly result: DriverBridgeResult;
+        readonly retryAfter: string | null;
+      }
+    | { readonly status: "admission_closed" }
+  > => {
+    const activeLedger = ledger;
+    if (activeLedger === undefined) {
+      throw new Error("recovery attempt requires requestLedger");
+    }
+    let recordAttempt: ConfiguredRequestLedger["recordAttempt"];
+    try {
+      recordAttempt = runSyncResumeHook(
+        "requestLedger.recordAttempt",
+        () => activeLedger.recordAttempt,
+      );
+      if (typeof recordAttempt !== "function") {
+        throw wrapResumeHookError(
+          "requestLedger.recordAttempt",
+          new TypeError("requestLedger.recordAttempt must be a function"),
+        );
+      }
+    } catch (error) {
+      recordSlotFailure(slot, error);
+      throw error;
+    }
+    let reserved = false;
+    let retryAfter: string | null = null;
+    const startedAt = startClock();
+    const fetchForAttempt = guardedFetchForSlot(
+      displayRound,
+      actorId,
+      attempt,
+      () => {
+        reserved = true;
+      },
+      (response) => {
+        const headers = (
+          response as {
+            readonly headers?: { get?: (name: string) => string | null };
+          }
+        ).headers;
+        if (headers !== undefined && typeof headers.get === "function") {
+          const value = headers.get("retry-after");
+          if (typeof value === "string") {
+            retryAfter = value;
+          }
+        }
+      },
+      slot,
+    );
+    const slotBridge = createOpenAiChatDriverBridge({
+      config,
+      deps: {
+        fetch: fetchForAttempt,
+        resolveCredential: options.deps.resolveCredential,
+      },
+      // Recovery owns the single retry decision; never stack the bridge's
+      // legacy multi-attempt loop on top of it.
+      maxAttempts: 1,
+      maxResponseBytes: options.maxResponseBytes,
+    });
+    const bridgeDeadlineMs =
+      attemptBudgetMs > 1 ? attemptBudgetMs - 1 : attemptBudgetMs;
+    const bridgeRequest =
+      bridgeDeadlineMs === request.deadlineMs
+        ? request
+        : { ...request, deadlineMs: bridgeDeadlineMs };
+    let result: DriverBridgeResult;
+    try {
+      result = await slotBridge.decide(bridgeRequest);
+    } catch (error) {
+      if (
+        attempt === DURABLE_MAX_ATTEMPTS_MAX &&
+        isConfiguredReserveAdmissionClosed(error)
+      ) {
+        // Explicit orderly admission-closed/pause signal on a second attempt:
+        // no fetch, no budget charge, no receipt, and no fatal hook failure.
+        return { status: "admission_closed" };
+      }
+      throw error;
+    }
+    const elapsedMs = elapsedSafeMs(startedAt);
+    if (reserved && !slot.closed) {
+      // A late result after the model round has already closed/settled must
+      // not call a storage hook or rewrite committed state. Leave the receipt
+      // absent/unknown instead of failing an already successful game.
+      try {
+        const receipt = buildAttemptReceipt(result, elapsedMs);
+        runSyncResumeHook("requestLedger.recordAttempt", () =>
+          recordAttempt.call(
+            activeLedger,
+            displayRound,
+            actorId,
+            attempt,
+            receipt,
+          ),
+        );
+      } catch (error) {
+        recordSlotFailure(slot, error);
+        throw error;
+      }
+    }
+    return { status: "settled", result, retryAfter };
+  };
+
+  const runRecoveryDecision = async (
+    request: ConfiguredDecisionRequest,
+    displayRound: number,
+    actorId: string,
+  ): Promise<unknown> => {
+    if (ledger === undefined) {
+      throw new Error("recovery decision requires requestLedger");
+    }
+    const alreadyReserved = runSyncResumeHook(
+      "requestLedger.isReserved",
+      () => ledger.isReserved(displayRound, actorId),
+    );
+    if (alreadyReserved) {
+      // Existing durable reservation (with or without receipt) is never
+      // automatically replayed or receipt-reset from restart.
+      return null;
+    }
+    if (requestsSent >= options.maxRequests) {
+      budgetRefused += 1;
+      return null;
+    }
+    const slot = createDecisionSlot();
+    decisionSlots.set(decisionSlotKey(displayRound, actorId), slot);
+    const slotClock = startClock();
+    const record: DecisionRecord = {
+      actorId: request.actorId,
+      round: request.round,
+      result: null,
+    };
+    decisionRecords.push(record);
+    const decisionPromise = (async (): Promise<DriverBridgeResult> => {
+      try {
+        const first = await runRecoveryAttempt(
+          request,
+          displayRound,
+          actorId,
+          1,
+          request.deadlineMs,
+          slot,
+        );
+        if (first.status !== "settled") {
+          throw new Error("recovery attempt 1 cannot be admission-closed");
+        }
+        let finalResult = first.result;
+        const firstStatus =
+          first.result.status === "abstain"
+            ? first.result.metrics.lastHttpStatus
+            : null;
+        const retryable =
+          first.result.status === "abstain" &&
+          first.result.code === "http_error" &&
+          typeof firstStatus === "number" &&
+          RECOVERY_RETRYABLE_HTTP_STATUSES.includes(firstStatus);
+        if (retryable && !slot.closed && !shouldPauseForSlot(slot)) {
+          const retryAfterMs = parseRetryAfterMs(first.retryAfter, Date.now());
+          const waitMs = Math.max(
+            RECOVERY_DEFAULT_BACKOFF_MS,
+            retryAfterMs ?? 0,
+          );
+          const remainingBeforeWaitMs =
+            request.deadlineMs - elapsedSince(slotClock);
+          if (
+            waitMs <= RECOVERY_MAX_WAIT_MS &&
+            remainingBeforeWaitMs - waitMs > 1
+          ) {
+            if (requestsSent >= options.maxRequests) {
+              budgetRefused += 1;
+            } else {
+              const cancelledDuringWait = await waitRecoveryDelay(
+                waitMs,
+                slot,
+                resume?.shouldPause === undefined
+                  ? undefined
+                  : () => shouldPauseForSlot(slot),
+              );
+              if (
+                !cancelledDuringWait &&
+                !slot.closed &&
+                !shouldPauseForSlot(slot)
+              ) {
+                const remainingAfterWaitMs = Math.floor(
+                  request.deadlineMs - elapsedSince(slotClock),
+                );
+                if (remainingAfterWaitMs <= 1) {
+                  // No time left for a second attempt within the original round.
+                } else if (slot.closed) {
+                  // The round closed before the second reservation/fetch.
+                } else if (requestsSent >= options.maxRequests) {
+                  budgetRefused += 1;
+                } else {
+                  const second = await runRecoveryAttempt(
+                    request,
+                    displayRound,
+                    actorId,
+                    2,
+                    remainingAfterWaitMs,
+                    slot,
+                  );
+                  if (second.status === "settled") {
+                    finalResult = mergeBridgeResults(
+                      first.result,
+                      second.result,
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+        record.result = finalResult;
+        return finalResult;
+      } catch (error) {
+        recordSlotFailure(slot, error);
+        throw error;
+      }
+    })();
+    decisionPromises.push({ promise: decisionPromise, slot });
+    const result = await decisionPromise;
+    record.result = result;
+    return bridgeResultValue(result);
+  };
+
   const provider: ConfiguredDecisionProvider = async (
     request: ConfiguredDecisionRequest,
   ) => {
     const displayRound = request.round + 1;
     const actorId = request.actorId;
+    if (
+      ledger !== undefined &&
+      options.maxAttempts === DURABLE_MAX_ATTEMPTS_MAX
+    ) {
+      return runRecoveryDecision(request, displayRound, actorId);
+    }
     if (ledger !== undefined) {
       const alreadyReserved = runSyncResumeHook(
         "requestLedger.isReserved",
@@ -474,10 +1057,19 @@ export async function runOpenAiConfiguredMatch(
       request.deadlineMs > 1
         ? { ...request, deadlineMs: request.deadlineMs - 1 }
         : request;
+    const slot = createDecisionSlot();
+    decisionSlots.set(decisionSlotKey(displayRound, actorId), slot);
     const slotBridge = createOpenAiChatDriverBridge({
       config,
       deps: {
-        fetch: guardedFetchForSlot(displayRound, actorId),
+        fetch: guardedFetchForSlot(
+          displayRound,
+          actorId,
+          undefined,
+          undefined,
+          undefined,
+          slot,
+        ),
         resolveCredential: options.deps.resolveCredential,
       },
       maxAttempts: options.maxAttempts,
@@ -489,16 +1081,42 @@ export async function runOpenAiConfiguredMatch(
       result: null,
     };
     decisionRecords.push(record);
-    const decisionPromise = slotBridge.decide(bridgeRequest).then((result) => {
-      record.result = result;
-      return result;
-    });
-    decisionPromises.push(decisionPromise);
+    const decisionPromise = (async (): Promise<DriverBridgeResult> => {
+      try {
+        const result = await slotBridge.decide(bridgeRequest);
+        record.result = result;
+        return result;
+      } catch (error) {
+        recordSlotFailure(slot, error);
+        throw error;
+      }
+    })();
+    decisionPromises.push({ promise: decisionPromise, slot });
     const result = await decisionPromise;
     return bridgeResultValue(result);
   };
 
-  const baseResume = baseResumeFromOpenAiResume(resume);
+  const baseResumeBase = baseResumeFromOpenAiResume(resume);
+  const originalOnDecision = resume?.onDecision;
+  const baseResume: ConfiguredMatchResume | undefined =
+    baseResumeBase === undefined
+      ? undefined
+      : {
+          ...baseResumeBase,
+          onDecision: (
+            displayRound: number,
+            record: ModelDecisionRecord,
+          ): unknown => {
+            markDecisionClosed(displayRound, record.actorId);
+            if (originalOnDecision === undefined) {
+              return undefined;
+            }
+            return Reflect.apply(originalOnDecision, resume, [
+              displayRound,
+              record,
+            ]);
+          },
+        };
   const match = await runConfiguredMatch({
     config,
     seed: options.seed,
@@ -514,7 +1132,26 @@ export async function runOpenAiConfiguredMatch(
   // counters are independent of timer scheduling. Failure codes describe the
   // final recorded decision: a runner-classified "deadline" maps to the static
   // "timeout" code, while driver-level timeout counts remain real metrics.
-  await Promise.allSettled(decisionPromises);
+  const settledDecisions = await Promise.allSettled(
+    decisionPromises.map((entry) => entry.promise),
+  );
+  for (let index = 0; index < settledDecisions.length; index += 1) {
+    const settled = settledDecisions[index];
+    if (settled.status === "rejected") {
+      const slot = decisionPromises[index].slot;
+      if (slot.hasFailure) {
+        // Current-round hook/storage failures must propagate loudly even if
+        // the deadline timer later closes the slot.
+        throw slot.failure;
+      }
+      if (slot.closed) {
+        // A late failure after this decision's round outcome was already
+        // closed must not falsely fail a committed/completed match.
+        continue;
+      }
+      throw settled.reason;
+    }
+  }
   for (const record of decisionRecords) {
     const result = record.result;
     if (result === null) {

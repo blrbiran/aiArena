@@ -157,8 +157,10 @@ test("create/list/get expose only whitelisted safe progress and preserve private
     );
     assert.equal(manifestText.includes("FIXTURE_SECRET_ENV_NAME"), true);
     assert.equal(manifestText.includes("sk-"), false);
+    const recoveryJob = createMatchJob(store, jobOptions({ maxAttempts: 2 }));
+    assert.equal(recoveryJob.recoveryAttempts, 0);
     expectStoreCode(
-      () => createMatchJob(store, jobOptions({ maxAttempts: 2 })),
+      () => createMatchJob(store, jobOptions({ maxAttempts: 3 })),
       "invalid_state",
     );
   });

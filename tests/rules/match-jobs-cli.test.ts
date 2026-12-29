@@ -440,7 +440,7 @@ test("legacy CLI paths remain unchanged and do not touch the match store; status
         "--max-rounds",
         "1",
         "--max-attempts",
-        "2",
+        "3",
         "--checkpoint",
         "--out",
         path.join(workspace.dir, "bad-attempts.jsonl"),
@@ -449,7 +449,10 @@ test("legacy CLI paths remain unchanged and do not touch the match store; status
     );
     const badAttemptsDone = await badAttempts.done;
     assert.equal(badAttemptsDone.code, 2);
-    assert.match(badAttempts.stderr(), /--checkpoint supports --max-attempts 1 only/);
+    assert.match(
+      badAttempts.stderr(),
+      /--checkpoint supports --max-attempts 1 or 2 only/,
+    );
 
     const fakeCheckpointOut = path.join(workspace.dir, "fake-checkpoint.jsonl");
     const fakeCheckpoint = spawnCli(

@@ -34,6 +34,16 @@ import {
   type StoredReservation,
 } from "./match-checkpoints.ts";
 import type { PlayerConfig } from "./player-config.ts";
+import {
+  CONFIGURED_ATTEMPT_OUTCOMES,
+  DURABLE_MAX_ATTEMPTS_DEFAULT,
+  DURABLE_MAX_ATTEMPTS_MAX,
+  ConfiguredReserveAdmissionClosedError,
+  type ConfiguredAttemptReceipt,
+  type ConfiguredAttemptOutcome,
+  type ConfiguredMatchResume,
+  type ConfiguredRequestLedger,
+} from "./resume-hooks.ts";
 import { replayGameLog } from "./replay.ts";
 import type { Action, Ruleset } from "./types.ts";
 
@@ -61,6 +71,7 @@ export interface MatchJobView {
   readonly driverKind: MatchDriverKind;
   readonly budget: MatchJobBudgetView;
   readonly interruptedResponses: number;
+  readonly recoveryAttempts: number;
   readonly ranking: readonly string[] | null;
   readonly teamRanking: readonly string[] | null;
   readonly finalStateHash: string | null;
@@ -72,21 +83,15 @@ export interface CreateMatchJobOptions {
   readonly seed: number;
   readonly driverKind: MatchDriverKind;
   readonly deadlineMs: number;
-  readonly maxAttempts: number;
+  readonly maxAttempts?: number;
   readonly maxResponseBytes: number;
   readonly maxRequests: number;
   readonly now?: () => Date;
 }
 
-export interface MatchRequestLedger {
-  readonly requestsReserved: number;
-  isReserved(round: number, actorId: string): boolean;
-  reserve(round: number, actorId: string): void;
-}
+export type MatchRequestLedger = ConfiguredRequestLedger;
 
-export interface MatchResumeHooks {
-  readonly prefixBytes?: string;
-  readonly pendingDecisions?: Readonly<Record<string, ModelDecisionRecord>>;
+export interface MatchResumeHooks extends ConfiguredMatchResume {
   readonly onDecision: (round: number, record: ModelDecisionRecord) => void;
   readonly onRoundCommitted: (bytes: string) => void;
   readonly shouldPause: () => boolean;
@@ -163,7 +168,12 @@ function cloneSnapshot(snapshot: StoredMatchSnapshot): {
     budget: {
       maxRequests: snapshot.budget.maxRequests,
       requestsReserved: snapshot.budget.requestsReserved,
-      reservations: snapshot.budget.reservations.map((entry) => ({ ...entry })),
+      reservations: snapshot.budget.reservations.map((entry) => ({
+        ...entry,
+        ...(entry.receipt === undefined
+          ? {}
+          : { receipt: { ...entry.receipt } }),
+      })),
     },
     interruptedReservations: snapshot.interruptedReservations.map((entry) => ({
       ...entry,
@@ -184,14 +194,20 @@ function cloneSnapshot(snapshot: StoredMatchSnapshot): {
 }
 
 function reservationKey(reservation: StoredReservation): string {
-  return `${reservation.round}:${reservation.actorId}`;
+  return `${reservation.round}:${reservation.actorId}:${
+    reservation.attempt ?? DURABLE_MAX_ATTEMPTS_DEFAULT
+  }`;
 }
 
 function sortReservations(
   reservations: readonly StoredReservation[],
 ): StoredReservation[] {
   return [...reservations].sort(
-    (a, b) => a.round - b.round || (a.actorId < b.actorId ? -1 : a.actorId > b.actorId ? 1 : 0),
+    (a, b) =>
+      a.round - b.round ||
+      (a.actorId < b.actorId ? -1 : a.actorId > b.actorId ? 1 : 0) ||
+      (a.attempt ?? DURABLE_MAX_ATTEMPTS_DEFAULT) -
+        (b.attempt ?? DURABLE_MAX_ATTEMPTS_DEFAULT),
   );
 }
 
@@ -212,12 +228,20 @@ function interruptedCount(
   for (const reservation of snapshot.budget.reservations) {
     if (
       snapshot.decisionsByRound[String(reservation.round)]?.[reservation.actorId] ===
-      undefined
+        undefined &&
+      reservation.receipt === undefined
     ) {
       keys.add(reservationKey(reservation));
     }
   }
   return keys.size;
+}
+
+function recoveryAttemptCount(snapshot: StoredMatchSnapshot): number {
+  return snapshot.budget.reservations.filter(
+    (reservation) =>
+      (reservation.attempt ?? DURABLE_MAX_ATTEMPTS_DEFAULT) >= 2,
+  ).length;
 }
 
 function viewFromCheckpoint(
@@ -255,6 +279,7 @@ function viewFromCheckpoint(
       requestsReserved: snapshot.budget.requestsReserved,
     }),
     interruptedResponses: interruptedCount(snapshot, lock.active),
+    recoveryAttempts: recoveryAttemptCount(snapshot),
     ranking: snapshot.result === undefined ? null : snapshot.result.ranking,
     teamRanking:
       snapshot.result === undefined ? null : snapshot.result.teamRanking,
@@ -398,6 +423,66 @@ function normalizeStoredDecision(
 
 function recordsEqual(a: ModelDecisionRecord, b: ModelDecisionRecord): boolean {
   return canonicalJson(a) === canonicalJson(b);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function normalizeConfiguredAttemptReceipt(value: unknown): ConfiguredAttemptReceipt | null {
+  if (!isPlainRecord(value)) {
+    return null;
+  }
+  const hasStatus = Object.prototype.hasOwnProperty.call(value, "status");
+  const allowed = hasStatus
+    ? ["outcome", "elapsedMs", "status"]
+    : ["outcome", "elapsedMs"];
+  const keys = Object.keys(value);
+  if (
+    keys.length !== allowed.length ||
+    keys.some((key) => !allowed.includes(key))
+  ) {
+    return null;
+  }
+  if (
+    typeof value.outcome !== "string" ||
+    !(CONFIGURED_ATTEMPT_OUTCOMES as readonly string[]).includes(value.outcome)
+  ) {
+    return null;
+  }
+  if (
+    typeof value.elapsedMs !== "number" ||
+    !Number.isSafeInteger(value.elapsedMs) ||
+    value.elapsedMs < 0
+  ) {
+    return null;
+  }
+  if (
+    hasStatus &&
+    (typeof value.status !== "number" ||
+      !Number.isSafeInteger(value.status) ||
+      value.status < 100 ||
+      value.status > 599)
+  ) {
+    return null;
+  }
+  return Object.freeze({
+    outcome: value.outcome as ConfiguredAttemptOutcome,
+    ...(hasStatus ? { status: value.status as number } : {}),
+    elapsedMs: value.elapsedMs,
+  });
+}
+
+function isConfirmedRetryReceipt(receipt: ConfiguredAttemptReceipt | undefined): boolean {
+  return (
+    receipt !== undefined &&
+    receipt.outcome === "http_error" &&
+    (receipt.status === 429 || receipt.status === 503)
+  );
 }
 
 function validateCompletion(
@@ -683,37 +768,57 @@ export async function runMatchJob(
 
       const currentRound = snapshot.committedRounds + 1;
       let startupChanged = false;
+      const currentRoundReservationsByActor = new Map<
+        string,
+        StoredReservation[]
+      >();
       for (const reservation of snapshot.budget.reservations) {
         if (reservation.round !== currentRound) {
           continue;
         }
+        const entries = currentRoundReservationsByActor.get(reservation.actorId);
+        if (entries === undefined) {
+          currentRoundReservationsByActor.set(reservation.actorId, [reservation]);
+        } else {
+          entries.push(reservation);
+        }
+      }
+      for (const [actorId, entries] of currentRoundReservationsByActor) {
         if (
-          snapshot.decisionsByRound[String(currentRound)]?.[reservation.actorId] ===
+          snapshot.decisionsByRound[String(currentRound)]?.[actorId] !==
           undefined
         ) {
-          const key = reservationKey(reservation);
-          if (
-            !snapshot.interruptedReservations.some(
-              (entry) => reservationKey(entry) === key,
-            )
-          ) {
-            snapshot.interruptedReservations = sortReservations([
-              ...snapshot.interruptedReservations,
-              { ...reservation },
-            ]);
-          }
-          const roundDecisions = {
-            ...(snapshot.decisionsByRound[String(currentRound)] ?? {}),
-          };
-          roundDecisions[reservation.actorId] = {
-            actorId: reservation.actorId,
-            action: null,
-            reason: "no_response",
-            abstained: true,
-          };
-          snapshot.decisionsByRound[String(currentRound)] = roundDecisions;
-          startupChanged = true;
+          continue;
         }
+        for (const reservation of entries) {
+          // Only a sent attempt with no confirmation receipt is an unknown
+          // interruption. Confirmed failures still settle the seat without
+          // automatic resend, but are not counted as interrupted.
+          if (reservation.receipt === undefined) {
+            const key = reservationKey(reservation);
+            if (
+              !snapshot.interruptedReservations.some(
+                (entry) => reservationKey(entry) === key,
+              )
+            ) {
+              snapshot.interruptedReservations = sortReservations([
+                ...snapshot.interruptedReservations,
+                { ...reservation },
+              ]);
+            }
+          }
+        }
+        const roundDecisions = {
+          ...(snapshot.decisionsByRound[String(currentRound)] ?? {}),
+        };
+        roundDecisions[actorId] = {
+          actorId,
+          action: null,
+          reason: "no_response",
+          abstained: true,
+        };
+        snapshot.decisionsByRound[String(currentRound)] = roundDecisions;
+        startupChanged = true;
       }
       if (snapshot.status !== "running") {
         startupChanged = true;
@@ -735,11 +840,11 @@ export async function runMatchJob(
       );
       const ledger: MatchRequestLedger | undefined =
         manifest.driverKind === "openai"
-          ? {
-              get requestsReserved(): number {
-                return snapshot.budget.requestsReserved;
-              },
-              isReserved(displayRound: number, actorId: string): boolean {
+          ? (() => {
+              const validateLedgerTarget = (
+                displayRound: number,
+                actorId: string,
+              ): void => {
                 if (
                   !Number.isSafeInteger(displayRound) ||
                   displayRound < 1 ||
@@ -758,77 +863,244 @@ export async function runMatchJob(
                     "requestLedger.actorId",
                   );
                 }
-                return snapshot.budget.reservations.some(
-                  (entry) =>
-                    entry.round === displayRound && entry.actorId === actorId,
-                );
-              },
-              reserve(displayRound: number, actorId: string): void {
+              };
+              const validateAttempt = (attempt: unknown): number => {
                 if (
-                  !Number.isSafeInteger(displayRound) ||
-                  displayRound < 1 ||
-                  displayRound > manifest.rules.maxRounds
+                  !Number.isSafeInteger(attempt) ||
+                  (attempt as number) < 1 ||
+                  (attempt as number) > manifest.maxAttempts
                 ) {
                   throw new MatchStoreError(
                     "invalid_state",
-                    "request reservation round is invalid",
-                    "requestLedger.round",
+                    "request attempt is not allowed by maxAttempts",
+                    "requestLedger.attempt",
                   );
                 }
-                if (!playerIds.has(actorId)) {
-                  throw new MatchStoreError(
-                    "invalid_state",
-                    "request reservation actor is invalid",
-                    "requestLedger.actorId",
-                  );
-                }
-                if (snapshot.status === "completed") {
-                  throw new MatchStoreError(
-                    "invalid_state",
-                    "completed match cannot reserve a request",
-                    "requestLedger",
-                  );
+                return attempt as number;
+              };
+              const recordAttempt = (
+                displayRound: number,
+                actorId: string,
+                attempt: number,
+                receipt: ConfiguredAttemptReceipt,
+              ): void => {
+                validateLedgerTarget(displayRound, actorId);
+                // Late callbacks for an already-committed round (including a
+                // completed game) cannot rewrite committed state or fail an
+                // already successful game. Drop the projected receipt (leave
+                // absent/old) instead of misstating an outcome or throwing.
+                if (displayRound <= snapshot.committedRounds) {
+                  return;
                 }
                 if (displayRound !== snapshot.committedRounds + 1) {
                   throw new MatchStoreError(
                     "invalid_state",
-                    "request reservation round must be the current round",
-                    "requestLedger.round",
+                    "attempt receipt round is in the future",
+                    "requestLedger.recordAttempt",
                   );
                 }
                 if (
-                  snapshot.budget.reservations.some(
-                    (entry) =>
-                      entry.round === displayRound && entry.actorId === actorId,
-                  )
+                  snapshot.decisionsByRound[String(displayRound)]?.[actorId] !==
+                  undefined
                 ) {
+                  return;
+                }
+                const validatedAttempt = validateAttempt(attempt);
+                if (manifest.maxAttempts !== DURABLE_MAX_ATTEMPTS_MAX) {
                   throw new MatchStoreError(
                     "invalid_state",
-                    "request slot is already reserved",
-                    "requestLedger",
+                    "recordAttempt is only available for recovery-enabled matches",
+                    "requestLedger.recordAttempt",
                   );
                 }
-                if (snapshot.budget.requestsReserved >= snapshot.budget.maxRequests) {
+                const normalizedReceipt = normalizeConfiguredAttemptReceipt(receipt);
+                if (normalizedReceipt === null) {
                   throw new MatchStoreError(
                     "invalid_state",
-                    "request budget is exhausted",
-                    "requestLedger",
+                    "attempt receipt is invalid",
+                    "requestLedger.receipt",
+                  );
+                }
+                const index = snapshot.budget.reservations.findIndex(
+                  (entry) =>
+                    entry.round === displayRound &&
+                    entry.actorId === actorId &&
+                    entry.attempt === validatedAttempt,
+                );
+                if (index < 0) {
+                  throw new MatchStoreError(
+                    "invalid_state",
+                    "attempt receipt requires an existing reservation",
+                    "requestLedger.recordAttempt",
+                  );
+                }
+                const existing = snapshot.budget.reservations[index];
+                if (existing.attempt === undefined) {
+                  throw new MatchStoreError(
+                    "invalid_state",
+                    "legacy reservation cannot accept a receipt without migration",
+                    "requestLedger.recordAttempt",
+                  );
+                }
+                if (existing.receipt !== undefined) {
+                  if (
+                    canonicalJson(existing.receipt) ===
+                    canonicalJson(normalizedReceipt)
+                  ) {
+                    return;
+                  }
+                  throw new MatchStoreError(
+                    "invalid_state",
+                    "recorded attempt receipt cannot be overwritten",
+                    "requestLedger.recordAttempt",
                   );
                 }
                 const next = cloneSnapshot(snapshot);
+                const nextIndex = next.budget.reservations.findIndex(
+                  (entry) =>
+                    entry.round === displayRound &&
+                    entry.actorId === actorId &&
+                    entry.attempt === validatedAttempt,
+                );
                 next.version += 1;
                 next.status = "running";
-                next.budget = {
-                  ...next.budget,
-                  requestsReserved: next.budget.requestsReserved + 1,
-                  reservations: sortReservations([
-                    ...next.budget.reservations,
-                    { round: displayRound, actorId },
-                  ]),
+                next.budget.reservations[nextIndex] = {
+                  round: displayRound,
+                  actorId,
+                  attempt: validatedAttempt,
+                  receipt: normalizedReceipt,
                 };
                 snapshot = cloneSnapshot(writeMatchSnapshot(store, id, next));
-              },
-            }
+              };
+              return {
+                get requestsReserved(): number {
+                  return snapshot.budget.requestsReserved;
+                },
+                isReserved(displayRound: number, actorId: string): boolean {
+                  validateLedgerTarget(displayRound, actorId);
+                  return snapshot.budget.reservations.some(
+                    (entry) =>
+                      entry.round === displayRound &&
+                      entry.actorId === actorId,
+                  );
+                },
+                reserve(
+                  displayRound: number,
+                  actorId: string,
+                  requestedAttempt?: number,
+                ): void {
+                  validateLedgerTarget(displayRound, actorId);
+                  const attempt = validateAttempt(
+                    requestedAttempt === undefined
+                      ? DURABLE_MAX_ATTEMPTS_DEFAULT
+                      : requestedAttempt,
+                  );
+                  if (snapshot.status === "completed") {
+                    throw new MatchStoreError(
+                      "invalid_state",
+                      "completed match cannot reserve a request",
+                      "requestLedger",
+                    );
+                  }
+                  if (displayRound !== snapshot.committedRounds + 1) {
+                    throw new MatchStoreError(
+                      "invalid_state",
+                      "request reservation round must be the current round",
+                      "requestLedger.round",
+                    );
+                  }
+                  if (
+                    snapshot.decisionsByRound[String(displayRound)]?.[actorId] !==
+                    undefined
+                  ) {
+                    throw new MatchStoreError(
+                      "invalid_state",
+                      "cannot reserve after this seat's round decision is settled",
+                      "requestLedger",
+                    );
+                  }
+                  const existingForSeat = snapshot.budget.reservations.filter(
+                    (entry) =>
+                      entry.round === displayRound &&
+                      entry.actorId === actorId,
+                  );
+                  if (attempt === 1) {
+                    if (existingForSeat.length > 0) {
+                      throw new MatchStoreError(
+                        "invalid_state",
+                        "request slot is already reserved",
+                        "requestLedger",
+                      );
+                    }
+                  } else {
+                    const first = existingForSeat.find(
+                      (entry) =>
+                        (entry.attempt ?? DURABLE_MAX_ATTEMPTS_DEFAULT) === 1,
+                    );
+                    if (
+                      manifest.maxAttempts !== DURABLE_MAX_ATTEMPTS_MAX ||
+                      first === undefined ||
+                      !isConfirmedRetryReceipt(first.receipt)
+                    ) {
+                      throw new MatchStoreError(
+                        "invalid_state",
+                        "attempt 2 requires a confirmed 429/503 first-attempt receipt",
+                        "requestLedger",
+                      );
+                    }
+                    if (
+                      existingForSeat.some(
+                        (entry) => entry.attempt === DURABLE_MAX_ATTEMPTS_MAX,
+                      )
+                    ) {
+                      throw new MatchStoreError(
+                        "invalid_state",
+                        "retry attempt is already reserved",
+                        "requestLedger",
+                      );
+                    }
+                  }
+                  if (
+                    snapshot.budget.requestsReserved >=
+                    snapshot.budget.maxRequests
+                  ) {
+                    throw new MatchStoreError(
+                      "invalid_state",
+                      "request budget is exhausted",
+                      "requestLedger",
+                    );
+                  }
+                  if (
+                    attempt === DURABLE_MAX_ATTEMPTS_MAX &&
+                    readPauseRequest(store, id)
+                  ) {
+                    // Explicit orderly suppression for a second recovery
+                    // attempt arriving after a pause marker; no budget or
+                    // reservation mutation and distinct from fatal IO errors.
+                    throw new ConfiguredReserveAdmissionClosedError("pause");
+                  }
+                  const next = cloneSnapshot(snapshot);
+                  next.version += 1;
+                  next.status = "running";
+                  const reservation: StoredReservation =
+                    manifest.maxAttempts === DURABLE_MAX_ATTEMPTS_MAX
+                      ? { round: displayRound, actorId, attempt }
+                      : { round: displayRound, actorId };
+                  next.budget = {
+                    ...next.budget,
+                    requestsReserved: next.budget.requestsReserved + 1,
+                    reservations: sortReservations([
+                      ...next.budget.reservations,
+                      reservation,
+                    ]),
+                  };
+                  snapshot = cloneSnapshot(writeMatchSnapshot(store, id, next));
+                },
+                ...(manifest.maxAttempts === DURABLE_MAX_ATTEMPTS_MAX
+                  ? { recordAttempt }
+                  : {}),
+              };
+            })()
           : undefined;
 
       const hooks: MatchResumeHooks = {
@@ -845,13 +1117,12 @@ export async function runMatchJob(
               "onDecision.round",
             );
           }
-          const normalized = normalizeStoredDecision(
-            record,
-            displayRound,
-            manifest.playerCount,
-          );
-          if (displayRound <= snapshot.committedRounds) {
-            // Late responses can never overwrite an already committed round.
+          if (
+            snapshot.status === "completed" ||
+            displayRound <= snapshot.committedRounds
+          ) {
+            // Late responses can never overwrite committed/closed state or
+            // fail an already successful game.
             return;
           }
           if (displayRound !== snapshot.committedRounds + 1) {
@@ -861,6 +1132,11 @@ export async function runMatchJob(
               "onDecision.round",
             );
           }
+          const normalized = normalizeStoredDecision(
+            record,
+            displayRound,
+            manifest.playerCount,
+          );
           const roundKey = String(displayRound);
           const existing = snapshot.decisionsByRound[roundKey]?.[normalized.actorId];
           if (existing !== undefined) {
@@ -889,6 +1165,14 @@ export async function runMatchJob(
               "committed prefix must be a string",
               "onRoundCommitted",
             );
+          }
+          if (
+            snapshot.prefixBytes !== "" &&
+            bytes === snapshot.prefixBytes
+          ) {
+            // Late duplicate commit notification for already committed state
+            // is a harmless no-op (never rewrites/fails committed game).
+            return;
           }
           if (
             snapshot.prefixBytes !== "" &&
