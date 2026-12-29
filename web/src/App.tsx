@@ -5,10 +5,11 @@ import type { ConfigIssue, PlayerConfig } from "../../src/player-config.ts";
 import { simulate } from "../../src/simulate.ts";
 import {
   BenchmarkPage,
-  benchmarkPageLabels,
   createBenchmarkUiState,
   type BenchmarkUiState,
 } from "./BenchmarkPage.tsx";
+import { LandingPage } from "./LandingPage.tsx";
+import { navigationText } from "./navigation-i18n.ts";
 import {
   buildReplay,
   deriveRoundDetails,
@@ -81,6 +82,8 @@ import {
 } from "./viewer-import.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 4] as const;
+
+type AppPage = "home" | "play" | "history" | "settings" | "benchmark";
 
 type Translate = (
   key: MessageKey,
@@ -1037,9 +1040,7 @@ function SettingsPage({
 }
 
 export function App() {
-  const [page, setPage] = useState<"play" | "settings" | "benchmark">(
-    "play",
-  );
+  const [page, setPage] = useState<AppPage>("home");
   const [benchmarkUi, setBenchmarkUi] = useState<BenchmarkUiState>(() =>
     createBenchmarkUiState(),
   );
@@ -1099,6 +1100,7 @@ export function App() {
     }),
   );
   const tr = translator(language);
+  const navText = navigationText(language);
 
   const previewFrame = useMemo(() => makePreviewFrame(), []);
 
@@ -1144,8 +1146,11 @@ export function App() {
     }
   };
 
-  const navigateToPage = (nextPage: "play" | "settings" | "benchmark") => {
-    if (shouldInvalidateViewerImportOnNavigation(page, nextPage)) {
+  const navigateToPage = (nextPage: AppPage) => {
+    if (
+      shouldInvalidateViewerImportOnNavigation(page, nextPage) ||
+      (page === "history" && nextPage !== "history")
+    ) {
       viewerImportSessionRef.current?.invalidate();
     }
     if (nextPage === "settings") {
@@ -1280,6 +1285,16 @@ export function App() {
     setPlayerPresetNotice(result.notice);
   };
 
+  const viewerImportPanel = (
+    <ViewerImportPanel
+      language={language}
+      error={viewerImportError}
+      imported={importedMatch}
+      onFileSelected={handleViewerFileSelected}
+      onExitImported={exitImportedReplay}
+    />
+  );
+
   const totalRounds = replay === null ? 0 : replay.rounds.length;
   const safeCursor = replay === null ? 0 : Math.min(cursor, totalRounds);
   const currentFrame =
@@ -1343,6 +1358,14 @@ export function App() {
         <nav className="page-nav" aria-label={tr("navLabel")}>
           <button
             type="button"
+            className={page === "home" ? "nav-tab is-active" : "nav-tab"}
+            aria-current={page === "home" ? "page" : undefined}
+            onClick={() => navigateToPage("home")}
+          >
+            {navText.navHome}
+          </button>
+          <button
+            type="button"
             className={`nav-tab ${page === "play" ? "is-active" : ""}`}
             aria-current={page === "play" ? "page" : undefined}
             onClick={() => navigateToPage("play")}
@@ -1351,11 +1374,11 @@ export function App() {
           </button>
           <button
             type="button"
-            className={`nav-tab ${page === "settings" ? "is-active" : ""}`}
-            aria-current={page === "settings" ? "page" : undefined}
-            onClick={openSettings}
+            className={page === "history" ? "nav-tab is-active" : "nav-tab"}
+            aria-current={page === "history" ? "page" : undefined}
+            onClick={() => navigateToPage("history")}
           >
-            {tr("navSettings")}
+            {navText.navHistory}
           </button>
           <button
             type="button"
@@ -1367,12 +1390,30 @@ export function App() {
             aria-current={page === "benchmark" ? "page" : undefined}
             onClick={() => navigateToPage("benchmark")}
           >
-            {benchmarkPageLabels(language).navLabel}
+            {navText.navLeaderboard}
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${page === "settings" ? "is-active" : ""}`}
+            aria-current={page === "settings" ? "page" : undefined}
+            onClick={openSettings}
+          >
+            {tr("navSettings")}
           </button>
         </nav>
       </header>
 
-      {page === "settings" ? (
+      {page === "home" ? (
+        <LandingPage
+          language={language}
+          onStartPractice={startMatch}
+          onOpenPlay={() => navigateToPage("play")}
+          onOpenSettings={openSettings}
+          onOpenModelMatches={() => navigateToPage("history")}
+          onOpenHistory={() => navigateToPage("history")}
+          onOpenLeaderboard={() => navigateToPage("benchmark")}
+        />
+      ) : page === "settings" ? (
         <SettingsPage
           settings={draft}
           onChange={updateDraft}
@@ -1392,6 +1433,22 @@ export function App() {
           onBack={() => navigateToPage("play")}
           language={language}
         />
+      ) : page === "history" ? (
+        <main className="history-page" aria-labelledby="history-page-title">
+          <header className="history-head">
+            <p className="eyebrow">{navText.historyPageEyebrow}</p>
+            <h1 id="history-page-title">{navText.historyPageTitle}</h1>
+            <p className="lede">{navText.historyPageLede}</p>
+          </header>
+          <div className="history-grid">
+            <div className="history-column" data-history-section="matches">
+              <ResumableMatchesPanel language={language} />
+            </div>
+            <div className="history-column" data-history-section="import">
+              {viewerImportPanel}
+            </div>
+          </div>
+        </main>
       ) : page === "benchmark" ? (
         <BenchmarkPage
           language={language}
@@ -1499,15 +1556,7 @@ export function App() {
               </p>
             )}
 
-            <ViewerImportPanel
-              language={language}
-              error={viewerImportError}
-              imported={importedMatch}
-              onFileSelected={handleViewerFileSelected}
-              onExitImported={exitImportedReplay}
-            />
-
-            <ResumableMatchesPanel language={language} />
+            {viewerImportPanel}
 
             {isReplay ? (
               <div
