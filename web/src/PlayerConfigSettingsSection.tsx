@@ -37,7 +37,8 @@ export interface PlayerConfigSettingsSectionProps {
  * Mounted inside the existing grouped Settings page (no new top tab). Reuses
  * `PlayerSettings` for field editing and the shared `src/player-config.ts`
  * validator/normalizer through `player-config-settings.ts`. Draft/export is
- * labelled fake-CLI-only; Start on the Play page remains local script-only.
+ * labelled CLI configuration export (--driver fake / --driver openai); Web
+ * Start on the Play page remains local Script-only.
  */
 export function PlayerConfigSettingsSection({
   draft,
@@ -95,7 +96,7 @@ export function PlayerConfigSettingsSection({
       <div className="player-config-settings-notes">
         <p
           className="player-config-settings-note is-warn"
-          data-note="fake-cli-only"
+          data-note="cli-config-export"
         >
           {text.fakeCliOnlyNote}
         </p>

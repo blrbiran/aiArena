@@ -166,17 +166,46 @@ test("labels and static field-level errors localize in EN and zh-CN", () => {
     assert.ok(en[key].length > 0, `${key} en empty`);
     assert.ok(zh[key].length > 0, `${key} zh empty`);
   }
-  assert.equal(en.groupLegend, "Players & providers (draft)");
-  assert.equal(zh.groupLegend, "玩家与提供商（草稿）");
-  assert.match(en.fakeCliOnlyNote, /fake CLI/i);
-  assert.match(zh.fakeCliOnlyNote, /假 CLI/);
-  assert.match(en.startLocalNote, /local script/i);
-  assert.match(zh.startLocalNote, /本地脚本/);
-  assert.match(en.fixedTeamNote, /fixed-team draft.*offline fake CLI/i);
-  assert.match(zh.fixedTeamNote, /固定队伍草稿.*离线假 CLI/);
+  assert.equal(en.groupLegend, "Players & providers (CLI configuration export)");
+  assert.equal(zh.groupLegend, "玩家与提供商（CLI 配置导出）");
+  assert.match(en.fakeCliOnlyNote, /CLI configuration export/i);
+  assert.match(en.fakeCliOnlyNote, /--driver fake/);
+  assert.match(en.fakeCliOnlyNote, /--driver openai/);
+  assert.match(en.fakeCliOnlyNote, /environment credentials/i);
+  assert.match(en.fakeCliOnlyNote, /budget/i);
+  assert.match(en.fakeCliOnlyNote, /no hardcoded|never.*hardcodes/i);
+  assert.match(zh.fakeCliOnlyNote, /CLI 配置导出/);
+  assert.match(zh.fakeCliOnlyNote, /--driver fake/);
+  assert.match(zh.fakeCliOnlyNote, /--driver openai/);
+  assert.match(zh.fakeCliOnlyNote, /环境变量凭证/);
+  assert.match(zh.fakeCliOnlyNote, /预算/);
+  assert.match(zh.fakeCliOnlyNote, /硬编码/);
+  assert.match(en.startLocalNote, /Web Start.*script-only/i);
+  assert.match(en.startLocalNote, /local.*script simulation/i);
+  assert.match(zh.startLocalNote, /「开始」仍仅限脚本/);
+  assert.match(en.fixedTeamNote, /fixed-team draft.*CLI configuration/i);
+  assert.match(en.fixedTeamNote, /--driver fake/);
+  assert.match(en.fixedTeamNote, /--driver openai/);
+  assert.match(zh.fixedTeamNote, /固定队伍草稿.*CLI 配置/);
+  assert.match(zh.fixedTeamNote, /--driver fake/);
+  assert.match(zh.fixedTeamNote, /--driver openai/);
   assert.match(en.fixedTeamNote, /2 to player-count distinct (?:user-defined )?team labels/i);
   assert.match(en.fixedTeamNote, /3 teams|singleton/i);
   assert.match(zh.fixedTeamNote, /2 到玩家人数支不同(?:自定义)?队伍标签/);
+  for (const value of Object.values(en)) {
+    assert.doesNotMatch(
+      value,
+      /offline fake CLI only|fake CLI only|fake-only/i,
+      `stale fake-only copy: ${value}`,
+    );
+  }
+  for (const value of Object.values(zh)) {
+    assert.doesNotMatch(
+      value,
+      /仅用于离线假 CLI|仅限假 CLI|仅用于假 CLI|假 CLI 仅/,
+      `stale fake-only copy: ${value}`,
+    );
+  }
   assert.match(en.lede, /two to four players/i);
   assert.match(
     localizePlayerConfigIssue({ code: "fixed_team_count" }, "en"),
@@ -344,7 +373,7 @@ test("invalid JSON/schema input reports static field errors without modifying th
   assert.equal(initial.players.every((player) => player.driver === "script"), true);
 });
 
-test("fixed-team drafts remain editable/validated and point to offline fake CLI execution", () => {
+test("fixed-team drafts remain editable/validated and point to CLI configuration export", () => {
   const parsed = parsePlayerConfigJson(
     JSON.stringify({
       teamMode: "fixed",
@@ -363,8 +392,10 @@ test("fixed-team drafts remain editable/validated and point to offline fake CLI 
   const markup = renderSection("en", {
     draft: parsed.ok ? parsed.config : exampleConfig(),
   });
-  assert.match(markup, /Export a fixed-team draft.*offline fake CLI/i);
-  assert.match(markup, /Play page still runs the local free-for-all demo/i);
+  assert.match(markup, /Export a fixed-team draft.*CLI configuration/i);
+  assert.match(markup, /--driver fake/);
+  assert.match(markup, /--driver openai/);
+  assert.match(markup, /Play page still runs only the local free-for-all Script demo/i);
 
   const threeTeams = parsePlayerConfigJson(
     JSON.stringify({
@@ -439,9 +470,21 @@ test("integration section renders both locales, field errors, exported JSON and 
     exportedJson: exported,
   });
   assert.match(enMarkup, /data-section="player-config-settings"/);
-  assert.match(enMarkup, /Players, providers &amp; JSON round-trip/);
-  assert.match(enMarkup, /fake CLI only/i);
-  assert.match(enMarkup, /Start on the Play page still runs only the built-in local script simulation/);
+  assert.match(enMarkup, /Players, providers &amp; CLI configuration export/);
+  assert.match(enMarkup, /CLI configuration export/i);
+  assert.match(enMarkup, /--driver fake/);
+  assert.match(enMarkup, /--driver openai/);
+  assert.match(enMarkup, /environment credentials/i);
+  assert.match(enMarkup, /explicit budget/i);
+  assert.match(enMarkup, /data-note="cli-config-export"/);
+  assert.doesNotMatch(
+    enMarkup,
+    /offline fake CLI only|fake CLI only|fake-only/i,
+  );
+  assert.match(
+    enMarkup,
+    /Web Start on the Play page remains script-only: it runs only the built-in local Script simulation/,
+  );
   assert.match(enMarkup, /data-note="fixed-team"/);
   assert.match(enMarkup, /environment variable NAME/);
   assert.match(enMarkup, /data-action="load-player-config-json"/);
@@ -468,9 +511,15 @@ test("integration section renders both locales, field errors, exported JSON and 
     errors,
     status: "error",
   });
-  assert.match(zhMarkup, /玩家、提供商与 JSON 往返/);
-  assert.match(zhMarkup, /仅用于离线假 CLI/);
-  assert.match(zhMarkup, /「开始」仍只运行内置的本地脚本模拟/);
+  assert.match(zhMarkup, /玩家、提供商与 CLI 配置导出/);
+  assert.match(zhMarkup, /CLI 配置导出/);
+  assert.match(zhMarkup, /--driver fake/);
+  assert.match(zhMarkup, /--driver openai/);
+  assert.match(zhMarkup, /环境变量凭证/);
+  assert.match(zhMarkup, /预算/);
+  assert.match(zhMarkup, /data-note="cli-config-export"/);
+  assert.doesNotMatch(zhMarkup, /仅用于离线假 CLI|仅限假 CLI|假 CLI 仅/);
+  assert.match(zhMarkup, /网页「开始」仍仅限脚本：只运行内置本地脚本模拟/);
   assert.match(zhMarkup, /players\[0\]\.model: OpenAI 驱动需要填写模型。/);
   assert.match(zhMarkup, /providers\[0\]\.apiKeyEnv: 这里只能填写环境变量名称/);
   assert.match(zhMarkup, /输入被拒绝；已验证的草稿未被修改。/);
@@ -539,7 +588,12 @@ test("preset buttons, help, notices and no-profile guidance localize in EN and z
   assert.match(enMarkup, /data-action="apply-four-model-preset"/);
   assert.match(enMarkup, /Script preset \(no providers\)/);
   assert.match(enMarkup, /Four-model preset \(4 teams\)/);
-  assert.match(enMarkup, /offline CLI/i);
+  assert.match(enMarkup, /CLI use/i);
+  assert.match(enMarkup, /--driver fake/);
+  assert.match(enMarkup, /--driver openai/);
+  assert.match(enMarkup, /environment credentials/i);
+  assert.match(enMarkup, /budget/i);
+  assert.match(enMarkup, /Web Start remains Script-only/i);
   assert.match(enMarkup, /Start.*local.*script simulation/i);
   assert.doesNotMatch(enMarkup, /Start[^.]*runs? (a )?real model/i);
 
@@ -548,7 +602,12 @@ test("preset buttons, help, notices and no-profile guidance localize in EN and z
   assert.match(zhMarkup, /data-action="apply-four-model-preset"/);
   assert.match(zhMarkup, /脚本预设/);
   assert.match(zhMarkup, /四模型预设/);
-  assert.match(zhMarkup, /离线 CLI/);
+  assert.match(zhMarkup, /CLI 使用/);
+  assert.match(zhMarkup, /--driver fake/);
+  assert.match(zhMarkup, /--driver openai/);
+  assert.match(zhMarkup, /环境变量凭证/);
+  assert.match(zhMarkup, /预算/);
+  assert.match(zhMarkup, /网页「开始」仍仅限脚本/);
   assert.match(zhMarkup, /「开始」[^。]*本地脚本模拟/);
   assert.doesNotMatch(zhMarkup, /「开始」[^。]*运行真实模型/);
 
@@ -567,9 +626,13 @@ test("preset buttons, help, notices and no-profile guidance localize in EN and z
 
   const modelEn = renderSection("en", { presetNotice: "model_applied" });
   assert.match(modelEn, /data-preset-notice="model_applied"/);
-  assert.match(modelEn, /Web Start does not run models/);
+  assert.match(modelEn, /--driver fake/);
+  assert.match(modelEn, /--driver openai/);
+  assert.match(modelEn, /Web Start remains Script-only and never calls a model/);
   const modelZh = renderSection("zh-CN", { presetNotice: "model_applied" });
-  assert.match(modelZh, /网页「开始」不会运行模型/);
+  assert.match(modelZh, /--driver fake/);
+  assert.match(modelZh, /--driver openai/);
+  assert.match(modelZh, /网页「开始」仍仅限脚本.*不会调用模型/);
 
   const scriptEn = renderSection("en", { presetNotice: "script_applied" });
   assert.match(scriptEn, /model draft is preserved/i);
