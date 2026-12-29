@@ -413,8 +413,11 @@ The **New Match** page starts offline practice or an operator-approved template
 token check); **History** is the sole saved-match job list from the same local
 private match store used by the CLI (default `~/.aiArena/matches`, or the
 `AI_ARENA_MATCH_STORE` environment override; operators/tests can select an
-isolated root with `--match-store <dir>`). History supports pause/resume,
-direct **Watch replay** for completed jobs through the same bounded export route
+isolated root with `--match-store <dir>`). Protocol-blocked read-only jobs show
+a localized read-only reason and never offer Resume; an unexpected resume race
+maps `resume_blocked` to the localized protocol-unsupported error. History
+supports pause/resume, direct **Watch replay** for completed jobs through the
+same bounded export route
 and viewer-import validation, download/export, completed-match scorecard, and
 local file import. New Match's template section and History's job list share one
 polling/data/mutation hook and one replay-ingestion session/generation guard.

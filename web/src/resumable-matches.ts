@@ -7,6 +7,11 @@ import {
   VIEWER_IMPORT_MAX_BYTES,
   ViewerImportError,
 } from "./viewer-import.ts";
+import {
+  RESUMABLE_MATCH_RESUME_BLOCKED_CODE,
+  isResumeBlockedReason,
+  resumableProtocolErrorMessageKey,
+} from "./resume-readonly.ts";
 
 export const RESUMABLE_MATCHES_ENDPOINT = "/api/matches";
 export const RESUMABLE_MATCH_REQUEST_HEADER = "X-AI-Arena-Request";
@@ -37,6 +42,8 @@ export interface ResumableMatchSummary {
   readonly canPause: boolean;
   readonly canResume: boolean;
   readonly exportAvailable: boolean;
+  readonly readOnly?: boolean;
+  readonly resumeBlockedReason?: string;
 }
 
 export interface ResumableMatchBudgetSummary {
@@ -69,6 +76,7 @@ export type ResumableMatchesErrorCode =
   | "unavailable"
   | "invalid_request"
   | "precondition"
+  | "resume_blocked"
   | "server_error";
 
 export class ResumableMatchesClientError extends Error {
@@ -150,6 +158,8 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
     canPause,
     canResume,
     exportAvailable,
+    readOnly,
+    resumeBlockedReason,
   } = value;
   if (
     !isValidMatchId(id) ||
@@ -162,8 +172,21 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
     !isNonNegativeSafeInteger(interruptedResponses) ||
     typeof canPause !== "boolean" ||
     typeof canResume !== "boolean" ||
-    typeof exportAvailable !== "boolean"
+    typeof exportAvailable !== "boolean" ||
+    (readOnly !== undefined && typeof readOnly !== "boolean") ||
+    (resumeBlockedReason !== undefined &&
+      !isResumeBlockedReason(resumeBlockedReason)) ||
+    (readOnly === false && resumeBlockedReason !== undefined)
   ) {
+    throw invalidResponse();
+  }
+  const normalizedReadOnly =
+    readOnly === true || resumeBlockedReason !== undefined
+      ? true
+      : readOnly === false
+        ? false
+        : undefined;
+  if (normalizedReadOnly === true && canResume) {
     throw invalidResponse();
   }
   return Object.freeze({
@@ -178,6 +201,12 @@ export function parseResumableMatch(value: unknown): ResumableMatchSummary {
     canPause,
     canResume,
     exportAvailable,
+    ...(normalizedReadOnly === undefined
+      ? {}
+      : { readOnly: normalizedReadOnly }),
+    ...(resumeBlockedReason === undefined
+      ? {}
+      : { resumeBlockedReason }),
   });
 }
 
@@ -326,6 +355,29 @@ async function readJsonResponse(response: Response): Promise<unknown> {
     );
   }
   if (!response.ok) {
+    let errorCode: unknown;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (
+        isPlainObject(parsed) &&
+        isPlainObject(parsed.error) &&
+        typeof parsed.error.code === "string"
+      ) {
+        errorCode = parsed.error.code;
+      }
+    } catch {
+      // Non-JSON error bodies stay opaque; never echo raw response text.
+    }
+    if (
+      response.status === 409 &&
+      errorCode === RESUMABLE_MATCH_RESUME_BLOCKED_CODE
+    ) {
+      throw new ResumableMatchesClientError(
+        "resume_blocked",
+        "Match is read-only because its saved protocol cannot be resumed on this runtime",
+        response.status,
+      );
+    }
     throw new ResumableMatchesClientError(
       errorCodeFor(response.status),
       `Match API request failed with status ${response.status}`,
@@ -675,6 +727,8 @@ export function resumableMatchesErrorMessageKey(
       return "resumableErrorInvalidRequest";
     case "precondition":
       return "resumableErrorPrecondition";
+    case "resume_blocked":
+      return resumableProtocolErrorMessageKey();
     case "server_error":
       return "resumableErrorServer";
   }

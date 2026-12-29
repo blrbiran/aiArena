@@ -108,6 +108,22 @@
   color: #b91c1c;
 }
 
+
+.resumable-phase-blocked {
+  color: #92400e;
+}
+
+.resumable-readonly-note {
+  margin: 8px 0 0;
+  padding: 7px 9px;
+  border-left: 3px solid #92400e;
+  border-radius: 8px;
+  background: rgba(146, 64, 14, 0.08);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .resumable-match-stats {
   display: flex;
   flex-wrap: wrap;

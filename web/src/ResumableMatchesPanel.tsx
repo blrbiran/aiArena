@@ -26,6 +26,10 @@ import {
   viewerImportErrorMessage,
 } from "./viewer-import.ts";
 import { defaultTemplateSelection } from "./resumable-template-selection.ts";
+import {
+  resumeBlockedReasonMessageKey,
+  resumeBlockedTitleMessageKey,
+} from "./resume-readonly.ts";
 import "./resumable-matches.css";
 
 export type ResumableMatchesMode = "all" | "start" | "jobs";
@@ -539,18 +543,23 @@ export function ResumableMatchesPanel({
             {matches.map((match) => {
               const matchBusy = busyMatchId === match.id;
               const watchBusy = watchBusyMatchId === match.id;
+              const resumeBlockedReason = match.resumeBlockedReason;
+              const resumeBlocked = resumeBlockedReason !== undefined;
               return (
                 <li
                   key={match.id}
                   className="resumable-match-card"
                   data-phase={match.phase}
+                  data-readonly={match.readOnly === true ? "true" : undefined}
                 >
                   <div className="resumable-match-head">
                     <code className="resumable-match-id">{match.id}</code>
                     <span
-                      className={`resumable-phase-badge resumable-phase-${match.phase}`}
+                      className={`resumable-phase-badge resumable-phase-${match.phase}${resumeBlocked ? " resumable-phase-blocked" : ""}`}
                     >
-                      {tr(resumableMatchPhaseMessageKey(match.phase))}
+                      {resumeBlocked
+                        ? tr(resumeBlockedTitleMessageKey())
+                        : tr(resumableMatchPhaseMessageKey(match.phase))}
                     </span>
                   </div>
                   <dl className="resumable-match-stats">
@@ -576,6 +585,15 @@ export function ResumableMatchesPanel({
                       })}</dt>
                     </div>
                   </dl>
+                  {resumeBlockedReason === undefined ? null : (
+                    <p
+                      className="resumable-readonly-note"
+                      role="note"
+                      data-resume-blocked="true"
+                    >
+                      {tr(resumeBlockedReasonMessageKey(resumeBlockedReason))}
+                    </p>
+                  )}
                   <div className="resumable-match-actions">
                     {match.canPause ? (
                       <button
@@ -589,7 +607,7 @@ export function ResumableMatchesPanel({
                         {matchBusy ? tr("resumableBusy") : tr("resumablePause")}
                       </button>
                     ) : null}
-                    {match.canResume ? (
+                    {match.canResume && match.resumeBlockedReason === undefined ? (
                       <button
                         type="button"
                         className="btn btn-control"
