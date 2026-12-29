@@ -34,7 +34,11 @@ const LEGACY_RULES_HASH =
   "0f65272fd54f2da5e0f24e265752aaaf7d7009ba4f441770ebfc3ffcefa76281";
 
 function newRules(patch: RulesetInput = {}): Ruleset {
-  return normalizeNewMatchRuleset(patch);
+  const damage = patch.damage ?? {};
+  return normalizeNewMatchRuleset({
+    ...patch,
+    damage: { continuePastTarget: false, ...damage },
+  });
 }
 
 interface PlayerSpec {

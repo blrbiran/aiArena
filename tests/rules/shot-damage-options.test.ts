@@ -37,11 +37,13 @@ interface ShotDamagePatch {
 }
 
 function newRules(patch: Record<string, unknown> = {}): Ruleset {
+  const damage = (patch.damage ?? {}) as Record<string, unknown>;
   return normalizeNewMatchRuleset({
     boardSize: 9,
     map: { obstacleDensityBps: 0, minSpawnDistance: 1 },
     maxRounds: 2,
     ...patch,
+    damage: { continuePastTarget: false, ...damage },
   } as RulesetInput);
 }
 
@@ -128,7 +130,10 @@ test("shot damage normalization: strict validation, canonical materialization, d
   assert.equal(hashCanonicalState(legacy), LEGACY_RULES_HASH);
   assert.deepEqual(Object.keys(legacy.damage).sort(), ["range", "table"]);
 
-  const postDefault = normalizeNewMatchRuleset({ ring: { enabled: false } });
+  const postDefault = normalizeNewMatchRuleset({
+    ring: { enabled: false },
+    damage: { continuePastTarget: false },
+  });
   assert.equal(postDefault.rulesVersion, POST_MOVE_SHOT_RULES_VERSION);
   assert.equal(hashCanonicalState(postDefault), POST_MOVE_DEFAULT_HASH);
   assert.equal("ring" in normalizeNewMatchRuleset(), true);

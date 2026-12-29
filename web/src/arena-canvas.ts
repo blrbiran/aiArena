@@ -134,7 +134,12 @@ export function deriveShotGeometry(
   const usableNumerator = Number.isFinite(stopFraction.numerator)
     ? stopFraction.numerator
     : usableDenominator;
-  const fraction = clamp01(usableNumerator / usableDenominator);
+  const rawFraction = usableNumerator / usableDenominator;
+  // Continuation shots may end beyond the aim cell (stopFraction > 1);
+  // preserve the exact endpoint while keeping negatives/non-finite bounded.
+  const fraction = Number.isFinite(rawFraction)
+    ? Math.max(0, rawFraction)
+    : 1;
   const end: BoardPoint = {
     x: start.x + (targetPoint.x - start.x) * fraction,
     y: start.y + (targetPoint.y - start.y) * fraction,

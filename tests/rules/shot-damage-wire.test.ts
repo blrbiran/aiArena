@@ -287,6 +287,7 @@ test("legacy v1 and existing post-move replay bytes stay fixed without retroacti
   const postMoveRules = normalizeNewMatchRuleset({
     maxRounds: 5,
     ring: { enabled: false },
+    damage: { continuePastTarget: false },
   });
   const postMove = simulate(42, 2, postMoveRules);
   const postMoveRaw = canonicalJsonl(createGameLog(postMove));

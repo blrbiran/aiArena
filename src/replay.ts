@@ -8,6 +8,7 @@ import {
   materializeAbstainReason,
   materializeAction,
   materializeEvent,
+  validateEventForRules,
   foldStateUpdates,
   stateUpdatesForRound,
 } from "./events.ts";
@@ -507,6 +508,22 @@ function verifyLog(raw: string, requireTerminal: boolean): VerifiedLog {
   for (let index = 1; index < records.length; index += 1) {
     const expectedRound = index;
     const parsed = parseRoundRecord(records[index], expectedRound, header.schema);
+    if (Array.isArray(parsed.events)) {
+      for (let eventIndex = 0; eventIndex < parsed.events.length; eventIndex += 1) {
+        try {
+          validateEventForRules(
+            parsed.events[eventIndex],
+            rules,
+            `round ${expectedRound}.events[${eventIndex}]`,
+          );
+        } catch (error) {
+          throw new ReplayError(
+            expectedRound,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
+    }
     if (expectedRound > rules.maxRounds) {
       throw new ReplayError(
         expectedRound,

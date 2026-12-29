@@ -139,6 +139,7 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     "flatDamage",
     "distinguishGrazes",
     "grazeDamageBps",
+    "continuePastTarget",
   ]);
   const hasShield = rawPatch.shield !== undefined;
   const shield = readSection(rawPatch.shield, "shield", [
@@ -383,6 +384,13 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
     }
     distinguishGrazesInput = damage.distinguishGrazes;
   }
+  let continuePastTargetInput: boolean | undefined;
+  if (damage.continuePastTarget !== undefined) {
+    if (typeof damage.continuePastTarget !== "boolean") {
+      throw new Error("damage.continuePastTarget must be a boolean");
+    }
+    continuePastTargetInput = damage.continuePastTarget;
+  }
   const grazeDamageBpsInput =
     damage.grazeDamageBps === undefined
       ? undefined
@@ -393,7 +401,9 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
           GRAZE_DAMAGE_BPS_FULL,
         );
   if (
-    (distanceFalloffInput === false || distinguishGrazesInput === true) &&
+    (distanceFalloffInput === false ||
+      distinguishGrazesInput === true ||
+      continuePastTargetInput === true) &&
     rulesVersion !== POST_MOVE_SHOT_RULES_VERSION
   ) {
     throw new Error(
@@ -526,6 +536,9 @@ export function normalizeRuleset(patch: RulesetInput = {}): Ruleset {
               grazeDamageBpsInput ?? DEFAULT_GRAZE_DAMAGE_BPS,
           }
         : {}),
+      ...(continuePastTargetInput === true
+        ? { continuePastTarget: true as const }
+        : {}),
     }),
     ...(hasShield
       ? {
@@ -569,8 +582,22 @@ export function normalizeNewMatchRuleset(
   const typedPatch = patch as RulesetInput;
   const ringInput: RingConfigInput =
     typedPatch.ring === undefined ? { enabled: true } : typedPatch.ring;
+  const rawDamage: unknown = (typedPatch as { readonly damage?: unknown }).damage;
+  const damageInput: RulesetInput["damage"] =
+    rawDamage === undefined
+      ? { continuePastTarget: true }
+      : isRecord(rawDamage)
+        ? {
+            ...(rawDamage as RulesetInput["damage"]),
+            continuePastTarget:
+              rawDamage.continuePastTarget === undefined
+                ? true
+                : (rawDamage.continuePastTarget as boolean),
+          }
+        : (rawDamage as RulesetInput["damage"]);
   return normalizeRuleset({
     ...typedPatch,
+    ...(damageInput === undefined ? {} : { damage: damageInput }),
     ring: ringInput,
     rulesVersion: POST_MOVE_SHOT_RULES_VERSION,
   });

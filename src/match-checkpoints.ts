@@ -26,6 +26,7 @@ import {
   ABSTAIN_DECISION_REASONS,
   GAME_LOG_ENGINE,
   GAME_LOG_SCHEMA_V2,
+  validateEventForRules,
   foldStateUpdates,
 } from "./events.ts";
 import {
@@ -847,12 +848,17 @@ function validatePrefixStructure(
   ) {
     throw matchError("corrupted_record", "log prefix header is invalid", "snapshot.prefixBytes");
   }
+  let prefixRules: Ruleset;
   try {
     if (
       hashCanonicalState(header.rules) !== header.rulesetHash ||
       hashCanonicalState(header.initialState) !== header.initialStateHash
     ) {
       throw new Error("header state hash mismatch");
+    }
+    prefixRules = normalizeRuleset(header.rules as RulesetInput);
+    if (canonicalJson(prefixRules) !== canonicalJson(header.rules)) {
+      throw new Error("header rules not normalized");
     }
   } catch {
     throw matchError("corrupted_record", "log prefix header hash is invalid", "snapshot.prefixBytes");
@@ -873,6 +879,13 @@ function validatePrefixStructure(
       throw matchError("corrupted_record", "log prefix round record is invalid", "snapshot.prefixBytes");
     }
     try {
+      for (let eventIndex = 0; eventIndex < round.events.length; eventIndex += 1) {
+        validateEventForRules(
+          round.events[eventIndex],
+          prefixRules,
+          `snapshot prefix round ${index} events[${eventIndex}]`,
+        );
+      }
       const folded = foldStateUpdates(
         foldedState,
         round.updates,
