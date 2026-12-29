@@ -1,3 +1,5 @@
+import type { RingConfig, RingConfigInput } from "./ring.ts";
+
 export type Coord = Readonly<{ row: number; col: number }>;
 
 export const CELL_OPEN = 0;
@@ -64,6 +66,7 @@ export interface RulesetInput {
   readonly damageTable?: readonly number[];
   readonly movement?: Readonly<{ collisionDamageHp?: number }>;
   readonly illegal?: Readonly<{ penaltyHp?: number; minHp?: number }>;
+  readonly ring?: RingConfigInput;
   readonly maxRounds?: number;
 }
 
@@ -118,6 +121,7 @@ export interface Ruleset {
   }>;
   readonly movement: Readonly<{ collisionDamageHp: number }>;
   readonly illegal: Readonly<{ penaltyHp: number; minHp: number }>;
+  readonly ring?: RingConfig;
   readonly maxRounds: number;
 }
 

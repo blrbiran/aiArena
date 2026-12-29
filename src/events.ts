@@ -245,6 +245,14 @@ const EVENT_FIELDS: Readonly<Record<string, readonly string[]>> = {
     "hpBefore",
     "hpAfter",
   ],
+  ringDamage: [
+    "type",
+    "round",
+    "actorId",
+    "amount",
+    "hpBefore",
+    "hpAfter",
+  ],
   reload: [
     "type",
     "round",
@@ -304,6 +312,47 @@ export function materializeEvent(value: unknown): GameEvent {
       throw new Error("shot.hitQuality is only allowed when outcome is hit");
     }
     out.hitQuality = quality;
+  }
+  if (type === "ringDamage") {
+    if (typeof out.actorId !== "string" || out.actorId.length === 0) {
+      throw new Error("event ringDamage.actorId must be a non-empty string");
+    }
+    for (const field of ["round", "amount", "hpBefore", "hpAfter"] as const) {
+      const fieldValue = out[field];
+      if (
+        typeof fieldValue !== "number" ||
+        !Number.isSafeInteger(fieldValue) ||
+        fieldValue < 0
+      ) {
+        throw new Error(
+          `event ringDamage.${field} must be a non-negative safe integer`,
+        );
+      }
+    }
+    if ((out.round as number) < 1) {
+      throw new Error("event ringDamage.round must be a positive integer");
+    }
+    if (
+      (out.amount as number) > (out.hpBefore as number) ||
+      (out.hpAfter as number) !==
+        (out.hpBefore as number) - (out.amount as number)
+    ) {
+      throw new Error(
+        "event ringDamage must satisfy hpAfter = hpBefore - amount with amount <= hpBefore",
+      );
+    }
+  }
+  if (type === "elimination") {
+    const cause = out.cause;
+    if (
+      cause !== "penalty" &&
+      cause !== "shot" &&
+      cause !== "collision" &&
+      cause !== "ultimate" &&
+      cause !== "ring"
+    ) {
+      throw new Error("event elimination.cause is not allowlisted");
+    }
   }
   out.type = type;
   return out as GameEvent;

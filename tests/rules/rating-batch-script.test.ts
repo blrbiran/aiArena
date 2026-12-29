@@ -517,8 +517,8 @@ test("predeclared positive fixture proves trajectory diagnostics detect real pol
   if (condition.caveat !== null) {
     assert.match(condition.caveat, /degenerate|certainty|descriptive/i);
   }
-  assert.equal(condition.roundCapRate, 0.1);
-  assert.equal(condition.diagnostics.roundCap.cappedMatches, 1);
+  assert.equal(condition.roundCapRate, 0);
+  assert.equal(condition.diagnostics.roundCap.cappedMatches, 0);
 });
 
 test("CLI summary.json carries status, caveat, cap rate, and unavailable tie marker", () => {

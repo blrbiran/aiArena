@@ -128,9 +128,10 @@ test("shot damage normalization: strict validation, canonical materialization, d
   assert.equal(hashCanonicalState(legacy), LEGACY_RULES_HASH);
   assert.deepEqual(Object.keys(legacy.damage).sort(), ["range", "table"]);
 
-  const postDefault = normalizeNewMatchRuleset();
+  const postDefault = normalizeNewMatchRuleset({ ring: { enabled: false } });
   assert.equal(postDefault.rulesVersion, POST_MOVE_SHOT_RULES_VERSION);
   assert.equal(hashCanonicalState(postDefault), POST_MOVE_DEFAULT_HASH);
+  assert.equal("ring" in normalizeNewMatchRuleset(), true);
   assert.deepEqual(Object.keys(postDefault.damage).sort(), ["range", "table"]);
 
   const baseline = newRules();

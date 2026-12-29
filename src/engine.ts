@@ -5,6 +5,10 @@ import type { ExactFraction } from "./geometry.ts";
 import { observation } from "./observation.ts";
 import type { Observation } from "./observation.ts";
 import {
+  computeRingBounds,
+  ringCellDamage,
+} from "./ring.ts";
+import {
   DEFAULT_FLAT_DAMAGE,
   DEFAULT_GRAZE_DAMAGE_BPS,
   GRAZE_DAMAGE_BPS_FULL,
@@ -397,7 +401,7 @@ export function resolveRound(
   const waitIds: string[] = [];
   const eliminatedThisRound = new Map<
     string,
-    "penalty" | "shot" | "collision" | "ultimate"
+    "penalty" | "shot" | "collision" | "ultimate" | "ring"
   >();
 
   // Phase 1: validation, illegal penalties and runner abstain.
@@ -947,6 +951,44 @@ export function resolveRound(
       work.energyGain += charge;
     }
     events.push({ type: "wait", round, actorId, charge });
+  }
+
+  // Phase 7: ring damage settles after combat, collision, reload and wait,
+  // and before passive survival energy reward / ranking. Geometry is O(1);
+  // no per-cell board allocation occurs here.
+  if (rules.ring !== undefined) {
+    const ringBounds = computeRingBounds({
+      boardSize: rules.boardSize,
+      round,
+      config: rules.ring,
+    });
+    for (const player of stable) {
+      const work = workById.get(player.id)!;
+      if (!work.alive) {
+        continue;
+      }
+      const damage = ringCellDamage(work.position, ringBounds);
+      if (damage <= 0) {
+        continue;
+      }
+      const hpBefore = work.hp;
+      const amount = Math.min(hpBefore, damage);
+      work.hp = hpBefore - amount;
+      events.push({
+        type: "ringDamage",
+        round,
+        actorId: player.id,
+        amount,
+        hpBefore,
+        hpAfter: work.hp,
+      });
+      if (work.hp <= 0 && work.alive) {
+        work.alive = false;
+        if (!eliminatedThisRound.has(player.id)) {
+          eliminatedThisRound.set(player.id, "ring");
+        }
+      }
+    }
   }
 
   // Optional passive survival charge, capped with the same energy budget.
