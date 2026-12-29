@@ -94,12 +94,16 @@ async function loadBenchmarkPage(): Promise<BenchmarkPageModule> {
     const parserUrl = pathToFileURL(
       path.join(WEB_ROOT, "src", "script-batch-summary.ts"),
     ).href;
+    const libraryUrl = pathToFileURL(
+      path.join(WEB_ROOT, "src", "benchmark-library.ts"),
+    ).href;
     const batchUrl = pathToFileURL(batchFile).href;
     let pageSource = rewriteReactImports(transpileFile("BenchmarkPage.tsx"));
     pageSource = pageSource
       .replaceAll('"./BatchResults.tsx"', JSON.stringify(batchUrl))
       .replaceAll("/BatchResults.tsx", "/BatchResults.mjs")
-      .replaceAll('"./script-batch-summary.ts"', JSON.stringify(parserUrl));
+      .replaceAll('"./script-batch-summary.ts"', JSON.stringify(parserUrl))
+      .replaceAll('"./benchmark-library.ts"', JSON.stringify(libraryUrl));
     const pageFile = path.join(scratch, "BenchmarkPage.mjs");
     writeFileSync(pageFile, pageSource, "utf8");
     return (await import(
@@ -423,6 +427,45 @@ test("oversized files are bounded before reading and labels exist in both langua
     "string",
   );
   assert.ok(SCRIPT_BATCH_SUMMARY_MAX_BYTES > 0);
+});
+
+test("saved library reports render automatically as producer-declared script evidence with no model ranking", async () => {
+  const { raw, cleanup } = generateNeutralSummary();
+  try {
+    const imported = applyScriptBatchText(null, raw, "summary.json");
+    assert.equal(imported.error, null);
+    assert.ok(imported.state !== null);
+    const page = await loadBenchmarkPage();
+    const state = {
+      ...page.createBenchmarkUiState(),
+      library: {
+        status: "ready",
+        reports: [
+          {
+            id: `benchmark:${"b".repeat(64)}`,
+            summary: imported.state.summary,
+          },
+        ],
+        error: null,
+      },
+    };
+    const en = renderPage(page, { language: "en", state });
+    assert.match(en, /No eligible model ranking yet/);
+    assert.match(en, /Saved local reports/);
+    assert.match(en, /Saved local library report/);
+    assert.match(en, /NOT verified logs/i);
+    assert.match(en, /not replay-verified/i);
+    assert.match(en, /Insufficient \/ undecided/);
+    assert.match(en, /<details class="benchmark-advanced-import">/);
+    assert.doesNotMatch(en, /<details class="benchmark-advanced-import" open/);
+    const zh = renderPage(page, { language: "zh-CN", state });
+    assert.match(zh, /暂无合格模型排名/);
+    assert.match(zh, /本机已保存报告/);
+    assert.match(zh, /非回放验证/);
+    assert.match(zh, /尚未载入脚本批处理摘要|已导入/);
+  } finally {
+    cleanup();
+  }
 });
 
 test("controlled benchmark state preserves a loaded report across tab navigation without storage", async () => {

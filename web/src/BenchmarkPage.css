@@ -205,12 +205,77 @@
   white-space: nowrap;
 }
 
+.benchmark-model-ranking,
+.benchmark-library {
+  margin: 14px 0 0;
+  padding: 12px 14px 14px;
+  border: 2px solid var(--ink, #2b2925);
+  border-radius: 18px;
+  background: var(--cream, #fff7e6);
+  box-shadow: 0 4px 0 rgba(43, 41, 37, 0.16);
+  min-width: 0;
+}
+
+.benchmark-model-ranking {
+  background: #f4e8cf;
+}
+
+.benchmark-model-ranking h2,
+.benchmark-library h2 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.2;
+}
+
+.benchmark-model-ranking p,
+.benchmark-library-lede {
+  margin: 6px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: #433a2c;
+}
+
+.benchmark-library-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.benchmark-library-loading {
+  margin: 10px 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-soft, #5c4a33);
+}
+
+.benchmark-advanced-import {
+  margin: 14px 0 0;
+  padding: 8px 12px;
+  border: 1.5px solid rgba(43, 41, 37, 0.3);
+  border-radius: 14px;
+  min-width: 0;
+}
+
+.benchmark-advanced-import > summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 800;
+  line-height: 1.4;
+}
+
+.benchmark-advanced-import .benchmark-import {
+  margin-top: 10px;
+}
+
 @media (max-width: 480px) {
   .benchmark-page {
     padding: 8px 12px 6px;
   }
 
-  .benchmark-import {
+  .benchmark-import,
+  .benchmark-model-ranking,
+  .benchmark-library {
     padding: 10px;
     border-radius: 14px;
   }

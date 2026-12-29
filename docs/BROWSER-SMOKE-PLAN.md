@@ -79,9 +79,16 @@ finishing.
      its exit action should return to History; local file imports keep the
      local-file-only hint and local Script Start exit. This is the current
      replay/history path; there is no external-multi-match leaderboard.
-   - Open **Leaderboard** and load a fresh offline script-batch `summary.json`
-     (command in `docs/RUNBOOK.md`); verify it is labeled as offline script
-     evidence, not a model leaderboard, and survives tab switches in memory.
+   - Create a fresh offline script-batch run without `--out` (or point
+     `AI_ARENA_BENCHMARK_LIBRARY`/`--benchmark-library` at an isolated root),
+     open **Leaderboard**, and verify saved local reports load automatically
+     without a file chooser; verify the page labels them producer-declared
+     script evidence (not replay-verified, not a model ranking), shows no
+     eligible model ranking yet, keeps advanced file/paste import collapsed,
+     and keeps loaded reports across tab switches in memory. `GET /api/benchmarks`
+     must be loopback same-origin read-only, reject symlink/nonregular/corrupt/
+     bounded-violation entries without leaking paths, dedupe identical reports,
+     and never mutate or replay logs.
    - In **New Match**, confirm the explicit **Offline practice** / **Approved
      template** choice, default no paid/model template selection, budget
      summary and explicit confirmation for approved templates. In **History**,

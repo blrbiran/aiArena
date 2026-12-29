@@ -16,6 +16,7 @@ import {
   type WebMatchTemplate,
 } from "./web-match-api.ts";
 import { readViewerExportInputFile } from "./viewer-export.ts";
+import { createWebBenchmarkApi, type WebBenchmarkApi } from "./web-benchmark-api.ts";
 import { createCanonicalWebMatchJobsService } from "./web-match-jobs-adapter.ts";
 
 export const WEB_PREVIEW_HOST = "127.0.0.1";
@@ -30,6 +31,7 @@ export interface WebPreviewOptions {
   readonly matchTemplates?: readonly WebMatchTemplate[];
   readonly matchTemplatePaths?: readonly string[];
   readonly matchStoreDir?: string;
+  readonly benchmarkLibraryDir?: string;
   readonly maxConcurrentMutations?: number;
   readonly maxConcurrentJobs?: number;
 }
@@ -47,6 +49,7 @@ interface HandlerConfig {
   readonly commit: string;
   readonly version?: string;
   readonly matchApi: WebMatchApi;
+  readonly benchmarkApi: WebBenchmarkApi;
 }
 
 interface ParsedPath {
@@ -364,13 +367,15 @@ async function handleRequest(
     return;
   }
 
-  if (
-    await config.matchApi.handle(req, res, {
-      segments: parsed.segments,
-      trailingSlash: parsed.trailingSlash,
-      hasQuery: queryIndex !== -1,
-    })
-  ) {
+  const route = {
+    segments: parsed.segments,
+    trailingSlash: parsed.trailingSlash,
+    hasQuery: queryIndex !== -1,
+  };
+  if (await config.matchApi.handle(req, res, route)) {
+    return;
+  }
+  if (await config.benchmarkApi.handle(req, res, route)) {
     return;
   }
 
@@ -476,6 +481,13 @@ export async function startWebPreviewServer(
   ) {
     throw new Error("Web match store directory must be a non-empty path");
   }
+  if (
+    options.benchmarkLibraryDir !== undefined &&
+    (typeof options.benchmarkLibraryDir !== "string" ||
+      options.benchmarkLibraryDir.trim().length === 0)
+  ) {
+    throw new Error("Web benchmark library directory must be a non-empty path");
+  }
   const operatorTemplates = loadOperatorMatchTemplates(options);
   const matchService =
     options.matchJobs === null
@@ -489,9 +501,20 @@ export async function startWebPreviewServer(
     maxConcurrentJobs: options.maxConcurrentJobs,
   };
   const matchApi = createWebMatchApi(matchApiOptions);
+  const benchmarkApi = createWebBenchmarkApi(
+    options.benchmarkLibraryDir === undefined
+      ? {}
+      : { libraryDir: options.benchmarkLibraryDir },
+  );
 
   const server = createServer((req, res) => {
-    void handleRequest(req, res, { distRoot, commit, version, matchApi }).catch(() => {
+    void handleRequest(req, res, {
+      distRoot,
+      commit,
+      version,
+      matchApi,
+      benchmarkApi,
+    }).catch(() => {
       if (!res.headersSent) {
         try {
           respondText(res, 500, "Internal Server Error\n", false);
@@ -588,6 +611,7 @@ export function parseWebPreviewArgs(
   let port: number | undefined;
   let version: string | undefined;
   let matchStoreDir: string | undefined;
+  let benchmarkLibraryDir: string | undefined;
   const matchTemplatePaths: string[] = [];
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -631,6 +655,17 @@ export function parseWebPreviewArgs(
         matchStoreDir = value;
         break;
       }
+      case "--benchmark-library": {
+        const value = takeValue();
+        if (value.trim().length === 0) {
+          throw new Error("Missing value for --benchmark-library");
+        }
+        if (benchmarkLibraryDir !== undefined) {
+          throw new Error("Duplicate argument: --benchmark-library");
+        }
+        benchmarkLibraryDir = value;
+        break;
+      }
       case "--match-template": {
         const value = takeValue();
         if (value.trim().length === 0) {
@@ -665,6 +700,9 @@ export function parseWebPreviewArgs(
     port,
     version,
     ...(matchStoreDir === undefined ? {} : { matchStoreDir }),
+    ...(benchmarkLibraryDir === undefined
+      ? {}
+      : { benchmarkLibraryDir }),
     ...(matchTemplatePaths.length === 0
       ? {}
       : { matchTemplatePaths }),

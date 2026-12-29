@@ -116,12 +116,17 @@ scorecard, isolated fake template). Note the checked commit/scope in the plan.
 
 ```sh
 node scripts/run-script-batch.ts --seeds 42,43,44,45 --max-rounds 12 --out scratch/docs-batch
+# Or omit --out to create a fresh run under ~/.aiArena/benchmarks/
 ```
 
-Open **Leaderboard** in the Web navigation and load `scratch/docs-batch/summary.json` on the script-batch summary page.
-This is an offline script-only summary (`ai-arena-script-batch/1`), not
-verified model logs or a model leaderboard; tiny samples can report
-`insufficient_evidence` and degenerate intervals.
+Open **Leaderboard** in the Web navigation; saved local reports load
+automatically from the configured benchmark library (use
+`AI_ARENA_BENCHMARK_LIBRARY=<dir>` or `--benchmark-library <dir>` for an
+isolated root). Explicit `--out` summaries can still be imported from the
+collapsed advanced import section. This is an offline producer-declared
+script-only summary (`ai-arena-script-batch/1`) — not replay-verified logs and
+not a model leaderboard; the page explicitly shows no eligible model ranking
+yet. Tiny samples can report `insufficient_evidence` and degenerate intervals.
 
 ## 6. Cleanup
 

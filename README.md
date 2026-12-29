@@ -365,20 +365,26 @@ strategies in the browser; there are no provider/model/network calls.
   guesses order from remaining HP. This is the single current match only, not a
   multi-match ranking or LLM score.
 
-### Export and import an offline script benchmark summary
+### Local default benchmark library
 
 Generate a real `summary.json` into a fresh directory with the offline script
-batch:
+batch. Explicit `--out` keeps its exact fresh-directory behavior:
 
 ```sh
 node scripts/run-script-batch.ts --seeds 42,43,44,45 --max-rounds 12 --out scratch/benchmark-42-45
 ```
 
-Open **Leaderboard** / **排行榜** and choose
-`scratch/benchmark-42-45/summary.json` (or paste its text) to view it as an
-offline script summary. The page validates only the imported
-`ai-arena-script-batch/1` summary shape locally; it is **not** verified logs and
-**not** a model ranking. The loaded report stays in memory across
+When `--out` is omitted, the CLI validates the options first and writes a fresh
+run under `~/.aiArena/benchmarks/` (override with
+`AI_ARENA_BENCHMARK_LIBRARY=<dir>` for isolated/tests). The local Web server
+exposes a read-only loopback same-origin `GET /api/benchmarks` whitelist that
+validates bounded `ai-arena-script-batch/1` summaries, dedupes identical
+reports, and never reads match logs/replays on polling. **Leaderboard** /
+**排行榜** loads saved local reports automatically; it requires no file chooser
+or pasted text by default (advanced local file/paste import remains collapsed).
+Summaries are producer-declared script evidence only — **not replay-verified**
+and **not a model ranking** — and the page clearly states that no eligible model
+ranking exists yet. The loaded report stays in memory across
 Play/Settings/Benchmark tab switches without browser storage.
 
 ### Build and serve the local Web preview
@@ -452,6 +458,13 @@ converted to an empty list.
 
 The local API is loopback-only and intentionally narrow:
 
+- `GET /api/benchmarks` returns the whitelisted bounded local script-batch
+  library (`reports`, producer-declared provenance, and explicit
+  `modelRanking.status: "unavailable"`); it is loopback/same-origin read-only,
+  rejects symlinks/nonregular/corrupt/oversized entries without leaking paths,
+  never creates or mutates the library, and never replays match logs. The
+  operator can isolate the directory with `--benchmark-library <dir>` or
+  `AI_ARENA_BENCHMARK_LIBRARY`.
 - `GET /api/matches` and `GET /api/matches/<id>` return a whitelist projection
   (match id, optional template id, phase, settled/max rounds, recorded
   recovery-attempt count, reserved request count, interrupted-response count,

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { allocateBenchmarkLibraryRunDir } from "../src/benchmark-library.ts";
 import { canonicalJson, hashCanonicalState } from "../src/canonical-json.ts";
 import { canonicalJsonl, createGameLog, GAME_LOG_ENGINE } from "../src/events.ts";
 import {
@@ -573,7 +574,11 @@ function parseSeeds(text: string): readonly number[] {
   return seeds;
 }
 
-function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
+interface ScriptBatchCliOptions extends Omit<RunScriptBatchOptions, "outDir"> {
+  readonly outDir?: string;
+}
+
+function parseCliArgs(argv: readonly string[]): ScriptBatchCliOptions {
   const known = new Set([
     "--seeds",
     "--out",
@@ -609,12 +614,9 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
   if (seedsText === undefined) {
     throw new ScriptBatchInputError("missing required argument --seeds");
   }
-  if (outDir === undefined) {
-    throw new ScriptBatchInputError("missing required argument --out");
-  }
   const options: {
     seeds: readonly number[];
-    outDir: string;
+    outDir?: string;
     maxRounds?: number;
     ring?: boolean;
     bootstrap?: BootstrapOptions;
@@ -624,7 +626,7 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
     grazeDamageBps?: number;
   } = {
     seeds: parseSeeds(seedsText),
-    outDir,
+    ...(outDir === undefined ? {} : { outDir }),
   };
   const maxRoundsText = values.get("--max-rounds");
   if (maxRoundsText !== undefined) {
@@ -713,12 +715,43 @@ function parseCliArgs(argv: readonly string[]): RunScriptBatchOptions {
   return options;
 }
 
+function planOptionsFromCli(
+  options: ScriptBatchCliOptions,
+): ScriptBatchPlanOptions {
+  return {
+    seeds: options.seeds,
+    ...(options.maxRounds === undefined
+      ? {}
+      : { maxRounds: options.maxRounds }),
+    ...(options.ring === undefined ? {} : { ring: options.ring }),
+    ...(options.distanceFalloff === undefined
+      ? {}
+      : { distanceFalloff: options.distanceFalloff }),
+    ...(options.flatDamage === undefined
+      ? {}
+      : { flatDamage: options.flatDamage }),
+    ...(options.distinguishGrazes === undefined
+      ? {}
+      : { distinguishGrazes: options.distinguishGrazes }),
+    ...(options.grazeDamageBps === undefined
+      ? {}
+      : { grazeDamageBps: options.grazeDamageBps }),
+  };
+}
+
 function main(argv: readonly string[]): number {
   try {
     const options = parseCliArgs(argv);
-    const document = runScriptBatch(options);
+    let outDir = options.outDir;
+    if (outDir === undefined) {
+      // Validate the plan before creating the default library root so invalid
+      // CLI input leaves no directory behind.
+      planScriptBatch(planOptionsFromCli(options));
+      outDir = allocateBenchmarkLibraryRunDir();
+    }
+    const document = runScriptBatch({ ...options, outDir });
     process.stdout.write(
-      `script-batch ok: wrote ${path.resolve(options.outDir)} (${document.summary.conditions[0].games} game(s), condition ${document.conditionId})\n`,
+      `script-batch ok: wrote ${path.resolve(outDir)} (${document.summary.conditions[0].games} game(s), condition ${document.conditionId})\n`,
     );
     return 0;
   } catch (error) {
